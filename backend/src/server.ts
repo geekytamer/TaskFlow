@@ -3317,6 +3317,14 @@ export function createServer(options: CreateServerOptions = {}) {
       if (identityChange && !isSelf && !existingAssignments.every((a) => manages(a.companyId))) {
         throw new HttpError(403, 'This person also works in other companies, so only the super admin can change their name, email or password.', { code: 'IDENTITY_SHARED' });
       }
+      // Sign-in details open everything the person holds now, so each role they
+      // hold must be one the editor may manage, whatever else this request changes
+      // (the checks below look only at the assignments that change). v2 also: no
+      // higher than me, as for a password reset.
+      if (identityChange && !isSelf) {
+        assertUserManagementPermission(req, existingAssignments);
+        requireTargetWithin(req, existing.id, existingAssignments.map((a) => a.companyId));
+      }
     }
     let targetAssignments =
       payload.companyRoles
