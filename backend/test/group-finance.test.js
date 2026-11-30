@@ -18,8 +18,10 @@ const setup = () => {
   const sister = () => store.ensureIntercompanyPartner(a.id, b.id, 'client');
   const billOf = (inv) => store.listVendorBills(b.id).find((x) => x.referenceInvoiceNumber === inv.invoiceNumber);
   const month = (id) => store.getProfitAndLoss(id, new Date(Date.now() - 864e5), new Date(Date.now() + 864e5));
+  const ic = (id, partner) => { const t = month(id).intercompany.find((x) => x.companyId === partner); return t ? [t.revenue, t.expenses] : [0, 0]; };
+  const due = (id, partner) => { const g = store.getGroupAging(id).find((x) => x.companyId === partner); return g ? [total(g.receivables), total(g.payables)] : [0, 0]; };
   const total = (buckets) => buckets.reduce((s, x) => s + x.amount, 0);
-  return { store, group, a, b, outside, invoice, sister, billOf, month, total };
+  return { store, group, a, b, outside, invoice, sister, billOf, month, total, ic, due };
 };
 
 test('a draft invoice is not owed yet; issuing it makes it owed', () => {
@@ -45,44 +47,62 @@ test('a foreign invoice counts at its own rate in aging, billed and collected', 
 });
 
 test('what sisters owe each other is told apart, on both sides, until it is paid', () => {
-  const { store, a, b, invoice, sister, billOf } = setup();
+  const { store, a, b, invoice, sister, billOf, due } = setup();
   invoice(30);
   const inv = invoice(100, { client: sister() });
   const bill = billOf(inv);
+  assert.deepEqual(due(b.id, a.id), [0, 0], 'a draft bill is not owed yet');
   store.updateVendorBillStatus(bill.id, 'Approved');
-  let fa = store.getFinanceOverview(a.id);
-  let fb = store.getFinanceOverview(b.id);
-  assert.deepEqual([fa.openReceivables, fa.groupReceivables, fa.groupPayables], [130, 100, 0]);
-  assert.deepEqual([fb.openPayables, fb.groupPayables, fb.groupReceivables], [100, 100, 0]);
+  assert.deepEqual([store.getFinanceOverview(a.id).openReceivables, due(a.id, b.id)], [130, [100, 0]]);
+  assert.deepEqual([store.getFinanceOverview(b.id).openPayables, due(b.id, a.id)], [100, [0, 100]]);
   store.createPayment({ invoiceId: inv.id, amount: 100, paidAt: new Date() });
   store.createVendorBillPayment({ billId: bill.id, amount: 100, paidAt: new Date(), method: 'Bank Transfer' });
-  fa = store.getFinanceOverview(a.id);
-  fb = store.getFinanceOverview(b.id);
-  assert.deepEqual([fa.openReceivables, fa.groupReceivables, fb.groupPayables], [30, 0, 0]);
+  assert.deepEqual([store.getFinanceOverview(a.id).openReceivables, due(a.id, b.id), due(b.id, a.id)], [30, [0, 0], [0, 0]]);
+});
+
+test('each partner is told apart, so a smaller group takes out only its own', () => {
+  const { store, group, a, b, invoice, sister, ic, due } = setup();
+  const c = store.createCompany({ name: 'Gamma' });
+  store.setCompanyParent(c.id, group.id, null);
+  invoice(100, { client: sister() });
+  invoice(40, { client: store.ensureIntercompanyPartner(a.id, c.id, 'client') });
+  assert.deepEqual([due(a.id, b.id), due(a.id, c.id)], [[100, 0], [40, 0]]);
+  assert.deepEqual([ic(a.id, b.id), ic(a.id, c.id)], [[100, 0], [40, 0]]);
 });
 
 test('trade between sisters is the part a group leaves out of its profit; an outside client is not', () => {
-  const { store, a, b, invoice, sister, billOf, month } = setup();
+  const { store, a, b, invoice, sister, billOf, month, ic } = setup();
   invoice(30);
   const inv = invoice(100, { client: sister() });
-  assert.deepEqual(month(a.id).intercompany, { revenue: 100, expenses: 0 });
-  assert.deepEqual(month(b.id).intercompany, { revenue: 0, expenses: 0 }, 'the bill is still a draft');
+  assert.deepEqual([ic(a.id, b.id), ic(b.id, a.id)], [[100, 0], [0, 0]], 'the bill is still a draft');
   store.updateVendorBillStatus(billOf(inv).id, 'Approved');
-  assert.deepEqual(month(b.id).intercompany, { revenue: 0, expenses: 100 });
+  assert.deepEqual(ic(b.id, a.id), [0, 100]);
   assert.equal(month(a.id).totalRevenue, 130, 'the company\'s own figure is untouched');
   store.createPayment({ invoiceId: inv.id, amount: 40, paidAt: new Date() });
-  assert.deepEqual(month(a.id).intercompany, { revenue: 100, expenses: 0 }, 'a payment is no new trade');
+  assert.deepEqual(ic(a.id, b.id), [100, 0], 'a payment is no new trade');
   store.createCreditNote({ companyId: a.id, invoiceId: inv.id, clientId: inv.clientId, lineItems: [{ description: 'x', amount: 10 }] });
-  assert.deepEqual(month(a.id).intercompany, { revenue: 90, expenses: 0 });
+  assert.deepEqual(ic(a.id, b.id), [90, 0]);
 });
 
-test('VAT is no part of the trade taken out', () => {
-  const { store, a, b, invoice, sister, billOf, month } = setup();
+test('VAT is owed between sisters but is no part of the trade taken out', () => {
+  const { store, a, b, invoice, sister, billOf, ic, due } = setup();
   for (const c of [a, b]) store.updateCompany(c.id, { taxNumber: 'VAT1' });
   const inv = invoice(100, { client: sister(), taxRate: 5 });
   store.updateVendorBillStatus(billOf(inv).id, 'Approved');
-  assert.equal(month(a.id).intercompany.revenue, month(b.id).intercompany.expenses);
-  assert.equal(month(a.id).intercompany.revenue, month(a.id).totalRevenue);
+  const gross = store.getInvoiceById(inv.id).total;
+  const net = store.getProfitAndLoss(a.id, new Date(Date.now() - 864e5), new Date(Date.now() + 864e5)).totalRevenue;
+  assert.ok(gross > net, 'the invoice carries VAT');
+  assert.deepEqual([due(a.id, b.id), due(b.id, a.id)], [[gross, 0], [0, gross]]);
+  assert.deepEqual([ic(a.id, b.id), ic(b.id, a.id)], [[net, 0], [0, net]]);
+});
+
+test('a draft past its date is no overdue alert and no client debt', () => {
+  const { store, a, invoice } = setup();
+  const client = store.createClient({ companyId: a.id, name: 'Late', email: 'late@x.test', address: '' });
+  invoice(70, { client, status: 'Draft', dueDate: new Date(Date.now() - 5 * 864e5) });
+  const summary = store.getManagementReportSummary(a.id);
+  assert.equal(summary.finance.openReceivables, 0);
+  assert.equal(summary.topClients.reduce((n, c) => n + c.outstandingAmount, 0), 0);
 });
 
 test('cash is what the cash and bank accounts hold', () => {
@@ -97,10 +117,9 @@ test('a company that leaves keeps its figures; nothing is between companies any 
   const { store, a, b, invoice, sister, billOf, month } = setup();
   const inv = invoice(100, { client: sister() });
   store.updateVendorBillStatus(billOf(inv).id, 'Approved');
-  const own = (id) => { const { groupReceivables, groupPayables, ...f } = store.getFinanceOverview(id); const { intercompany, from, to, ...p } = month(id); return { f, p }; };
+  const own = (id) => { const f = store.getFinanceOverview(id); const { intercompany, from, to, ...p } = month(id); return { f, p }; };
   const before = [own(a.id), own(b.id)];
   store.setCompanyParent(b.id, null, null);
   assert.deepEqual([own(a.id), own(b.id)], before);
-  assert.deepEqual([store.getFinanceOverview(a.id).groupReceivables, store.getFinanceOverview(b.id).groupPayables], [0, 0]);
-  assert.deepEqual([month(a.id).intercompany, month(b.id).intercompany], [{ revenue: 0, expenses: 0 }, { revenue: 0, expenses: 0 }]);
+  assert.deepEqual([store.getGroupAging(a.id), store.getGroupAging(b.id), month(a.id).intercompany, month(b.id).intercompany], [[], [], [], []]);
 });

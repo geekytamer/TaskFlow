@@ -8279,6 +8279,7 @@ export function createServer(options: CreateServerOptions = {}) {
         asOf,
         receivables: store.getReceivablesAging(req.params.companyId, asOf),
         payables: store.getPayablesAging(req.params.companyId, asOf),
+        group: store.getGroupAging(req.params.companyId, asOf),
       });
     }),
   );

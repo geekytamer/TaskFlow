@@ -35,7 +35,7 @@ import { useAcross } from '@/modules/groups/hooks/use-across';
 import { useCompanyAccess } from '@/modules/groups/hooks/use-company-access';
 import { useModuleSkip } from '@/modules/groups/hooks/use-module-skip';
 import { useRowMoney } from '@/modules/groups/hooks/use-row-money';
-import { inCompanyCurrencies, templateFor } from '../lib/finance-rows';
+import { inCompanyCurrencies, newestFirst, templateFor } from '../lib/finance-rows';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useToast } from '@/hooks/use-toast';
 import {
@@ -146,7 +146,7 @@ export function InvoiceTable() {
         read((id) => getCampaigns(id, true), skipOff('campaigns')),
       ]);
       if (mine !== ticket.current) return;
-      setInvoices(invoiceData.rows);
+      setInvoices(inTree ? newestFirst(invoiceData.rows, (i) => i.issueDate) : invoiceData.rows);
       setMissing(invoiceData.missing);
       setClients(clientData.rows);
       setTemplates(templateData.rows);
@@ -457,7 +457,7 @@ export function InvoiceTable() {
                     invoice.dueDate.toISOString(),
                     invoice.total,
                     invoice.status,
-                    invoice.currency || currencyOf(invoice.companyId),
+                    invoice.currency || currencyOf(invoice.companyId) || '',
                   ]),
                 )
               }
@@ -938,7 +938,11 @@ export function InvoiceTable() {
                 {tr('Credit notes need approval in this company: it goes for approval and is recorded once approved.', 'الإشعارات الدائنة تحتاج إلى موافقة في هذه الشركة: يُرسل للموافقة ويُسجَّل بعد اعتماده.')}
               </p>
             )}
-            {creditDialog.invoice && <WaitingHolds companyId={creditDialog.invoice.companyId} docType="credit_note" targetId={creditDialog.invoice.id} currency={creditDialog.invoice.currency} />}
+            {creditDialog.invoice && (
+              <InCompany companyId={creditDialog.invoice.companyId}>
+                <WaitingHolds companyId={creditDialog.invoice.companyId} docType="credit_note" targetId={creditDialog.invoice.id} currency={creditDialog.invoice.currency} />
+              </InCompany>
+            )}
             <div className="space-y-1">
               <Label>{t('invoiceTable.creditAmount')}</Label>
               <Input

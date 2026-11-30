@@ -122,7 +122,7 @@ export function ClientsPage() {
       const lookupId = contact.clientId || contact.id;
       const clientInvoices = invoices.filter((inv: Invoice) => inv.clientId === lookupId);
       const total = clientInvoices.reduce((sum: number, inv: Invoice) => sum + inCompanyCurrency(inv.total, inv.exchangeRate), 0);
-      const outstanding = clientInvoices.reduce((sum: number, inv: Invoice) => sum + inCompanyCurrency(inv.outstandingAmount, inv.exchangeRate), 0);
+      const outstanding = clientInvoices.filter((inv: Invoice) => inv.status !== 'Draft').reduce((sum: number, inv: Invoice) => sum + inCompanyCurrency(inv.outstandingAmount, inv.exchangeRate), 0);
       map.set(contact.id, { invoiceCount: clientInvoices.length, outstanding, total });
     });
     return map;

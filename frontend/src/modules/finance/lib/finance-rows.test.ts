@@ -15,6 +15,11 @@ test('a foreign document counts at its own rate, in its company\'s currency; cur
   assert.deepEqual(inCompanyCurrencies(rows, currencyOf, (r) => inCompanyCurrency(r.v, r.rate), 'OMR'), [{ currencyCode: 'OMR', value: 50 }, { currencyCode: 'USD', value: 7 }]);
 });
 
+test('a row whose currency is not known yet is in no total', () => {
+  const currencyOf = (id: string) => (id === 'a' ? 'OMR' : undefined);
+  assert.deepEqual(inCompanyCurrencies([{ companyId: 'a', v: 5 }, { companyId: 'b', v: 9 }], currencyOf, (r) => r.v, 'OMR'), [{ currencyCode: 'OMR', value: 5 }]);
+});
+
 test('a document never shows with another company\'s template', () => {
   const t = [{ id: '1', companyId: 'a', isDefault: true }, { id: '2', companyId: 'b' }, { id: '3', companyId: 'b', isDefault: true }];
   assert.equal(templateFor(t, 'b')?.id, '3');

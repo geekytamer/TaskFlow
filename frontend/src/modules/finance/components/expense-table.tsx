@@ -33,7 +33,7 @@ export function ExpenseTable() {
   const [loading, setLoading] = React.useState(true);
   const { toast } = useToast();
   const { t, language } = useI18n();
-  const { amount } = useRowMoney();
+  const { amount, currencyOf } = useRowMoney();
 
   React.useEffect(() => {
     async function load() {
@@ -130,7 +130,7 @@ export function ExpenseTable() {
           onClick={() =>
             downloadCsv(
               `expenses-${format(new Date(), 'yyyy-MM-dd')}.csv`,
-              [...(inTree ? ['company'] : []), 'task', 'project', 'vendor', 'invoiceNumber', 'amount', 'date', 'receiptUrl'],
+              [...(inTree ? ['company'] : []), 'task', 'project', 'vendor', 'invoiceNumber', 'amount', ...(inTree ? ['currency'] : []), 'date', 'receiptUrl'],
               expenses.map((task) => {
                 const project = projects.find((p) => p.id === task.projectId);
                 return [
@@ -140,6 +140,7 @@ export function ExpenseTable() {
                   task.invoiceVendor || '',
                   task.invoiceNumber || '',
                   task.invoiceAmount || 0,
+                  ...(inTree ? [currencyOf(task.companyId) ?? ''] : []),
                   task.invoiceDate ? task.invoiceDate.toISOString() : '',
                   task.invoiceImage || '',
                 ];

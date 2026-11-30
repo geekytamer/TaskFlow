@@ -5,13 +5,13 @@ import { sumByCurrency, type CurrencyTotal } from '@/lib/money-by-currency';
 export const newestFirst = <T>(rows: readonly T[], dateOf: (row: T) => Date): T[] =>
   [...rows].sort((a, b) => dateOf(b).getTime() - dateOf(a).getTime());
 
-/** A document's amount in its company's currency, summed per currency. */
+/** A document's amount in its company's currency, summed per currency. A row whose company's currency is not known is left out, never guessed. */
 export const inCompanyCurrencies = <T extends { companyId: string }>(
   rows: readonly T[],
-  currencyOf: (companyId: string) => string,
+  currencyOf: (companyId: string) => string | undefined,
   valueOf: (row: T) => number,
   emptyCurrency: string,
-): CurrencyTotal[] => sumByCurrency(rows, (r) => currencyOf(r.companyId), valueOf, emptyCurrency);
+): CurrencyTotal[] => sumByCurrency(rows.filter((r) => currencyOf(r.companyId)), (r) => currencyOf(r.companyId)!, valueOf, emptyCurrency);
 
 /** The template a document shows with: its own, else its company's default, else its company's first. */
 export function templateFor<T extends { id: string; companyId?: string; isDefault?: boolean }>(templates: readonly T[], companyId: string, templateId?: string): T | undefined {

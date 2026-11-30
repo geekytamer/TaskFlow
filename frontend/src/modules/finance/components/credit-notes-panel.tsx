@@ -16,10 +16,13 @@ import { useAcross } from '@/modules/groups/hooks/use-across';
 import { useCompanyAccess } from '@/modules/groups/hooks/use-company-access';
 import { useRowMoney } from '@/modules/groups/hooks/use-row-money';
 import { useModuleSkip } from '@/modules/groups/hooks/use-module-skip';
+import type { MissingCompany } from '@/lib/fan-out';
+import { inCompanyCurrency } from '@/lib/currency';
+import { MissingCompanies } from '@/modules/groups/components/missing-companies';
 import { useLiveRefresh } from '@/lib/live';
 import { inCompanyCurrencies, newestFirst } from '../lib/finance-rows';
 import { deleteCreditNote, getCreditNotes, getInvoices } from '@/services/financeService';
-import type { CreditNote } from '@/modules/finance/types';
+import type { CreditNote, Invoice } from '@/modules/finance/types';
 import { FileMinus, Trash2 } from 'lucide-react';
 
 /**
@@ -30,7 +33,7 @@ import { FileMinus, Trash2 } from 'lucide-react';
 export function CreditNotesPanel({ version = 0 }: { version?: number }) {
   const { key: scopeKey, inTree, read } = useAcross();
   const { accessOf } = useCompanyAccess();
-  const { currencyOf, amount, baseCurrency } = useRowMoney();
+  const { currencyOf, amountIn, baseCurrency } = useRowMoney();
   const skipOff = useModuleSkip();
   const ticket = React.useRef(0);
   const { language } = useI18n();
@@ -39,9 +42,10 @@ export function CreditNotesPanel({ version = 0 }: { version?: number }) {
   const confirm = useConfirm();
   const canManage = (companyId: string) => accessOf(companyId).can('invoices.delete');
   const [notes, setNotes] = React.useState<CreditNote[] | null>(null);
-  const [invoiceNumbers, setInvoiceNumbers] = React.useState<Map<string, string>>(new Map());
+  const [invoicesById, setInvoicesById] = React.useState<Map<string, Pick<Invoice, 'invoiceNumber' | 'currency' | 'exchangeRate'>>>(new Map());
+  const [missing, setMissing] = React.useState<MissingCompany[]>([]);
 
-  const load = React.useCallback(async () => {
+  const load = React.useCallback(async (opts?: { quiet?: boolean }) => {
     if (!scopeKey) return;
     const mine = ++ticket.current;
     try {
@@ -49,9 +53,10 @@ export function CreditNotesPanel({ version = 0 }: { version?: number }) {
       const [list, invoices] = await Promise.all([read(getCreditNotes, off), read(getInvoices, off)]);
       if (mine !== ticket.current) return;
       setNotes(newestFirst(list.rows, (n) => n.issueDate));
-      setInvoiceNumbers(new Map(invoices.rows.map((i) => [i.id, i.invoiceNumber])));
+      setInvoicesById(new Map(invoices.rows.map((i) => [i.id, i])));
+      setMissing(list.missing);
     } catch (error: any) {
-      if (mine !== ticket.current) return;
+      if (opts?.quiet || mine !== ticket.current) return;
       setNotes([]);
       toast({ variant: 'destructive', title: tr('Credit notes unavailable', 'إشعارات الدائن غير متاحة'), description: error?.message });
     }
@@ -59,7 +64,7 @@ export function CreditNotesPanel({ version = 0 }: { version?: number }) {
 
   React.useEffect(() => { void load(); }, [load, version]);
   // A note just issued from the invoice list above shows here.
-  useLiveRefresh(['credit-notes'], () => void load());
+  useLiveRefresh(['credit-notes'], () => void load({ quiet: true }));
 
   const handleDelete = async (note: CreditNote) => {
     const ok = await confirm({
@@ -82,7 +87,9 @@ export function CreditNotesPanel({ version = 0 }: { version?: number }) {
     }
   };
 
-  const total = inCompanyCurrencies((notes ?? []).filter((n) => n.status === 'Issued'), currencyOf, (n) => n.total, baseCurrency);
+  // A note is in its invoice's currency, and counts at the invoice's own rate.
+  const noteInvoice = (n: CreditNote) => (n.invoiceId ? invoicesById.get(n.invoiceId) : undefined);
+  const total = inCompanyCurrencies((notes ?? []).filter((n) => n.status === 'Issued'), currencyOf, (n) => inCompanyCurrency(n.total, noteInvoice(n)?.exchangeRate), baseCurrency);
   const canManageAny = (notes ?? []).some((n) => canManage(n.companyId));
   const cols = canManageAny ? 7 : 6;
 
@@ -99,6 +106,7 @@ export function CreditNotesPanel({ version = 0 }: { version?: number }) {
         </p>
       </CardHeader>
       <CardContent>
+        <MissingCompanies missing={missing} />
         <div className="max-h-[50vh] overflow-y-auto rounded-lg border">
           <Table>
             <TableHeader className="sticky top-0 z-10 bg-background">
@@ -120,10 +128,10 @@ export function CreditNotesPanel({ version = 0 }: { version?: number }) {
                 <TableRow key={n.id}>
                   <TableCell className="font-medium" ><bdi dir="ltr">{n.creditNoteNumber}</bdi><CompanyLabel companyId={n.companyId} /></TableCell>
                   <TableCell>{format(n.issueDate, 'MMM d, yyyy')}</TableCell>
-                  <TableCell dir="ltr">{n.invoiceId ? invoiceNumbers.get(n.invoiceId) ?? '—' : '—'}</TableCell>
+                  <TableCell dir="ltr">{noteInvoice(n)?.invoiceNumber ?? '—'}</TableCell>
                   <TableCell className="max-w-[260px] truncate text-muted-foreground" dir="auto">{n.reason || '—'}</TableCell>
                   <TableCell><Badge variant={n.status === 'Issued' ? 'secondary' : 'outline'}>{n.status === 'Issued' ? tr('Issued', 'صادر') : tr('Void', 'ملغى')}</Badge></TableCell>
-                  <TableCell className="text-end tabular-nums">{amount(n.total, n.companyId)}</TableCell>
+                  <TableCell className="text-end tabular-nums">{amountIn(n.total, noteInvoice(n)?.currency, n.companyId)}</TableCell>
                   {canManageAny && (
                     <TableCell className="text-end">
                       {canManage(n.companyId) && <Button variant="ghost" size="sm" className="h-8 w-8 p-0 text-muted-foreground hover:text-destructive" onClick={() => handleDelete(n)} aria-label={tr('Delete', 'حذف')}>

@@ -91,12 +91,14 @@ export function StandaloneExpenseTable() {
   };
 
   // The form works on one company: the expense's own, or the one chosen for a new one.
-  const formCompanyId = editing?.companyId ?? create.target;
+  // Kept from when the form opened: a company answering later never moves what is being written.
+  const [newIn, setNewIn] = React.useState('');
+  const formCompanyId = editing?.companyId ?? (newIn || create.target);
   const companyProjects = React.useMemo(
     () => projects.filter((p) => p.companyId === formCompanyId),
     [projects, formCompanyId],
   );
-  const setTarget = (id: string) => { create.setTarget(id); setForm((p) => ({ ...p, projectId: '' })); };
+  const setTarget = (id: string) => { create.setTarget(id); setNewIn(id); setForm((p) => ({ ...p, projectId: '' })); };
 
   const load = React.useCallback(async () => {
     if (!scopeKey) {
@@ -223,7 +225,7 @@ export function StandaloneExpenseTable() {
           </p>
         </div>
         {canCreate && (
-          <Button size="sm" onClick={() => setDialogOpen(true)}>
+          <Button size="sm" onClick={() => { setNewIn(create.target); setDialogOpen(true); }}>
             <Plus className="me-2 h-4 w-4" />
             {tr('Record Expense', 'تسجيل مصروف')}
           </Button>
@@ -319,7 +321,7 @@ export function StandaloneExpenseTable() {
                 : tr('Capture a business expense. Only category and amount are required.', 'سجّل مصروف عمل. الفئة والمبلغ فقط مطلوبان.')}
             </DialogDescription>
           </DialogHeader>
-          {!editing && <CreateTargetSelect choices={create.choices} target={create.target} setTarget={setTarget} />}
+          {!editing && <CreateTargetSelect choices={create.choices} target={formCompanyId} setTarget={setTarget} />}
           <div className="grid gap-3 py-2 sm:grid-cols-2">
             <div className="space-y-1">
               <Label>{tr('Category', 'الفئة')} *</Label>

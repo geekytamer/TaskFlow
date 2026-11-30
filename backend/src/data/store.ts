@@ -21348,23 +21348,24 @@ export class DataStore {
     };
   }
 
-  /** Revenue and expenses in entries made with a company that is now in the same group. */
-  private intercompanyTrade(companyId: string, from: Date, to: Date): { revenue: number; expenses: number } {
+  /** Revenue and expenses in entries made with each company that is now in the same group. */
+  private intercompanyTrade(companyId: string, from: Date, to: Date): ProfitAndLossReport['intercompany'] {
     const sisters = this.sisterCompanyIds(companyId);
-    if (!sisters.length) return { revenue: 0, expenses: 0 };
+    if (!sisters.length) return [];
     const rows = this.db
       .prepare(
-        `SELECT a.type AS type, COALESCE(SUM(l.credit - l.debit), 0) AS net
-         FROM journal_lines l
-         JOIN journal_entries e ON e.id = l.entryId
+        `SELECT p.partner AS partner, a.type AS type, COALESCE(SUM(l.credit - l.debit), 0) AS net
+         FROM journal_entries e
+         JOIN (SELECT entryId, MIN(partnerCompanyId) AS partner FROM journal_lines
+               WHERE partnerCompanyId IN (${sisters.map(() => '?').join(', ')}) GROUP BY entryId) p ON p.entryId = e.id
+         JOIN journal_lines l ON l.entryId = e.id
          JOIN ledger_accounts a ON a.id = l.accountId
          WHERE e.companyId = ? AND e.entryDate >= ? AND e.entryDate <= ? AND a.type IN ('Revenue', 'Expense')
-           AND EXISTS (SELECT 1 FROM journal_lines p WHERE p.entryId = e.id AND p.partnerCompanyId IN (${sisters.map(() => '?').join(', ')}))
-         GROUP BY a.type`,
+         GROUP BY p.partner, a.type`,
       )
-      .all(companyId, from.toISOString(), to.toISOString(), ...sisters) as Array<{ type: string; net: number }>;
-    const net = (type: string) => Number((rows.find((r) => r.type === type)?.net ?? 0).toFixed(2));
-    return { revenue: net('Revenue') + 0, expenses: -net('Expense') + 0 };
+      .all(...sisters, companyId, from.toISOString(), to.toISOString()) as Array<{ partner: string; type: string; net: number }>;
+    const net = (partner: string, type: string) => Number((rows.find((r) => r.partner === partner && r.type === type)?.net ?? 0).toFixed(2));
+    return [...new Set(rows.map((r) => r.partner))].map((id) => ({ companyId: id, revenue: net(id, 'Revenue') + 0, expenses: -net(id, 'Expense') + 0 }));
   }
 
   /**
@@ -21984,19 +21985,46 @@ export class DataStore {
     );
   }
 
+  /** Approved bills with something left to pay. */
+  private openVendorBills(companyId: string): VendorBill[] {
+    return this.listVendorBills(companyId)
+      .filter((bill) => bill.status !== 'Draft' && (bill.outstandingAmount ?? bill.amount) > 0);
+  }
+
   getPayablesAging(companyId: string, asOf: Date = new Date()): AgingBucket[] {
     return this.calculateAgingBuckets(
-      this.listVendorBills(companyId)
-        .filter(
-          (bill) =>
-            bill.status !== 'Draft' && (bill.outstandingAmount ?? bill.amount) > 0,
-        )
+      this.openVendorBills(companyId)
         .map((bill) => ({
           dueDate: bill.dueDate,
           amount: bill.outstandingAmount ?? bill.amount,
         })),
       asOf,
     );
+  }
+
+  /** The part of the aging with each company of the same group (as the group is now). */
+  getGroupAging(companyId: string, asOf: Date = new Date()): Array<{ companyId: string; receivables: AgingBucket[]; payables: AgingBucket[] }> {
+    if (!this.sisterCompanyIds(companyId).length) return [];
+    type Due = { dueDate: Date; amount: number };
+    const byPartner = new Map<string, { receivables: Due[]; payables: Due[] }>();
+    const of = (id: string) => {
+      const held = byPartner.get(id) ?? { receivables: [], payables: [] };
+      byPartner.set(id, held);
+      return held;
+    };
+    for (const invoice of this.openInvoices(companyId)) {
+      const partner = this.intercompanyPartner('client', invoice.clientId);
+      if (partner) of(partner).receivables.push({ dueDate: invoice.dueDate, amount: (invoice.outstandingAmount ?? invoice.total) * (invoice.exchangeRate || 1) });
+    }
+    for (const bill of this.openVendorBills(companyId)) {
+      const partner = this.intercompanyPartner('supplier', bill.supplierId);
+      if (partner) of(partner).payables.push({ dueDate: bill.dueDate, amount: bill.outstandingAmount ?? bill.amount });
+    }
+    return [...byPartner].map(([id, due]) => ({
+      companyId: id,
+      receivables: this.calculateAgingBuckets(due.receivables, asOf),
+      payables: this.calculateAgingBuckets(due.payables, asOf),
+    }));
   }
 
   /**
@@ -22204,12 +22232,8 @@ export class DataStore {
 
     // In the company currency; a draft is not owed until it is issued.
     const owedToUs = this.openInvoices(companyId)
-      .map((invoice) => ({ amount: (invoice.outstandingAmount ?? invoice.total) * (invoice.exchangeRate || 1), group: this.intercompanyPartner('client', invoice.clientId) !== null }));
-    const weOwe = this.listVendorBills(companyId)
-      .filter((bill) => bill.status !== 'Draft' && (bill.outstandingAmount ?? bill.amount) > 0)
-      .map((bill) => ({ amount: bill.outstandingAmount ?? bill.amount, group: this.intercompanyPartner('supplier', bill.supplierId) !== null }));
-    const sum = (rows: Array<{ amount: number; group: boolean }>, groupOnly = false) =>
-      Number(rows.reduce((n, r) => (groupOnly && !r.group ? n : n + r.amount), 0).toFixed(2));
+      .reduce((n, invoice) => n + (invoice.outstandingAmount ?? invoice.total) * (invoice.exchangeRate || 1), 0);
+    const weOwe = this.openVendorBills(companyId).reduce((n, bill) => n + (bill.outstandingAmount ?? bill.amount), 0);
     const cashRow = this.db
       .prepare(
         `SELECT COALESCE(SUM(l.debit - l.credit), 0) AS n FROM journal_lines l
@@ -22255,10 +22279,8 @@ export class DataStore {
     );
 
     return {
-      openReceivables: sum(owedToUs),
-      openPayables: sum(weOwe),
-      groupReceivables: sum(owedToUs, true),
-      groupPayables: sum(weOwe, true),
+      openReceivables: Number(owedToUs.toFixed(2)),
+      openPayables: Number(weOwe.toFixed(2)),
       cash: Number(Number(cashRow.n || 0).toFixed(2)),
       paidThisMonth: Number(Number(paidThisMonthRow.amount || 0).toFixed(2)),
       paidPayablesThisMonth: Number(paidPayablesThisMonthRow.amount || 0),
@@ -22350,7 +22372,7 @@ export class DataStore {
             clientInvoices.reduce((sum, invoice) => sum + (invoice.paidAmount ?? 0) * (invoice.exchangeRate || 1), 0).toFixed(2),
           ),
           outstandingAmount: Number(
-            clientInvoices.reduce(
+            clientInvoices.filter((invoice) => invoice.status !== 'Draft').reduce(
               (sum, invoice) => sum + (invoice.outstandingAmount ?? 0) * (invoice.exchangeRate || 1),
               0,
             ).toFixed(2),
@@ -22932,6 +22954,7 @@ export class DataStore {
         .filter(
           (invoice) =>
             invoice.status !== 'Paid' &&
+            invoice.status !== 'Draft' &&
             (invoice.outstandingAmount ?? invoice.total) > 0 &&
             invoice.dueDate < now,
         )
@@ -23049,6 +23072,7 @@ export class DataStore {
     const overdueInvoices = invoices.filter(
       (invoice) =>
         invoice.status !== 'Paid' &&
+        invoice.status !== 'Draft' &&
         (invoice.outstandingAmount ?? invoice.total) > 0 &&
         invoice.dueDate < now,
     );
