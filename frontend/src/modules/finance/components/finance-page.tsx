@@ -3,6 +3,7 @@
 import { IfModule } from '@/modules/groups/components/if-module';
 import { useCompanyScope } from '@/context/company-scope-context';
 import { useCompany } from '@/context/company-context';
+import { OneCompany } from '@/modules/groups/components/one-company';
 import { PerCompany } from '@/modules/groups/components/per-company';
 import * as React from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -144,9 +145,9 @@ export function FinancePage() {
           </PerCompany>
         </TabsContent>
         <TabsContent value="accounting">
-          <PerCompany>
+          <OneCompany permission="finance.view">
             <FinancialReportsPanel />
-          </PerCompany>
+          </OneCompany>
         </TabsContent>
         <TabsContent value="reports">
           <PerCompany>
@@ -166,14 +167,14 @@ export function FinancePage() {
           </PerCompany>
         </TabsContent>
         <TabsContent value="bank">
-          <PerCompany>
+          <OneCompany permission="finance.view">
             <BankReconciliationPanel />
-          </PerCompany>
+          </OneCompany>
         </TabsContent>
         <TabsContent value="assets">
-          <PerCompany>
+          <OneCompany permission="finance.view">
             <FixedAssetsPanel />
-          </PerCompany>
+          </OneCompany>
         </TabsContent>
         <TabsContent value="recurring">
           <PerCompany>
@@ -181,19 +182,19 @@ export function FinancePage() {
           </PerCompany>
         </TabsContent>
         <TabsContent value="budgets">
-          <PerCompany>
+          <OneCompany permission="finance.view">
             <BudgetPanel />
-          </PerCompany>
+          </OneCompany>
         </TabsContent>
         <TabsContent value="vat">
-          <PerCompany>
+          <OneCompany permission="finance.view">
             <VatPanel />
-          </PerCompany>
+          </OneCompany>
         </TabsContent>
         <TabsContent value="intercompany">
-          <PerCompany>
+          <OneCompany permission="finance.view">
             <IntercompanyPanel />
-          </PerCompany>
+          </OneCompany>
         </TabsContent>
       </Tabs>
     </SectionPageShell>
