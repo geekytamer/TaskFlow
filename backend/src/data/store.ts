@@ -20296,7 +20296,13 @@ export class DataStore {
     if (status === 'Draft' && (existing.paidAmount ?? 0) > 0) {
       throw new Error('Invoices with recorded payments cannot be moved back to Draft.');
     }
-    if (status === 'Draft' && existing.status !== 'Draft') {
+    const backToDraft = status === 'Draft' && existing.status !== 'Draft';
+    if (backToDraft) {
+      // Its ledger entry goes with it, so the period it sits in must be open.
+      this.assertOpenFinancialDate(existing.companyId, existing.issueDate, 'Invoice issue date');
+      if (this.getInvoiceCreditedAmount(invoiceId) > 0 || this.heldAmount('credit_note', invoiceId) > 0) {
+        throw new Error('An invoice with a credit note cannot be moved back to Draft. Delete the credit note first.');
+      }
       const mirrorBill = this.mirrorOf('invoices', 'mirrorBillId', invoiceId, (x) => this.getVendorBillById(x));
       if (mirrorBill && mirrorBill.status !== 'Draft') {
         throw new HttpError(409, `${this.getCompanyById(mirrorBill.companyId)?.name ?? 'The group company'} has approved the matching bill ${mirrorBill.billNumber}.`);
@@ -20312,9 +20318,14 @@ export class DataStore {
           : existing.sentAt?.toISOString() ?? null;
     const paidAt = null;
 
-    this.db
-      .prepare('UPDATE invoices SET status = ?, sentAt = ?, paidAt = ? WHERE id = ?')
-      .run(status, sentAt, paidAt, invoiceId);
+    this.db.transaction(() => {
+      this.db
+        .prepare('UPDATE invoices SET status = ?, sentAt = ?, paidAt = ? WHERE id = ?')
+        .run(status, sentAt, paidAt, invoiceId);
+      // A draft is not on the ledger; issuing it again posts it as it then stands.
+      // Left in place, the old entry would keep the old amount for good.
+      if (backToDraft) this.removeJournalEntriesBySource('invoice', invoiceId);
+    })();
     const updated = this.getInvoiceById(invoiceId);
     if (!updated) return undefined;
     // Recognise revenue when the invoice leaves Draft (idempotent).
