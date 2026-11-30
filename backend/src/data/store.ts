@@ -8149,47 +8149,9 @@ export class DataStore {
 
     const normalizedCompanyIds = normalizedCompanyRoles.map((c) => c.companyId);
 
-    const existingByEmail = this.findUserByEmail(user.email);
-    if (existingByEmail) {
-      if (user.id && existingByEmail.id === user.id) {
-        const updatedUser: User = {
-          ...existingByEmail,
-          ...user,
-          ...resolveNames(user, existingByEmail),
-          password: user.password ? hashPassword(user.password) : existingByEmail.password,
-          companyIds: normalizedCompanyIds.length > 0 ? normalizedCompanyIds : existingByEmail.companyIds,
-          companyRoles: normalizedCompanyRoles.length > 0 ? normalizedCompanyRoles : existingByEmail.companyRoles,
-          role: user.role || normalizedCompanyRoles[0]?.role || existingByEmail.role || 'Employee',
-          positionId: user.positionId ?? existingByEmail.positionId,
-          avatar: user.avatar ?? existingByEmail.avatar,
-        };
-        this.db
-          .prepare(
-            'UPDATE users SET name=@name, nameAr=@nameAr, nameEn=@nameEn, email=@email, role=@role, companyIds=@companyIds, positionId=@positionId, companyRoles=@companyRoles, avatar=@avatar, password=@password, isSuperAdmin=@isSuperAdmin, commissionEligible=@commissionEligible, defaultCommissionRate=@defaultCommissionRate, defaultCommissionBasis=@defaultCommissionBasis, costRatePerHour=@costRatePerHour WHERE id=@id',
-          )
-          .run({
-            ...updatedUser,
-            nameAr: updatedUser.nameAr ?? null,
-            nameEn: updatedUser.nameEn ?? null,
-            companyIds: JSON.stringify(updatedUser.companyIds || []),
-            positionId: updatedUser.positionId ?? null,
-            companyRoles: JSON.stringify(updatedUser.companyRoles || []),
-            avatar: updatedUser.avatar ?? null,
-            isSuperAdmin: updatedUser.isSuperAdmin ? 1 : 0,
-            commissionEligible: updatedUser.commissionEligible ? 1 : 0,
-            defaultCommissionRate: updatedUser.defaultCommissionRate ?? null,
-            defaultCommissionBasis: updatedUser.defaultCommissionBasis ?? null,
-            costRatePerHour: updatedUser.costRatePerHour ?? null,
-          });
-        const persisted = this.getUserById(updatedUser.id);
-        if (!persisted) {
-          throw new Error('Unable to update existing user.');
-        }
-        this.syncUserGroupAssignments(persisted.id);
-        return persisted;
-      }
-      throw new Error('Email already exists');
-    }
+    // Only ever adds: an account that exists is changed through updateUser, with its guards.
+    if (this.findUserByEmail(user.email.trim())) throw new HttpError(409, 'Email already exists');
+    if (user.id && this.getUserById(user.id)) throw new HttpError(409, 'A person with this id already exists.');
 
     const newUser: User = {
       ...user,
@@ -8232,6 +8194,10 @@ export class DataStore {
   updateUser(userId: string, updates: Partial<Omit<User, 'id'>>) {
     const existing = this.db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as any;
     if (!existing) return undefined;
+    if (updates.email !== undefined && updates.email.trim().toLowerCase() !== String(existing.email).toLowerCase()) {
+      const holder = this.findUserByEmail(updates.email.trim());
+      if (holder && holder.id !== userId) throw new HttpError(409, 'Email already exists');
+    }
     // Group assignments only track the legacy role, so they are re-synced when
     // that role actually changes. Re-syncing on every edit would resurrect a
     // role group an administrator had deliberately removed, silently undoing
