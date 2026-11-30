@@ -42,23 +42,25 @@ test('a draft is not billed yet', () => {
   assert.equal(store.getFinanceOverview(a.id).billedThisMonth, 100);
 });
 
-test('currency revaluation leaves drafts alone, and a rerun with nothing to adjust takes the old entry away', () => {
+test('currency revaluation leaves drafts alone; a rerun replaces its entry and never only removes it', () => {
   const { store, a, invoice } = setup();
   const base = store.getCompanyFinanceSettings(a.id).currencyCode;
   const foreign = base === 'AED' ? 'EUR' : 'AED';
-  invoice(400, { currency: foreign, exchangeRate: 0.25, status: 'Draft' });
+  const other = base === 'GBP' ? 'EUR' : 'GBP';
   const day = new Date(Date.now() + 60000);
-  const run = (rate) => store.revalueForeignBalances(a.id, day, { [foreign]: rate });
-  assert.deepEqual([run(0.3).netAdjustment, run(0.3).lines.length], [0, 0]);
+  const run = (rates) => store.revalueForeignBalances(a.id, day, rates);
+  invoice(400, { currency: foreign, exchangeRate: 0.25, status: 'Draft' });
+  assert.deepEqual([run({ [foreign]: 0.3 }).netAdjustment, run({ [foreign]: 0.3 }).lines.length], [0, 0]);
   invoice(100, { currency: foreign, exchangeRate: 0.25 });
-  assert.equal(run(0.3).netAdjustment, 5);
-  const entries = () => store.listJournalEntries(a.id).filter((e) => e.sourceType === 'fx_revaluation').length;
-  assert.equal(entries(), 1);
-  assert.equal(run(0.25).netAdjustment, 0);
-  assert.equal(entries(), 0);
-  run(0.3);
-  store.revalueForeignBalances(a.id, day, {});
-  assert.equal(entries(), 1, 'no rates given: nothing is touched');
+  assert.equal(run({ [foreign]: 0.3 }).netAdjustment, 5);
+  assert.equal(run({ [foreign]: 0.4 }).netAdjustment, 15);
+  const entries = () => store.listJournalEntries(a.id).filter((e) => e.sourceType === 'fx_revaluation').map((e) => Math.max(...e.lines.map((l) => l.debit)));
+  assert.deepEqual(entries(), [15], 'replaced, not stacked');
+  run({}); run({ [other]: 2 });
+  assert.deepEqual(entries(), [15], 'no rate for what is owed: nothing is touched');
+  store.db.prepare('UPDATE company_finance_settings SET lockedThroughDate = ? WHERE companyId = ?').run(new Date(Date.now() + 864e5).toISOString(), a.id);
+  assert.throws(() => run({ [foreign]: 0.5 }), /locked/i);
+  assert.deepEqual(entries(), [15], 'a locked period keeps its entry');
 });
 
 test('goods billed against a purchase order are stock, not an expense', () => {

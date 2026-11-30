@@ -15,8 +15,12 @@ import { CurrencyAmount, formatCurrency, normalizeCurrencyCode } from '@/lib/cur
 import { fanOut, latest, type MissingCompany } from '@/lib/fan-out';
 import { cn } from '@/lib/utils';
 import { MissingCompanies } from '@/modules/groups/components/missing-companies';
+import { useLiveRefresh } from '@/lib/live';
 import { getCompanyFinanceSettings, getProfitAndLossReport } from '@/services/financeService';
 import { dayEnd, dayStart, differences, groupTotals, type CompanyProfit } from '../lib/group-profit';
+
+/** What posts to the ledger. */
+export const LEDGER_TOPICS = ['journal', 'journal-entries', 'invoices', 'payments', 'credit-notes', 'vendor-bills', 'payables', 'expenses', 'payroll-runs', 'deliveries', 'receipts', 'commissions', 'fixed-assets', 'finance'];
 
 export function GroupProfitPanel() {
   const { companyIds, companyName, setFilter } = useCompanyScope();
@@ -30,10 +34,9 @@ export function GroupProfitPanel() {
   const key = companyIds.join(',');
   const badDates = !from || !to || to < from;
 
-  React.useEffect(() => {
+  const load = React.useCallback(() => {
     if (badDates) return;
     const ticket = newest.current.next();
-    setLoaded(null);
     void fanOut(key.split(',').filter(Boolean), async (companyId): Promise<CompanyProfit[]> => {
       // The currency is part of the answer: without it the company is left out, never counted in another currency.
       const [report, settings] = await Promise.all([getProfitAndLossReport(companyId, { from: dayStart(from), to: dayEnd(to) }), getCompanyFinanceSettings(companyId)]);
@@ -44,10 +47,12 @@ export function GroupProfitPanel() {
       setMissing(answer.missing);
     });
   }, [key, from, to, badDates]);
+  React.useEffect(() => { setLoaded(null); load(); }, [load]);
+  useLiveRefresh(LEDGER_TOPICS, load);
 
   const rows = (loaded ?? []).filter((r) => companyIds.includes(r.companyId));
   const totals = groupTotals(rows);
-  const { unmatched, otherCurrency } = differences(rows);
+  const { unmatched, goods, otherCurrency } = differences(rows);
   const cell = (value: number, currency: string, strong = false) => (
     <TableCell className={cn('whitespace-nowrap text-end tabular-nums', strong && 'font-semibold', value < 0 && 'text-red-600 dark:text-red-400')}>
       <CurrencyAmount value={value} currencyCode={currency} />
@@ -98,30 +103,33 @@ export function GroupProfitPanel() {
                               <TableRow><TableCell>{tr('Trade between them', 'التعامل بينها')}</TableCell>{cell(-t.insideRevenue, t.currency)}{cell(-t.insideExpenses, t.currency)}<TableCell /></TableRow>
                             </>
                           )}
-                          <TableRow><TableCell className="font-semibold">{tr('Group', 'المجموعة')}</TableCell>{cell(t.groupRevenue, t.currency, true)}{cell(t.groupExpenses, t.currency, true)}{cell(t.groupProfit, t.currency, true)}</TableRow>
+                          <TableRow><TableCell className="font-semibold">{tr('Group', 'المجموعة')}</TableCell>{cell(t.groupRevenue, t.currency, true)}{cell(t.groupExpenses, t.currency, true)}
+                            {t.insideStock ? <TableCell className="text-end font-semibold">{tr('Not known', 'غير معروف')}</TableCell> : cell(t.groupProfit, t.currency, true)}</TableRow>
                         </React.Fragment>
                       ))}
                     </TableFooter>
                   )}
                 </Table>
               </div>
-              {(unmatched.length > 0 || otherCurrency.length > 0) && (
+              {(unmatched.length > 0 || goods.length > 0 || otherCurrency.length > 0) && (
                 <div role="note" className="space-y-1 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100">
-                  <p className="flex items-center gap-2 font-medium"><AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />{tr('The two sides do not agree yet, so the group profit may change.', 'الطرفان لم يتطابقا بعد، فقد يتغير ربح المجموعة.')}</p>
+                  <p className="flex items-center gap-2 font-medium"><AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />{unmatched.length > 0
+                    ? tr('The two sides do not agree yet, so the group profit may change.', 'الطرفان لم يتطابقا بعد، فقد يتغير ربح المجموعة.')
+                    : tr('About the group figures', 'عن أرقام المجموعة')}</p>
                   <ul className="list-disc space-y-0.5 ps-6">
                     {unmatched.map((d) => (
-                      <li key={`${d.sellerId}:${d.buyerId}`}>
-                        {Math.abs(d.difference) >= 0.01 && tr(
-                          `${companyName(d.sellerId)} sold ${formatCurrency(d.sold, d.currency)} to ${companyName(d.buyerId)}, whose books show ${formatCurrency(d.bought + d.stock, d.currency)}: ${formatCurrency(d.difference, d.currency)} apart.`,
-                          `باعت ${companyName(d.sellerId)} إلى ${companyName(d.buyerId)} بمبلغ ${formatCurrency(d.sold, d.currency)}، ودفاترها تظهر ${formatCurrency(d.bought + d.stock, d.currency)}: الفرق ${formatCurrency(d.difference, d.currency)}.`,
-                        )}{' '}
-                        {d.stock !== 0 && tr(
-                          `${companyName(d.buyerId)} holds ${formatCurrency(d.stock, d.currency)} of it as goods; it is an expense when sold on.`,
-                          `منها ${formatCurrency(d.stock, d.currency)} بضاعة عند ${companyName(d.buyerId)}، وتصير مصروفاً عند بيعها.`,
-                        )}
-                      </li>
+                      <li key={`d:${d.sellerId}:${d.buyerId}`}>{tr(
+                        `${companyName(d.sellerId)} sold ${formatCurrency(d.sold, d.currency)} to ${companyName(d.buyerId)}, whose books show ${formatCurrency(d.bought + d.stock, d.currency)}: ${formatCurrency(d.difference, d.currency)} apart.`,
+                        `باعت ${companyName(d.sellerId)} إلى ${companyName(d.buyerId)} بمبلغ ${formatCurrency(d.sold, d.currency)}، ودفاترها تظهر ${formatCurrency(d.bought + d.stock, d.currency)}: الفرق ${formatCurrency(d.difference, d.currency)}.`,
+                      )}</li>
                     ))}
-                    {otherCurrency.map((p) => <li key={`c:${p.sellerId}:${p.buyerId}`}>{tr(`${companyName(p.sellerId)} and ${companyName(p.buyerId)} keep books in different currencies, so their trade can't be compared.`, `دفاتر ${companyName(p.sellerId)} و${companyName(p.buyerId)} بعملتين مختلفتين، فلا يمكن مقارنة تعاملهما.`)}</li>)}
+                    {goods.map((d) => (
+                      <li key={`g:${d.sellerId}:${d.buyerId}`}>{tr(
+                        `${companyName(d.sellerId)} billed ${companyName(d.buyerId)} ${formatCurrency(d.stock, d.currency)} of goods in this period. Their cost is an expense only when sold on, so the group profit can't be worked out here.`,
+                        `فوترت ${companyName(d.sellerId)} بضاعة لـ ${companyName(d.buyerId)} بمبلغ ${formatCurrency(d.stock, d.currency)} في هذه الفترة. تكلفتها تصير مصروفاً عند بيعها فقط، فلا يمكن حساب ربح المجموعة من هنا.`,
+                      )}</li>
+                    ))}
+                    {otherCurrency.map((p) => <li key={`c:${p.sellerId}:${p.buyerId}`}>{tr(`${companyName(p.sellerId)} and ${companyName(p.buyerId)} keep books in different currencies: their trade is taken out of each currency on its own and can't be compared.`, `دفاتر ${companyName(p.sellerId)} و${companyName(p.buyerId)} بعملتين مختلفتين: يُستبعد تعاملهما من كل عملة وحدها ولا يمكن مقارنته.`)}</li>)}
                   </ul>
                 </div>
               )}

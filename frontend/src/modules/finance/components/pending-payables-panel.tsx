@@ -19,10 +19,8 @@ import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
-import type { MissingCompany } from '@/lib/fan-out';
 import { CompanyLabel } from '@/modules/groups/components/company-cell';
 import { CurrencyTotals } from '@/modules/groups/components/currency-totals';
-import { MissingCompanies } from '@/modules/groups/components/missing-companies';
 import { useAcross, type AcrossRow } from '@/modules/groups/hooks/use-across';
 import { useCompanyAccess } from '@/modules/groups/hooks/use-company-access';
 import { useModuleSkip } from '@/modules/groups/hooks/use-module-skip';
@@ -63,7 +61,6 @@ export function PendingPayablesPanel({ onBilled }: { onBilled?: () => void }) {
   const { accessOf } = useCompanyAccess();
   const { currencyOf, money, baseCurrency } = useRowMoney();
   const skipOff = useModuleSkip();
-  const [missing, setMissing] = React.useState<MissingCompany[]>([]);
   const ticket = React.useRef(0);
   const { language } = useI18n();
   const { toast } = useToast();
@@ -93,7 +90,6 @@ export function PendingPayablesPanel({ onBilled }: { onBilled?: () => void }) {
       const answer = await read(getPendingPayables, inTree ? skipOff('vendor-bills') : undefined);
       if (mine !== ticket.current) return;
       setRows(answer.rows);
-      setMissing(answer.missing);
     } catch (error: any) {
       if (mine !== ticket.current) return;
       toast({
@@ -185,7 +181,6 @@ export function PendingPayablesPanel({ onBilled }: { onBilled?: () => void }) {
         </div>
       </CardHeader>
       <CardContent className="space-y-3">
-        <MissingCompanies missing={missing} />
         {loading ? (
           <div className="space-y-2">
             <Skeleton className="h-10 w-full" />

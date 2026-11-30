@@ -197,6 +197,7 @@ export function ActivityLogPanel() {
       <Card>
         <CardHeader>
           <CardTitle>{tr('Activity Log', 'سجل النشاط')}</CardTitle>
+          {inTree && <p className="text-sm text-muted-foreground">{tr('The newest 100 of each company.', 'أحدث 100 نشاط لكل شركة.')}</p>}
         </CardHeader>
         <CardContent className="space-y-3">
           <MissingCompanies missing={missing} />

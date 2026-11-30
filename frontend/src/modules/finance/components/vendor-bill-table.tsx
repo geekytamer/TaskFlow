@@ -353,7 +353,11 @@ export function VendorBillTable() {
     url.searchParams.delete('bill');
     window.history.replaceState(window.history.state, '', url.toString());
     const bill = bills.find((b) => b.id === id);
-    if (!bill) return;
+    if (!bill) {
+      // Of a company the filter leaves out, or of one not listed: open it by itself.
+      void openPreview({ id } as VendorBill);
+      return;
+    }
     setStatusFilter('all');
     setSearch(bill.billNumber);
     void openPreview(bill);
@@ -421,7 +425,7 @@ export function VendorBillTable() {
         });
         setOpenCreate(false);
         setEditingBill(null);
-        resetForm();
+        resetForm(newIn || create.target);
         await load();
         toast({ title: tr('Draft bill updated', 'تم تحديث مسودة الفاتورة') });
       } catch (error: any) {
@@ -690,7 +694,7 @@ export function VendorBillTable() {
           </Button>
           {canCreate && <CreateTargetSelect {...create} />}
           {(canCreate || editingBill) && (
-          <Dialog open={openCreate} onOpenChange={(open) => { setOpenCreate(open); if (open && !editingBill) { setNewIn(create.target); resetForm(create.target); } if (!open && editingBill) { setEditingBill(null); resetForm(); } }}>
+          <Dialog open={openCreate} onOpenChange={(open) => { setOpenCreate(open); if (open && !editingBill && newIn !== create.target) { setNewIn(create.target); resetForm(create.target); } if (!open && editingBill) { setEditingBill(null); resetForm(newIn || create.target); } }}>
             <DialogTrigger asChild>
               <Button disabled={!canCreate}>
                 <FilePlus className="me-2 h-4 w-4" />
@@ -901,7 +905,7 @@ export function VendorBillTable() {
                 </div>
               </div>
               <DialogFooter>
-                <Button variant="outline" onClick={() => setOpenCreate(false)}>
+                <Button variant="outline" onClick={() => { setOpenCreate(false); if (editingBill) { setEditingBill(null); resetForm(newIn || create.target); } }}>
                   {t('vendorBills.cancel')}
                 </Button>
             <Button onClick={handleCreate}>{editingBill ? tr('Save changes', 'حفظ التغييرات') : t('vendorBills.createBill')}</Button>

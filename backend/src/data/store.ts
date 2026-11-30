@@ -19631,34 +19631,38 @@ export class DataStore {
 
     const netAdjustment = Number(lines.reduce((sum, l) => sum + l.delta, 0).toFixed(2));
     const result = { asOf, netAdjustment, lines, skippedCurrencies: [...skipped] };
-    // One entry per company per revaluation date; re-running replaces it so a
-    // corrected rate doesn't stack on top of the previous adjustment (and takes
-    // it away when nothing is left to adjust).
-    const sourceId = `${companyId}:${asOf.toISOString().slice(0, 10)}`;
-    if (normalizedRates.size) this.removeJournalEntriesBySource('fx_revaluation', sourceId);
     if (netAdjustment === 0) return result;
+
+    // One entry per company per revaluation date; re-running replaces it so a
+    // corrected rate doesn't stack on top of the previous adjustment. Both or
+    // neither: a date that can't be posted to keeps the entry it has.
+    const sourceId = `${companyId}:${asOf.toISOString().slice(0, 10)}`;
+    this.assertOpenFinancialDate(companyId, asOf, 'Revaluation date');
 
     const arAccountId = this.getSystemAccountId(companyId, '1100');
     const fxAccountId = this.getSystemAccountId(companyId, '5950');
     const gain = netAdjustment > 0;
     const magnitude = Math.abs(netAdjustment);
 
-    const entry = this.createJournalEntry({
-      companyId,
-      sourceType: 'fx_revaluation',
-      sourceId,
-      memo: `Foreign currency revaluation to ${asOf.toISOString().slice(0, 10)}`,
-      entryDate: asOf,
-      lines: gain
-        ? [
-            { id: uuid(), accountId: arAccountId, description: 'Receivables revaluation', debit: magnitude, credit: 0 },
-            { id: uuid(), accountId: fxAccountId, description: 'FX gain', debit: 0, credit: magnitude },
-          ]
-        : [
-            { id: uuid(), accountId: fxAccountId, description: 'FX loss', debit: magnitude, credit: 0 },
-            { id: uuid(), accountId: arAccountId, description: 'Receivables revaluation', debit: 0, credit: magnitude },
-          ],
-    });
+    const entry = this.db.transaction(() => {
+      this.removeJournalEntriesBySource('fx_revaluation', sourceId);
+      return this.createJournalEntry({
+        companyId,
+        sourceType: 'fx_revaluation',
+        sourceId,
+        memo: `Foreign currency revaluation to ${asOf.toISOString().slice(0, 10)}`,
+        entryDate: asOf,
+        lines: gain
+          ? [
+              { id: uuid(), accountId: arAccountId, description: 'Receivables revaluation', debit: magnitude, credit: 0 },
+              { id: uuid(), accountId: fxAccountId, description: 'FX gain', debit: 0, credit: magnitude },
+            ]
+          : [
+              { id: uuid(), accountId: fxAccountId, description: 'FX loss', debit: magnitude, credit: 0 },
+              { id: uuid(), accountId: arAccountId, description: 'Receivables revaluation', debit: 0, credit: magnitude },
+            ],
+      });
+    })();
 
     return { ...result, entryId: (entry as any)?.id };
   }

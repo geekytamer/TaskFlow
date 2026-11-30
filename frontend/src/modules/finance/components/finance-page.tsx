@@ -136,7 +136,7 @@ export function FinancePage() {
             <div className="space-y-6">
               <GroupJournal />
               {/* Accounts, and a new entry, are one company's. */}
-              <OneCompany permission="finance.view"><JournalTable /></OneCompany>
+              <OneCompany permission="finance.view"><JournalTable accountsOnly /></OneCompany>
             </div>
           ) : <JournalTable />}
         </TabsContent>

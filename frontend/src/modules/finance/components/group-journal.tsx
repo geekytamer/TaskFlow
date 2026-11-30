@@ -23,6 +23,7 @@ import { useCompanyAccess } from '@/modules/groups/hooks/use-company-access';
 import { useRowMoney } from '@/modules/groups/hooks/use-row-money';
 import { getJournalEntries, getLedgerAccounts, reverseJournalEntry } from '@/services/financeService';
 import { newestFirst } from '../lib/finance-rows';
+import { LEDGER_TOPICS } from './group-profit-panel';
 import type { JournalEntry, LedgerAccount } from '../types';
 
 const PER_COMPANY = 150;
@@ -52,7 +53,7 @@ export function GroupJournal() {
     setMissing(entryData.missing);
   }, [scopeKey, read]);
   React.useEffect(() => { void load(); }, [load]);
-  useLiveRefresh(['journal', 'journal-entries', 'invoices', 'payments', 'vendor-bills', 'expenses', 'payroll-runs'], () => void load());
+  useLiveRefresh(LEDGER_TOPICS, () => void load());
 
   const reversed = React.useMemo(() => new Set((entries ?? []).filter((e) => e.sourceType === 'journal_reversal' && e.sourceId).map((e) => e.sourceId as string)), [entries]);
   if (!entries) return <Skeleton className="h-48 w-full rounded-lg" />;
