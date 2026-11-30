@@ -13,6 +13,7 @@ import { CreditNotesPanel } from './credit-notes-panel';
 import { ExpenseTable } from './expense-table';
 import { StandaloneExpenseTable } from './standalone-expense-table';
 import { FinanceOverviewPanel } from './finance-overview';
+import { GroupFinanceOverview } from './group-finance-overview';
 import { VendorBillTable } from './vendor-bill-table';
 import { PendingPayablesPanel } from './pending-payables-panel';
 import { JournalTable } from './journal-table';
@@ -114,9 +115,7 @@ export function FinancePage() {
           </TabsList>
         </div>
         <TabsContent value="overview">
-          <PerCompany>
-            <FinanceOverviewPanel />
-          </PerCompany>
+          {inTree ? <GroupFinanceOverview /> : <FinanceOverviewPanel />}
         </TabsContent>
         {tabOn('invoices') && (
           <TabsContent value="invoices" className="space-y-4">

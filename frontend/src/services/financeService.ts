@@ -223,6 +223,9 @@ const mapManagementReportSummary = (summary: any): ManagementReportSummary => ({
     revenueThisMonth: Number(summary?.finance?.revenueThisMonth || 0),
     expensesThisMonth: Number(summary?.finance?.expensesThisMonth || 0),
     netProfitThisMonth: Number(summary?.finance?.netProfitThisMonth || 0),
+    groupReceivables: Number(summary?.finance?.groupReceivables || 0),
+    groupPayables: Number(summary?.finance?.groupPayables || 0),
+    cash: Number(summary?.finance?.cash || 0),
   },
   inventory: {
     totalItems: Number(summary?.inventory?.totalItems || 0),
