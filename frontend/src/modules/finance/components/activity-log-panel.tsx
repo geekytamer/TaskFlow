@@ -16,6 +16,11 @@ import {
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { useCompany } from '@/context/company-context';
+import type { MissingCompany } from '@/lib/fan-out';
+import { CompanyLabel } from '@/modules/groups/components/company-cell';
+import { MissingCompanies } from '@/modules/groups/components/missing-companies';
+import { useAcross, type AcrossRow } from '@/modules/groups/hooks/use-across';
+import { newestFirst } from '../lib/finance-rows';
 import { useToast } from '@/hooks/use-toast';
 import { downloadReportExport, getActivityEvents } from '@/services/financeService';
 import { getCompanyPeople, type PersonSummary } from '@/services/userService';
@@ -37,10 +42,13 @@ const entityTypes: Array<ActivityEvent['entityType']> = [
 
 export function ActivityLogPanel() {
   const { selectedCompany } = useCompany();
+  const { key: scopeKey, inTree, only, read } = useAcross();
+  const [missing, setMissing] = React.useState<MissingCompany[]>([]);
+  const ticket = React.useRef(0);
   const { toast } = useToast();
   const { language } = useI18n();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
-  const [events, setEvents] = React.useState<ActivityEvent[]>([]);
+  const [events, setEvents] = React.useState<AcrossRow<ActivityEvent>[]>([]);
   const [users, setUsers] = React.useState<PersonSummary[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [entityType, setEntityType] = React.useState<'all' | ActivityEvent['entityType']>('all');
@@ -48,26 +56,30 @@ export function ActivityLogPanel() {
   const [entityId, setEntityId] = React.useState('');
 
   const load = React.useCallback(async () => {
-    if (!selectedCompany) {
+    if (!scopeKey) {
       setEvents([]);
       setUsers([]);
       setLoading(false);
       return;
     }
+    const mine = ++ticket.current;
     setLoading(true);
     try {
       const [eventData, userData] = await Promise.all([
-        getActivityEvents(selectedCompany.id, {
+        read((id) => getActivityEvents(id, {
           entityType: entityType === 'all' ? undefined : entityType,
           actorUserId: actorUserId === 'all' ? undefined : actorUserId,
           entityId: entityId.trim() || undefined,
           limit: 100,
-        }),
-        getCompanyPeople(selectedCompany.id).catch(() => []),
+        })),
+        read((id) => getCompanyPeople(id).catch(() => [])),
       ]);
-      setEvents(eventData);
-      setUsers(userData);
+      if (mine !== ticket.current) return;
+      setEvents(inTree ? newestFirst(eventData.rows, (e) => e.createdAt) : eventData.rows);
+      setMissing(eventData.missing);
+      setUsers([...new Map(userData.rows.map((u) => [u.id, u])).values()]);
     } catch (error: any) {
+      if (mine !== ticket.current) return;
       setEvents([]);
       setUsers([]);
       toast({
@@ -76,9 +88,9 @@ export function ActivityLogPanel() {
         description: error?.message || tr('Could not load activity log.', 'تعذّر تحميل سجل النشاط.'),
       });
     } finally {
-      setLoading(false);
+      if (mine === ticket.current) setLoading(false);
     }
-  }, [selectedCompany, entityType, actorUserId, entityId, toast]);
+  }, [scopeKey, inTree, read, entityType, actorUserId, entityId, toast]);
 
   React.useEffect(() => {
     load();
@@ -91,9 +103,9 @@ export function ActivityLogPanel() {
   }, [users, language]);
 
   const handleExport = async () => {
-    if (!selectedCompany) return;
+    if (!only) return;
     try {
-      await downloadReportExport(selectedCompany.id, 'activity-log');
+      await downloadReportExport(only, 'activity-log');
     } catch (error: any) {
       toast({
         variant: 'destructive',
@@ -173,10 +185,12 @@ export function ActivityLogPanel() {
         </div>
         <div className="flex items-end gap-2">
           <Button variant="outline" onClick={load}>{tr('Apply', 'تطبيق')}</Button>
-          <Button variant="outline" onClick={handleExport}>
-            <Download className="me-2 h-4 w-4" />
-            {tr('Export CSV', 'تصدير CSV')}
-          </Button>
+          {only && (
+            <Button variant="outline" onClick={handleExport}>
+              <Download className="me-2 h-4 w-4" />
+              {tr('Export CSV', 'تصدير CSV')}
+            </Button>
+          )}
         </div>
       </div>
 
@@ -184,7 +198,8 @@ export function ActivityLogPanel() {
         <CardHeader>
           <CardTitle>{tr('Activity Log', 'سجل النشاط')}</CardTitle>
         </CardHeader>
-        <CardContent>
+        <CardContent className="space-y-3">
+          <MissingCompanies missing={missing} />
           <div className="overflow-x-auto rounded-lg border">
             <Table>
               <TableHeader>
@@ -200,7 +215,7 @@ export function ActivityLogPanel() {
               <TableBody>
                 {events.map((event) => (
                   <TableRow key={event.id}>
-                    <TableCell>{format(event.createdAt, 'MMM d, yyyy h:mm a')}</TableCell>
+                    <TableCell>{format(event.createdAt, 'MMM d, yyyy h:mm a')}<CompanyLabel companyId={event.companyId} /></TableCell>
                     <TableCell>{event.actorName || actorNameMap.get(event.actorUserId || '') || tr('System', 'النظام')}</TableCell>
                     <TableCell>{event.entityType.replace('_', ' ')}</TableCell>
                     <TableCell className="font-mono text-xs">{event.entityId}</TableCell>

@@ -17,11 +17,18 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
-import { useCompany } from '@/context/company-context';
+import { useCompanyScope } from '@/context/company-scope-context';
+import type { MissingCompany } from '@/lib/fan-out';
+import { CompanyLabel } from '@/modules/groups/components/company-cell';
+import { MissingCompanies } from '@/modules/groups/components/missing-companies';
+import { useAcross, type AcrossRow } from '@/modules/groups/hooks/use-across';
+import { CreateTargetSelect, useCreateTarget } from '@/modules/groups/components/company-picker';
+import { useCompanyAccess } from '@/modules/groups/hooks/use-company-access';
+import { useRowMoney } from '@/modules/groups/hooks/use-row-money';
+import { ofCompany } from '../lib/finance-rows';
 import { useI18n } from '@/context/i18n-context';
 import { useBrand } from '@/modules/branding/brand-context';
 import { useToast } from '@/hooks/use-toast';
-import { useCompanyCurrency } from '@/lib/currency';
 import { cn } from '@/lib/utils';
 import type { Client } from '@/modules/finance/types';
 import type { Supplier } from '@/modules/operations/types';
@@ -70,33 +77,42 @@ const runTotal = (r: RecurringDocument) => {
  * away. The server creates each run once, even if it was offline on the day.
  */
 export function RecurringPanel() {
-  const { selectedCompany } = useCompany();
+  const { key: scopeKey, inTree, read } = useAcross();
+  const { accessOf } = useCompanyAccess();
+  const { money } = useRowMoney();
+  const { companyName } = useCompanyScope();
+  const create = useCreateTarget('finance.create');
+  const [missing, setMissing] = React.useState<MissingCompany[]>([]);
+  const ticket = React.useRef(0);
   const { language } = useI18n();
   const { brandText } = useBrand();
   const tr: Tr = React.useCallback((en, ar) => brandText(language === 'ar' ? ar : en), [language, brandText]);
-  const { money } = useCompanyCurrency();
   const { toast } = useToast();
   const confirm = useConfirm();
-  const companyId = selectedCompany?.id ?? '';
+  // One company keeps its buttons as before; in a group each row asks its own company.
+  const may = (companyId: string, key: 'finance.edit' | 'finance.delete') => !inTree || accessOf(companyId).can(key);
 
-  const [items, setItems] = React.useState<RecurringDocument[]>([]);
-  const [clients, setClients] = React.useState<Client[]>([]);
-  const [suppliers, setSuppliers] = React.useState<Supplier[]>([]);
+  const [items, setItems] = React.useState<AcrossRow<RecurringDocument>[]>([]);
+  const [clients, setClients] = React.useState<AcrossRow<Client>[]>([]);
+  const [suppliers, setSuppliers] = React.useState<AcrossRow<Supplier>[]>([]);
   const [loading, setLoading] = React.useState(true);
-  const [editing, setEditing] = React.useState<{ record: RecurringDocument | null; form: Form } | null>(null);
+  const [editing, setEditing] = React.useState<{ record: AcrossRow<RecurringDocument> | null; form: Form; companyId: string } | null>(null);
 
   const load = React.useCallback(async () => {
-    if (!companyId) return;
+    if (!scopeKey) return;
+    const mine = ++ticket.current;
     setLoading(true);
     try {
-      const [r, c, s] = await Promise.all([getRecurringDocuments(companyId), getClients(companyId), getSuppliers(companyId).catch(() => [])]);
-      setItems(r); setClients(c); setSuppliers(s);
+      const [r, c, s] = await Promise.all([read(getRecurringDocuments), read((id) => getClients(id)), read((id) => getSuppliers(id).catch(() => []))]);
+      if (mine !== ticket.current) return;
+      setItems(r.rows); setMissing(r.missing); setClients(c.rows); setSuppliers(s.rows);
     } catch (error: any) {
+      if (mine !== ticket.current) return;
       toast({ variant: 'destructive', title: tr('Could not load recurring documents', 'تعذّر تحميل المستندات المتكررة'), description: error?.message });
     } finally {
-      setLoading(false);
+      if (mine === ticket.current) setLoading(false);
     }
-  }, [companyId, toast, tr]);
+  }, [scopeKey, read, toast, tr]);
   React.useEffect(() => { void load(); }, [load]);
 
   const partyName = (r: RecurringDocument) =>
@@ -115,17 +131,19 @@ export function RecurringPanel() {
           {tr('Retainers, rent and subscriptions: set them once and TaskFlow creates each invoice or bill on its date, as a draft to review or issued straight away.',
             'الاشتراكات والإيجارات والعقود الثابتة: أعدّها مرة واحدة وينشئ TaskFlow كل فاتورة في موعدها، مسودة للمراجعة أو صادرة مباشرة.')}
         </p>
-        <div className="flex gap-2">
-          <Button variant="outline" onClick={() => setEditing({ record: null, form: blank('bill') })}>
+        {(!inTree || create.target) && <div className="flex flex-wrap items-center gap-2">
+          <CreateTargetSelect {...create} />
+          <Button variant="outline" onClick={() => setEditing({ record: null, form: blank('bill'), companyId: create.target })}>
             <PlusCircle className="me-2 h-4 w-4" />{tr('Recurring bill', 'فاتورة مورّد متكررة')}
           </Button>
-          <Button onClick={() => setEditing({ record: null, form: blank('invoice') })}>
+          <Button onClick={() => setEditing({ record: null, form: blank('invoice'), companyId: create.target })}>
             <PlusCircle className="me-2 h-4 w-4" />{tr('Recurring invoice', 'فاتورة متكررة')}
           </Button>
-        </div>
+        </div>}
       </div>
 
-      <div className="rounded-lg border">
+      <MissingCompanies missing={missing} />
+      <div className="overflow-x-auto rounded-lg border">
         <Table>
           <TableHeader>
             <TableRow>
@@ -149,13 +167,14 @@ export function RecurringPanel() {
               <TableRow key={r.id} className={cn(!r.active && 'opacity-60')}>
                 <TableCell>
                   <div className="font-medium" dir="auto">{r.name}</div>
+                  <CompanyLabel companyId={r.companyId} />
                   <div className="text-xs text-muted-foreground">
                     {r.kind === 'invoice' ? tr('Invoice', 'فاتورة') : tr('Bill', 'فاتورة مورّد')}
                     {' · '}{r.mode === 'issue' ? (r.kind === 'invoice' ? tr('sent', 'تُرسل') : tr('approved', 'تُعتمد')) : tr('draft', 'مسودة')}
                   </div>
                 </TableCell>
                 <TableCell dir="auto">{partyName(r)}</TableCell>
-                <TableCell className="text-end tabular-nums">{money(runTotal(r))}</TableCell>
+                <TableCell className="text-end tabular-nums">{money(runTotal(r), r.companyId)}</TableCell>
                 <TableCell>{frequencyLabel(r.frequency)}{r.endDate ? <div className="text-xs text-muted-foreground">{tr(`until ${r.endDate}`, `حتى ${r.endDate}`)}</div> : null}</TableCell>
                 <TableCell>
                   {r.active ? <span className="tabular-nums">{r.nextRunDate}</span> : <Badge variant="secondary">{tr('Paused or ended', 'متوقف أو منتهٍ')}</Badge>}
@@ -168,22 +187,26 @@ export function RecurringPanel() {
                   ))}
                 </TableCell>
                 <TableCell>
-                  <DropdownMenu>
+                  {(may(r.companyId, 'finance.edit') || may(r.companyId, 'finance.delete')) && <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <Button variant="ghost" size="icon" aria-label={tr(`Actions for ${r.name}`, `إجراءات ${r.name}`)}><MoreHorizontal className="h-4 w-4" /></Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
-                      <DropdownMenuItem onClick={() => setEditing({ record: r, form: toForm(r) })}><Pencil className="me-2 h-4 w-4" />{tr('Edit', 'تعديل')}</DropdownMenuItem>
+                      {may(r.companyId, 'finance.edit') && <>
+                      <DropdownMenuItem onClick={() => setEditing({ record: r, form: toForm(r), companyId: r.companyId })}><Pencil className="me-2 h-4 w-4" />{tr('Edit', 'تعديل')}</DropdownMenuItem>
                       <DropdownMenuItem onClick={() => act(() => updateRecurringDocument(r.id, { active: !r.active }), tr('Could not update', 'تعذّر التحديث'))}>
                         {r.active ? <><Pause className="me-2 h-4 w-4" />{tr('Pause', 'إيقاف مؤقت')}</> : <><Play className="me-2 h-4 w-4" />{tr('Resume', 'استئناف')}</>}
                       </DropdownMenuItem>
+                      </>}
+                      {may(r.companyId, 'finance.delete') && <>
                       <DropdownMenuSeparator />
                       <DropdownMenuItem className="text-destructive" onClick={async () => {
                         if (!(await confirm({ title: tr(`Delete "${r.name}"?`, `حذف "${r.name}"؟`), description: tr('Documents already created stay. No new ones will be made.', 'تبقى المستندات التي أُنشئت. ولن يُنشأ غيرها.'), confirmText: tr('Delete', 'حذف'), cancelText: tr('Cancel', 'إلغاء'), destructive: true }))) return;
                         await act(() => deleteRecurringDocument(r.id), tr('Could not delete', 'تعذّر الحذف'));
                       }}><Trash2 className="me-2 h-4 w-4" />{tr('Delete', 'حذف')}</DropdownMenuItem>
+                      </>}
                     </DropdownMenuContent>
-                  </DropdownMenu>
+                  </DropdownMenu>}
                 </TableCell>
               </TableRow>
             ))}
@@ -195,15 +218,16 @@ export function RecurringPanel() {
         <RecurringDialog
           initial={editing.form}
           isEdit={Boolean(editing.record)}
-          clients={clients}
-          suppliers={suppliers}
+          clients={ofCompany(clients, editing.companyId)}
+          suppliers={ofCompany(suppliers, editing.companyId)}
           tr={tr}
-          money={money}
+          money={(n) => money(n, editing.companyId)}
+          companyName={inTree ? companyName(editing.companyId) : undefined}
           onClose={() => setEditing(null)}
           onSave={async (input) => {
             try {
               if (editing.record) await updateRecurringDocument(editing.record.id, input);
-              else await createRecurringDocument(companyId, input);
+              else await createRecurringDocument(editing.companyId, input);
               toast({ title: tr('Schedule saved', 'تم حفظ الجدول') });
               setEditing(null);
               await load();
@@ -217,8 +241,10 @@ export function RecurringPanel() {
   );
 }
 
-function RecurringDialog({ initial, isEdit, clients, suppliers, tr, money, onClose, onSave }: {
+function RecurringDialog({ initial, isEdit, clients, suppliers, tr, money, companyName, onClose, onSave }: {
   initial: Form; isEdit: boolean; clients: Client[]; suppliers: Supplier[]; tr: Tr; money: (n: number) => string;
+  /** Whose schedule it is, when several companies are in view. */
+  companyName?: string;
   onClose: () => void; onSave: (input: RecurringInput) => Promise<void>;
 }) {
   const [form, setForm] = React.useState<Form>(initial);
@@ -259,6 +285,7 @@ function RecurringDialog({ initial, isEdit, clients, suppliers, tr, money, onClo
           <DialogDescription>
             {tr('Changes apply to documents not created yet.', 'تسري التغييرات على المستندات التي لم تُنشأ بعد.')}
           </DialogDescription>
+          {companyName && <p className="text-sm font-medium"><bdi>{companyName}</bdi></p>}
         </DialogHeader>
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-1.5 sm:col-span-2">

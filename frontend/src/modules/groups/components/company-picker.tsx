@@ -14,10 +14,10 @@ import { useTreeAccess } from '../hooks/use-company-access';
 import { InCompany } from './in-company';
 
 /** Companies in view where `permission` is granted (checked per company), group company first. */
-export function usePermittedCompanies(permission: string): { ids: string[]; loading: boolean } {
+export function usePermittedCompanies(permission: string): { ids: string[]; loading: boolean; failed: boolean } {
   const { companyIds } = useCompanyScope();
-  const { accessOf, loading } = useTreeAccess(Boolean(permission));
-  return { ids: permission ? companyIds.filter((id) => accessOf(id).can(permission)) : [], loading };
+  const { accessOf, loading, failed } = useTreeAccess(Boolean(permission));
+  return { ids: permission ? companyIds.filter((id) => accessOf(id).can(permission)) : [], loading, failed };
 }
 
 export const useCreateChoices = (permission: string): string[] => usePermittedCompanies(permission).ids;

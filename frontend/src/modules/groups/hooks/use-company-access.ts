@@ -45,6 +45,8 @@ export interface TreeAccess {
   accessOf: (companyId: string) => Access;
   /** Some company has not answered yet (and may still). */
   loading: boolean;
+  /** Some company could not be asked, and no more tries are coming. */
+  failed: boolean;
 }
 
 /** Asked for the whole tree, so narrowing or widening the filter answers at once. */
@@ -109,7 +111,7 @@ export function useTreeAccess(enabled: boolean): TreeAccess {
     };
   }, [known, companies]);
   const loading = key !== '' && !gaveUp && unanswered(known, key.split(',')).length > 0;
-  return { accessOf, loading };
+  return { accessOf, loading, failed: key !== '' && gaveUp };
 }
 
 /** The same on any page: one company open answers from the permissions context, with no extra requests. */
@@ -118,5 +120,5 @@ export function useCompanyAccess(): TreeAccess {
   const own = usePermissions();
   const tree = useTreeAccess(inTree);
   const ownOf = React.useCallback(() => own as Access, [own]);
-  return inTree ? tree : { accessOf: ownOf, loading: own.loading };
+  return inTree ? tree : { accessOf: ownOf, loading: own.loading, failed: own.error };
 }

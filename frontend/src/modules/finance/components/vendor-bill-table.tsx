@@ -4,7 +4,6 @@ import * as React from 'react';
 import { useApprovalNeeded } from '@/modules/approvals/hooks/use-approval-needed';
 import { WaitingHolds } from '@/modules/approvals/components/waiting-holds';
 import { VAT_TREATMENTS, vatTreatmentLabel, type VatTreatment } from '@/lib/vat';
-import { isModuleOn } from '@/modules/companies/lib/company-modules';
 import { format } from 'date-fns';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
