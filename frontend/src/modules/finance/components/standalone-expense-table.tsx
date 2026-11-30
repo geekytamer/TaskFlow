@@ -28,11 +28,18 @@ import { useConfirm } from '@/components/ui/confirm-dialog';
 import { useCompany } from '@/context/company-context';
 import { useI18n } from '@/context/i18n-context';
 import { useToast } from '@/hooks/use-toast';
-import { useCompanyCurrency } from '@/lib/currency';
+import { CompanyLabel } from '@/modules/groups/components/company-cell';
+import { CurrencyTotals } from '@/modules/groups/components/currency-totals';
+import { useAcross, type AcrossRow } from '@/modules/groups/hooks/use-across';
+import { useCompanyAccess } from '@/modules/groups/hooks/use-company-access';
+import { useRowMoney } from '@/modules/groups/hooks/use-row-money';
+import { CreateTargetSelect, useCreateTarget } from '@/modules/groups/components/company-picker';
+import { MissingCompanies } from '@/modules/groups/components/missing-companies';
+import type { MissingCompany } from '@/lib/fan-out';
+import { inCompanyCurrencies, newestFirst } from '../lib/finance-rows';
 import { createExpense, deleteExpense, getExpenses, updateExpense } from '@/services/financeService';
 import type { Expense } from '@/modules/finance/types';
 import { Pencil, Plus, Trash2, Receipt } from 'lucide-react';
-import { usePermissions } from '@/context/permissions-context';
 import { ApprovalChip } from '@/modules/approvals/components/approval-chip';
 import { useApprovalStatuses } from '@/modules/approvals/hooks/use-approval-statuses';
 
@@ -47,28 +54,34 @@ const emptyForm = () => ({
 });
 
 export function StandaloneExpenseTable() {
-  const { selectedCompany, projects } = useCompany();
+  const { projects } = useCompany();
+  const { key: scopeKey, inTree, only, read } = useAcross();
+  const { accessOf } = useCompanyAccess();
+  const { currencyOf, amount, baseCurrency } = useRowMoney();
+  const create = useCreateTarget('finance.create');
+  const [missing, setMissing] = React.useState<MissingCompany[]>([]);
+  const ticket = React.useRef(0);
   const { language } = useI18n();
-  const { amount } = useCompanyCurrency();
   const { toast } = useToast();
   const confirm = useConfirm();
   const tr = React.useCallback(
     (en: string, ar: string) => (language === 'ar' ? ar : en),
     [language],
   );
-  const canManage = usePermissions().can('finance.edit');
+  const canManage = (companyId: string) => accessOf(companyId).can('finance.edit');
+  const canCreate = inTree ? Boolean(create.target) : canManage(only);
 
-  const [expenses, setExpenses] = React.useState<Expense[]>([]);
+  const [expenses, setExpenses] = React.useState<AcrossRow<Expense>[]>([]);
   const approvalStatus = useApprovalStatuses('expense', expenses);
   const [loading, setLoading] = React.useState(true);
   const [dialogOpen, setDialogOpen] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [form, setForm] = React.useState(emptyForm);
   /** The expense being edited; null while recording a new one. */
-  const [editing, setEditing] = React.useState<Expense | null>(null);
+  const [editing, setEditing] = React.useState<AcrossRow<Expense> | null>(null);
 
   const closeDialog = () => { setForm(emptyForm()); setEditing(null); setDialogOpen(false); };
-  const openEdit = (e: Expense) => {
+  const openEdit = (e: AcrossRow<Expense>) => {
     setEditing(e);
     setForm({
       category: e.category, amount: String(e.amount), expenseDate: format(e.expenseDate, 'yyyy-MM-dd'),
@@ -77,39 +90,48 @@ export function StandaloneExpenseTable() {
     setDialogOpen(true);
   };
 
+  // The form works on one company: the expense's own, or the one chosen for a new one.
+  const formCompanyId = editing?.companyId ?? create.target;
   const companyProjects = React.useMemo(
-    () => projects.filter((p) => p.companyId === selectedCompany?.id),
-    [projects, selectedCompany],
+    () => projects.filter((p) => p.companyId === formCompanyId),
+    [projects, formCompanyId],
   );
+  const setTarget = (id: string) => { create.setTarget(id); setForm((p) => ({ ...p, projectId: '' })); };
 
   const load = React.useCallback(async () => {
-    if (!selectedCompany) {
+    if (!scopeKey) {
       setExpenses([]);
       setLoading(false);
       return;
     }
+    const mine = ++ticket.current;
     setLoading(true);
     try {
-      setExpenses(await getExpenses(selectedCompany.id));
+      const answer = await read(getExpenses);
+      if (mine !== ticket.current) return;
+      setExpenses(inTree ? newestFirst(answer.rows, (e) => e.expenseDate) : answer.rows);
+      setMissing(answer.missing);
     } catch (error: any) {
+      if (mine !== ticket.current) return;
       toast({
         variant: 'destructive',
         title: tr('Expenses unavailable', 'المصروفات غير متاحة'),
         description: error?.message,
       });
     } finally {
-      setLoading(false);
+      if (mine === ticket.current) setLoading(false);
     }
-  }, [selectedCompany, toast, tr]);
+  }, [scopeKey, inTree, read, toast, tr]);
 
   React.useEffect(() => {
     load();
   }, [load]);
 
-  const total = React.useMemo(() => expenses.reduce((sum, e) => sum + e.amount, 0), [expenses]);
+  const total = React.useMemo(() => inCompanyCurrencies(expenses, currencyOf, (e) => e.amount, baseCurrency), [expenses, currencyOf, baseCurrency]);
+  const canManageAny = expenses.some((e) => canManage(e.companyId));
 
   const handleCreate = async () => {
-    if (!selectedCompany) return;
+    if (!formCompanyId) return;
     if (!form.category.trim() || !form.amount || Number(form.amount) <= 0) {
       toast({
         variant: 'destructive',
@@ -141,7 +163,7 @@ export function StandaloneExpenseTable() {
       return;
     }
     try {
-      await createExpense(selectedCompany.id, {
+      await createExpense(formCompanyId, {
         category: form.category.trim(),
         amount: Number(form.amount),
         expenseDate: form.expenseDate || undefined,
@@ -200,7 +222,7 @@ export function StandaloneExpenseTable() {
             )}
           </p>
         </div>
-        {canManage && (
+        {canCreate && (
           <Button size="sm" onClick={() => setDialogOpen(true)}>
             <Plus className="me-2 h-4 w-4" />
             {tr('Record Expense', 'تسجيل مصروف')}
@@ -209,8 +231,9 @@ export function StandaloneExpenseTable() {
       </CardHeader>
       <CardContent>
         <div className="mb-3 text-sm text-muted-foreground">
-          {tr('Total', 'الإجمالي')}: <span className="font-semibold text-foreground">{amount(total)}</span>
+          {tr('Total', 'الإجمالي')}: <span className="inline-flex font-semibold text-foreground"><CurrencyTotals totals={total} /></span>
         </div>
+        <MissingCompanies missing={missing} />
         <div className="max-h-[55vh] overflow-y-auto rounded-lg border">
           <Table>
             <TableHeader className="sticky top-0 z-10 bg-background">
@@ -220,14 +243,14 @@ export function StandaloneExpenseTable() {
                 <TableHead>{tr('Vendor', 'المورد')}</TableHead>
                 <TableHead>{tr('Description', 'الوصف')}</TableHead>
                 <TableHead className="text-end">{tr('Amount', 'المبلغ')}</TableHead>
-                {canManage && <TableHead className="text-end">{tr('Actions', 'إجراءات')}</TableHead>}
+                {canManageAny && <TableHead className="text-end">{tr('Actions', 'إجراءات')}</TableHead>}
               </TableRow>
             </TableHeader>
             <TableBody>
               {loading &&
                 Array.from({ length: 3 }).map((_, i) => (
                   <TableRow key={i}>
-                    {Array.from({ length: canManage ? 6 : 5 }).map((__, j) => (
+                    {Array.from({ length: canManageAny ? 6 : 5 }).map((__, j) => (
                       <TableCell key={j}>
                         <Skeleton className="h-5 w-20" />
                       </TableCell>
@@ -240,15 +263,17 @@ export function StandaloneExpenseTable() {
                     <TableCell>{format(e.expenseDate, 'MMM d, yyyy')}</TableCell>
                     <TableCell className="font-medium">
                       {e.category}
+                      <CompanyLabel companyId={e.companyId} />
                       <ApprovalChip docType="expense" className="ms-2" row={approvalStatus.statusOf(e.id)} onChanged={() => { void load(); }} />
                       {!approvalStatus.statusOf(e.id) && e.approvalStatus === 'pending' && <span className="ms-2 rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[11px] font-normal text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100">{tr('Awaiting approval', 'بانتظار الموافقة')}</span>}
                       {!approvalStatus.statusOf(e.id) && e.approvalStatus === 'rejected' && <span className="ms-2 rounded border border-red-300 bg-red-50 px-1.5 py-0.5 text-[11px] font-normal text-red-800 dark:border-red-800 dark:bg-red-950/40 dark:text-red-200">{tr('Rejected', 'مرفوض')}</span>}
                     </TableCell>
                     <TableCell>{e.vendor || '—'}</TableCell>
                     <TableCell className="max-w-[260px] truncate text-muted-foreground">{e.description || '—'}</TableCell>
-                    <TableCell className="text-end">{amount(e.amount)}</TableCell>
-                    {canManage && (
+                    <TableCell className="text-end">{amount(e.amount, e.companyId)}</TableCell>
+                    {canManageAny && (
                       <TableCell className="whitespace-nowrap text-end">
+                        {canManage(e.companyId) && <>
                         <Button
                           variant="ghost"
                           size="sm"
@@ -267,13 +292,14 @@ export function StandaloneExpenseTable() {
                         >
                           <Trash2 className="h-4 w-4" />
                         </Button>
+                        </>}
                       </TableCell>
                     )}
                   </TableRow>
                 ))}
               {!loading && expenses.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={canManage ? 6 : 5} className="h-24 text-center text-muted-foreground">
+                  <TableCell colSpan={canManageAny ? 6 : 5} className="h-24 text-center text-muted-foreground">
                     {tr('No expenses recorded yet.', 'لا توجد مصروفات مسجلة بعد.')}
                   </TableCell>
                 </TableRow>
@@ -293,6 +319,7 @@ export function StandaloneExpenseTable() {
                 : tr('Capture a business expense. Only category and amount are required.', 'سجّل مصروف عمل. الفئة والمبلغ فقط مطلوبان.')}
             </DialogDescription>
           </DialogHeader>
+          {!editing && <CreateTargetSelect choices={create.choices} target={create.target} setTarget={setTarget} />}
           <div className="grid gap-3 py-2 sm:grid-cols-2">
             <div className="space-y-1">
               <Label>{tr('Category', 'الفئة')} *</Label>

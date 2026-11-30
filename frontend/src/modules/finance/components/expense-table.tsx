@@ -5,8 +5,13 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
+import { useCompanyScope } from '@/context/company-scope-context';
+import { CompanyLabel } from '@/modules/groups/components/company-cell';
+import { useAcross } from '@/modules/groups/hooks/use-across';
+import { useCompanyAccess } from '@/modules/groups/hooks/use-company-access';
+import { useModuleSkip } from '@/modules/groups/hooks/use-module-skip';
+import { useRowMoney } from '@/modules/groups/hooks/use-row-money';
 import { useCompany } from '@/context/company-context';
-import { usePermissions } from '@/context/permissions-context';
 import { getTasks } from '@/services/projectService';
 import { format } from 'date-fns';
 import { ExternalLink, Receipt, Image as ImageIcon, Download } from 'lucide-react';
@@ -15,22 +20,24 @@ import type { Task } from '@/modules/projects/types';
 import { Button } from '@/components/ui/button';
 import { downloadCsv } from '@/modules/finance/lib/csv';
 import { useToast } from '@/hooks/use-toast';
-import { useCompanyCurrency } from '@/lib/currency';
 import { useI18n } from '@/context/i18n-context';
 import { displayName } from '@/lib/display-name';
 
 export function ExpenseTable() {
   const { selectedCompany, projects, currentUser } = useCompany();
-  const seesAllProjects = usePermissions().can('projects.view', { scope: 'company' });
+  const { ids, key: scopeKey, inTree } = useAcross();
+  const { accessOf } = useCompanyAccess();
+  const skipOff = useModuleSkip();
+  const { companyName } = useCompanyScope();
   const [tasks, setTasks] = React.useState<Task[]>([]);
   const [loading, setLoading] = React.useState(true);
   const { toast } = useToast();
   const { t, language } = useI18n();
-  const { amount } = useCompanyCurrency();
+  const { amount } = useRowMoney();
 
   React.useEffect(() => {
     async function load() {
-      if (!selectedCompany) {
+      if (!scopeKey) {
         setTasks([]);
         setLoading(false);
         return;
@@ -51,17 +58,18 @@ export function ExpenseTable() {
       }
     }
     load();
-  }, [selectedCompany, toast]);
+  }, [scopeKey, toast]);
 
   const expenses = React.useMemo(() => {
-    if (!selectedCompany) return [];
+    // In a group: the companies whose finance this person sees and whose tasks are on.
+    const open = new Set(inTree ? ids.filter((id) => accessOf(id).can('finance.view') && !skipOff('tasks')(id)) : ids);
     const visibleProjectIds = projects
-      .filter((p) => p.companyId === selectedCompany.id && (p.visibility === 'Public' || p.memberIds?.includes(currentUser?.id || '') || seesAllProjects))
+      .filter((p) => open.has(p.companyId) && (p.visibility === 'Public' || p.memberIds?.includes(currentUser?.id || '') || accessOf(p.companyId).can('projects.view', { scope: 'company' })))
       .map((p) => p.id);
     return tasks
-      .filter((t) => t.companyId === selectedCompany.id && visibleProjectIds.includes(t.projectId))
+      .filter((t) => open.has(t.companyId) && visibleProjectIds.includes(t.projectId))
       .filter((t) => t.invoiceAmount || t.invoiceVendor || t.invoiceNumber);
-  }, [tasks, selectedCompany, projects, currentUser, seesAllProjects]);
+  }, [tasks, ids, inTree, accessOf, skipOff, projects, currentUser]);
 
   if (loading) {
     return (
@@ -122,10 +130,11 @@ export function ExpenseTable() {
           onClick={() =>
             downloadCsv(
               `expenses-${format(new Date(), 'yyyy-MM-dd')}.csv`,
-              ['task', 'project', 'vendor', 'invoiceNumber', 'amount', 'date', 'receiptUrl'],
+              [...(inTree ? ['company'] : []), 'task', 'project', 'vendor', 'invoiceNumber', 'amount', 'date', 'receiptUrl'],
               expenses.map((task) => {
                 const project = projects.find((p) => p.id === task.projectId);
                 return [
+                  ...(inTree ? [companyName(task.companyId)] : []),
                   task.title,
                   project?.name || '',
                   task.invoiceVendor || '',
@@ -167,7 +176,7 @@ export function ExpenseTable() {
                 const project = projects.find((p) => p.id === task.projectId);
                 return (
                   <TableRow key={task.id}>
-                    <TableCell className="font-medium">{task.title}</TableCell>
+                    <TableCell className="font-medium">{task.title}<CompanyLabel companyId={task.companyId} /></TableCell>
                     <TableCell>
                       {project ? (
                         <div className="flex items-center gap-2">
@@ -189,7 +198,7 @@ export function ExpenseTable() {
                         )}
                       </div>
                     </TableCell>
-                    <TableCell>{amount(task.invoiceAmount || 0)}</TableCell>
+                    <TableCell>{amount(task.invoiceAmount || 0, task.companyId)}</TableCell>
                     <TableCell>{task.invoiceDate ? format(task.invoiceDate, 'MMM d, yyyy') : 'N/A'}</TableCell>
                     <TableCell>
                       {task.invoiceImage ? (

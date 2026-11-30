@@ -119,12 +119,9 @@ export function FinancePage() {
         </TabsContent>
         {tabOn('invoices') && (
           <TabsContent value="invoices" className="space-y-4">
-            <PerCompany>
-              <IfModule module="invoices">
-                <InvoiceTable />
-                <CreditNotesPanel />
-              </IfModule>
-            </PerCompany>
+            {/* The tab is offered when some company here has invoices on; each row is its own company's. */}
+            <InvoiceTable />
+            <CreditNotesPanel />
           </TabsContent>
         )}
         {tabOn('payables') && (
@@ -159,11 +156,9 @@ export function FinancePage() {
           </PerCompany>
         </TabsContent>
         <TabsContent value="expenses" className="space-y-4">
-          <PerCompany>
-            <StandaloneExpenseTable />
-            {/* Task expenses come from the tasks module. */}
-            <IfModule module="tasks"><ExpenseTable /></IfModule>
-          </PerCompany>
+          <StandaloneExpenseTable />
+          {/* Task expenses come from the tasks module. */}
+          {onSomewhere('tasks') && <ExpenseTable />}
         </TabsContent>
         <TabsContent value="bank">
           <OneCompany permission="finance.view">

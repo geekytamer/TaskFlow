@@ -8,11 +8,15 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { useConfirm } from '@/components/ui/confirm-dialog';
-import { useCompany } from '@/context/company-context';
 import { useI18n } from '@/context/i18n-context';
-import { usePermissions } from '@/context/permissions-context';
 import { useToast } from '@/hooks/use-toast';
-import { useCompanyCurrency } from '@/lib/currency';
+import { CompanyLabel } from '@/modules/groups/components/company-cell';
+import { CurrencyTotals } from '@/modules/groups/components/currency-totals';
+import { useAcross } from '@/modules/groups/hooks/use-across';
+import { useCompanyAccess } from '@/modules/groups/hooks/use-company-access';
+import { useRowMoney } from '@/modules/groups/hooks/use-row-money';
+import { useModuleSkip } from '@/modules/groups/hooks/use-module-skip';
+import { inCompanyCurrencies, newestFirst } from '../lib/finance-rows';
 import { deleteCreditNote, getCreditNotes, getInvoices } from '@/services/financeService';
 import type { CreditNote } from '@/modules/finance/types';
 import { FileMinus, Trash2 } from 'lucide-react';
@@ -23,27 +27,34 @@ import { FileMinus, Trash2 } from 'lucide-react';
  * again and, when issued by mistake, deleted (which removes their ledger entries).
  */
 export function CreditNotesPanel({ version = 0 }: { version?: number }) {
-  const { selectedCompany } = useCompany();
+  const { key: scopeKey, inTree, read } = useAcross();
+  const { accessOf } = useCompanyAccess();
+  const { currencyOf, amount, baseCurrency } = useRowMoney();
+  const skipOff = useModuleSkip();
+  const ticket = React.useRef(0);
   const { language } = useI18n();
   const tr = React.useCallback((en: string, ar: string) => (language === 'ar' ? ar : en), [language]);
-  const { amount } = useCompanyCurrency();
   const { toast } = useToast();
   const confirm = useConfirm();
-  const canManage = usePermissions().can('invoices.delete');
+  const canManage = (companyId: string) => accessOf(companyId).can('invoices.delete');
   const [notes, setNotes] = React.useState<CreditNote[] | null>(null);
   const [invoiceNumbers, setInvoiceNumbers] = React.useState<Map<string, string>>(new Map());
 
   const load = React.useCallback(async () => {
-    if (!selectedCompany) return;
+    if (!scopeKey) return;
+    const mine = ++ticket.current;
     try {
-      const [list, invoices] = await Promise.all([getCreditNotes(selectedCompany.id), getInvoices(selectedCompany.id)]);
-      setNotes([...list].sort((a, b) => +b.issueDate - +a.issueDate));
-      setInvoiceNumbers(new Map(invoices.map((i) => [i.id, i.invoiceNumber])));
+      const off = inTree ? skipOff('invoices') : undefined;
+      const [list, invoices] = await Promise.all([read(getCreditNotes, off), read(getInvoices, off)]);
+      if (mine !== ticket.current) return;
+      setNotes(newestFirst(list.rows, (n) => n.issueDate));
+      setInvoiceNumbers(new Map(invoices.rows.map((i) => [i.id, i.invoiceNumber])));
     } catch (error: any) {
+      if (mine !== ticket.current) return;
       setNotes([]);
       toast({ variant: 'destructive', title: tr('Credit notes unavailable', 'إشعارات الدائن غير متاحة'), description: error?.message });
     }
-  }, [selectedCompany, toast, tr]);
+  }, [scopeKey, inTree, read, skipOff, toast, tr]);
 
   React.useEffect(() => { void load(); }, [load, version]);
 
@@ -68,8 +79,9 @@ export function CreditNotesPanel({ version = 0 }: { version?: number }) {
     }
   };
 
-  const total = (notes ?? []).filter((n) => n.status === 'Issued').reduce((sum, n) => sum + n.total, 0);
-  const cols = canManage ? 7 : 6;
+  const total = inCompanyCurrencies((notes ?? []).filter((n) => n.status === 'Issued'), currencyOf, (n) => n.total, baseCurrency);
+  const canManageAny = (notes ?? []).some((n) => canManage(n.companyId));
+  const cols = canManageAny ? 7 : 6;
 
   return (
     <Card>
@@ -80,7 +92,7 @@ export function CreditNotesPanel({ version = 0 }: { version?: number }) {
         </CardTitle>
         <p className="text-sm text-muted-foreground">
           {tr('Issue a credit note from an invoice’s actions. Issued total: ', 'أصدر إشعار دائن من إجراءات الفاتورة. إجمالي الصادر: ')}
-          <span className="font-semibold tabular-nums text-foreground">{amount(total)}</span>
+          <span className="inline-flex font-semibold tabular-nums text-foreground"><CurrencyTotals totals={total} /></span>
         </p>
       </CardHeader>
       <CardContent>
@@ -94,7 +106,7 @@ export function CreditNotesPanel({ version = 0 }: { version?: number }) {
                 <TableHead>{tr('Reason', 'السبب')}</TableHead>
                 <TableHead>{tr('Status', 'الحالة')}</TableHead>
                 <TableHead className="text-end">{tr('Amount', 'المبلغ')}</TableHead>
-                {canManage && <TableHead className="text-end">{tr('Actions', 'إجراءات')}</TableHead>}
+                {canManageAny && <TableHead className="text-end">{tr('Actions', 'إجراءات')}</TableHead>}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -103,17 +115,17 @@ export function CreditNotesPanel({ version = 0 }: { version?: number }) {
               ))}
               {notes?.map((n) => (
                 <TableRow key={n.id}>
-                  <TableCell className="font-medium" dir="ltr">{n.creditNoteNumber}</TableCell>
+                  <TableCell className="font-medium" ><bdi dir="ltr">{n.creditNoteNumber}</bdi><CompanyLabel companyId={n.companyId} /></TableCell>
                   <TableCell>{format(n.issueDate, 'MMM d, yyyy')}</TableCell>
                   <TableCell dir="ltr">{n.invoiceId ? invoiceNumbers.get(n.invoiceId) ?? '—' : '—'}</TableCell>
                   <TableCell className="max-w-[260px] truncate text-muted-foreground" dir="auto">{n.reason || '—'}</TableCell>
                   <TableCell><Badge variant={n.status === 'Issued' ? 'secondary' : 'outline'}>{n.status === 'Issued' ? tr('Issued', 'صادر') : tr('Void', 'ملغى')}</Badge></TableCell>
-                  <TableCell className="text-end tabular-nums">{amount(n.total)}</TableCell>
-                  {canManage && (
+                  <TableCell className="text-end tabular-nums">{amount(n.total, n.companyId)}</TableCell>
+                  {canManageAny && (
                     <TableCell className="text-end">
-                      <Button variant="ghost" size="sm" className="h-8 w-8 p-0 text-muted-foreground hover:text-destructive" onClick={() => handleDelete(n)} aria-label={tr('Delete', 'حذف')}>
+                      {canManage(n.companyId) && <Button variant="ghost" size="sm" className="h-8 w-8 p-0 text-muted-foreground hover:text-destructive" onClick={() => handleDelete(n)} aria-label={tr('Delete', 'حذف')}>
                         <Trash2 className="h-4 w-4" />
-                      </Button>
+                      </Button>}
                     </TableCell>
                   )}
                 </TableRow>
