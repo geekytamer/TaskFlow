@@ -223,6 +223,7 @@ const mapManagementReportSummary = (summary: any): ManagementReportSummary => ({
     revenueThisMonth: Number(summary?.finance?.revenueThisMonth || 0),
     expensesThisMonth: Number(summary?.finance?.expensesThisMonth || 0),
     netProfitThisMonth: Number(summary?.finance?.netProfitThisMonth || 0),
+    cash: Number(summary?.finance?.cash || 0),
   },
   inventory: {
     totalItems: Number(summary?.inventory?.totalItems || 0),
@@ -1291,6 +1292,8 @@ export interface FinanceAgingResponse {
   asOf: string;
   receivables: AgingBucket[];
   payables: AgingBucket[];
+  /** The part with each company of the same group. */
+  group?: Array<{ companyId: string; receivables: AgingBucket[]; payables: AgingBucket[] }>;
 }
 
 export async function getFinanceAging(companyId: string): Promise<FinanceAgingResponse> {

@@ -1196,6 +1196,8 @@ export interface ProfitAndLossReport {
   totalRevenue: number;
   totalExpenses: number;
   netIncome: number;
+  /** The part of the totals that is trade with each company of the same group: a group holding both leaves it out of its own profit. */
+  intercompany: Array<{ companyId: string; revenue: number; expenses: number }>;
 }
 
 export type VendorBillStatus = 'Draft' | 'Approved' | 'Paid' | 'Overdue';
@@ -2310,6 +2312,8 @@ export interface FinanceOverview {
   revenueThisMonth: number;
   expensesThisMonth: number;
   netProfitThisMonth: number;
+  /** What the cash and bank accounts (1000, 1010) hold. */
+  cash: number;
 }
 
 export interface SanitizedUser extends Omit<User, 'password'> {}

@@ -3,6 +3,7 @@
 import { IfModule } from '@/modules/groups/components/if-module';
 import { useCompanyScope } from '@/context/company-scope-context';
 import { useCompany } from '@/context/company-context';
+import { OneCompany } from '@/modules/groups/components/one-company';
 import { PerCompany } from '@/modules/groups/components/per-company';
 import * as React from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -12,6 +13,7 @@ import { CreditNotesPanel } from './credit-notes-panel';
 import { ExpenseTable } from './expense-table';
 import { StandaloneExpenseTable } from './standalone-expense-table';
 import { FinanceOverviewPanel } from './finance-overview';
+import { GroupFinanceOverview } from './group-finance-overview';
 import { VendorBillTable } from './vendor-bill-table';
 import { PendingPayablesPanel } from './pending-payables-panel';
 import { JournalTable } from './journal-table';
@@ -113,18 +115,13 @@ export function FinancePage() {
           </TabsList>
         </div>
         <TabsContent value="overview">
-          <PerCompany>
-            <FinanceOverviewPanel />
-          </PerCompany>
+          {inTree ? <GroupFinanceOverview /> : <FinanceOverviewPanel />}
         </TabsContent>
         {tabOn('invoices') && (
           <TabsContent value="invoices" className="space-y-4">
-            <PerCompany>
-              <IfModule module="invoices">
-                <InvoiceTable />
-                <CreditNotesPanel />
-              </IfModule>
-            </PerCompany>
+            {/* The tab is offered when some company here has invoices on; each row is its own company's. */}
+            <InvoiceTable />
+            <CreditNotesPanel />
           </TabsContent>
         )}
         {tabOn('payables') && (
@@ -144,9 +141,9 @@ export function FinancePage() {
           </PerCompany>
         </TabsContent>
         <TabsContent value="accounting">
-          <PerCompany>
+          <OneCompany permission="finance.view">
             <FinancialReportsPanel />
-          </PerCompany>
+          </OneCompany>
         </TabsContent>
         <TabsContent value="reports">
           <PerCompany>
@@ -159,21 +156,19 @@ export function FinancePage() {
           </PerCompany>
         </TabsContent>
         <TabsContent value="expenses" className="space-y-4">
-          <PerCompany>
-            <StandaloneExpenseTable />
-            {/* Task expenses come from the tasks module. */}
-            <IfModule module="tasks"><ExpenseTable /></IfModule>
-          </PerCompany>
+          <StandaloneExpenseTable />
+          {/* Task expenses come from the tasks module. */}
+          {onSomewhere('tasks') && <ExpenseTable />}
         </TabsContent>
         <TabsContent value="bank">
-          <PerCompany>
+          <OneCompany permission="finance.view">
             <BankReconciliationPanel />
-          </PerCompany>
+          </OneCompany>
         </TabsContent>
         <TabsContent value="assets">
-          <PerCompany>
+          <OneCompany permission="finance.view">
             <FixedAssetsPanel />
-          </PerCompany>
+          </OneCompany>
         </TabsContent>
         <TabsContent value="recurring">
           <PerCompany>
@@ -181,19 +176,19 @@ export function FinancePage() {
           </PerCompany>
         </TabsContent>
         <TabsContent value="budgets">
-          <PerCompany>
+          <OneCompany permission="finance.view">
             <BudgetPanel />
-          </PerCompany>
+          </OneCompany>
         </TabsContent>
         <TabsContent value="vat">
-          <PerCompany>
+          <OneCompany permission="finance.view">
             <VatPanel />
-          </PerCompany>
+          </OneCompany>
         </TabsContent>
         <TabsContent value="intercompany">
-          <PerCompany>
+          <OneCompany permission="finance.view">
             <IntercompanyPanel />
-          </PerCompany>
+          </OneCompany>
         </TabsContent>
       </Tabs>
     </SectionPageShell>

@@ -24,6 +24,18 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { useCompany } from '@/context/company-context';
+import { useCompanyScope } from '@/context/company-scope-context';
+import type { MissingCompany } from '@/lib/fan-out';
+import { CompanyLabel } from '@/modules/groups/components/company-cell';
+import { CreateInCompany } from '@/modules/groups/components/company-picker';
+import { CurrencyTotals } from '@/modules/groups/components/currency-totals';
+import { InCompany } from '@/modules/groups/components/in-company';
+import { MissingCompanies } from '@/modules/groups/components/missing-companies';
+import { useAcross } from '@/modules/groups/hooks/use-across';
+import { useCompanyAccess } from '@/modules/groups/hooks/use-company-access';
+import { useModuleSkip } from '@/modules/groups/hooks/use-module-skip';
+import { useRowMoney } from '@/modules/groups/hooks/use-row-money';
+import { inCompanyCurrencies, newestFirst, templateFor } from '../lib/finance-rows';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useToast } from '@/hooks/use-toast';
 import {
@@ -55,16 +67,27 @@ import { SectionToolbar } from '@/modules/operations/components/section-toolbar'
 import { RecordSupportPanel } from '@/modules/shared/components/record-support-panel';
 import { InvoiceDocument } from './invoice-document';
 import { InvoiceCommissionsPanel } from './invoice-commissions-panel';
-import { inCompanyCurrency, useCompanyCurrency } from '@/lib/currency';
+import { inCompanyCurrency } from '@/lib/currency';
 import { getCampaigns, type CrmCampaign } from '@/services/crmService';
-import { usePermissions } from '@/context/permissions-context';
 import { SendDocumentDialog } from '@/modules/whatsapp/components/send-document-dialog';
 import { useLiveRefresh } from '@/lib/live';
 import { ApprovalChip } from '@/modules/approvals/components/approval-chip';
 import { useApprovalStatuses } from '@/modules/approvals/hooks/use-approval-statuses';
 
+/**
+ * A company's invoices; with a whole group open, every company's in one list.
+ * Each row is gated, priced and acted on by its own company.
+ */
 export function InvoiceTable() {
-  const { selectedCompany } = useCompany();
+  const { selectedCompany, companies } = useCompany();
+  const { companyName } = useCompanyScope();
+  const { key: scopeKey, inTree, only, read } = useAcross();
+  const { accessOf } = useCompanyAccess();
+  const { currencyOf, amountIn, money, baseCurrency } = useRowMoney();
+  const skipOff = useModuleSkip();
+  const [missing, setMissing] = React.useState<MissingCompany[]>([]);
+  const ticket = React.useRef(0);
+  const companyOf = (id: string) => companies.find((c) => c.id === id) ?? null;
   const [invoices, setInvoices] = React.useState<Invoice[]>([]);
   const approvalStatus = useApprovalStatuses('invoice', invoices);
   const [clients, setClients] = React.useState<Client[]>([]);
@@ -95,16 +118,14 @@ export function InvoiceTable() {
   const confirm = useConfirm();
   const { t, language } = useI18n();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
-  const { money, amountIn } = useCompanyCurrency();
-  const permissions = usePermissions();
-  const canManageFinance = permissions.can('invoices.edit');
+  const canManage = (companyId: string) => accessOf(companyId).can('invoices.edit');
   // WhatsApp: needs the company's number connected and the right to send.
-  const canWhatsapp = permissions.can('whatsapp.send') && permissions.moduleOn('whatsapp');
+  const canWhatsapp = (companyId: string) => accessOf(companyId).can('whatsapp.send') && accessOf(companyId).moduleOn('whatsapp');
   const [whatsappInvoice, setWhatsappInvoice] = React.useState<Invoice | null>(null);
 
   const fetchData = React.useCallback(async (opts?: { quiet?: boolean }) => {
     const quiet = opts?.quiet === true;
-    if (!selectedCompany) {
+    if (!scopeKey) {
       setInvoices([]);
       setClients([]);
       setTemplates([]);
@@ -112,22 +133,27 @@ export function InvoiceTable() {
       setLoading(false);
       return;
     }
+    const mine = ++ticket.current;
     if (!quiet) setLoading(true);
     try {
+      const off = inTree ? skipOff('invoices') : undefined;
+      const tasksOn = scopeKey.split(',').some((id) => !skipOff('tasks')(id));
       const [invoiceData, clientData, templateData, taskData, campaignData] = await Promise.all([
-        getInvoices(selectedCompany.id),
-        getClients(selectedCompany.id),
-        getInvoiceTemplates(selectedCompany.id),
-        isModuleOn(selectedCompany, 'tasks') ? getTasks() : Promise.resolve([] as Awaited<ReturnType<typeof getTasks>>),
-        isModuleOn(selectedCompany, 'campaigns') ? getCampaigns(selectedCompany.id, true) : Promise.resolve([] as Awaited<ReturnType<typeof getCampaigns>>),
+        read(getInvoices, off),
+        read(getClients, off),
+        read((id) => getInvoiceTemplates(id), off),
+        tasksOn ? getTasks() : Promise.resolve([] as Awaited<ReturnType<typeof getTasks>>),
+        read((id) => getCampaigns(id, true), skipOff('campaigns')),
       ]);
-      setInvoices(invoiceData);
-      setClients(clientData);
-      setTemplates(templateData);
-      setTasks(taskData.filter((t) => t.companyId === selectedCompany.id));
-      setCampaigns(campaignData);
+      if (mine !== ticket.current) return;
+      setInvoices(inTree ? newestFirst(invoiceData.rows, (i) => i.issueDate) : invoiceData.rows);
+      setMissing(invoiceData.missing);
+      setClients(clientData.rows);
+      setTemplates(templateData.rows);
+      setTasks(taskData.filter((t) => scopeKey.split(',').includes(t.companyId)));
+      setCampaigns(campaignData.rows);
     } catch (error: any) {
-      if (quiet) return;
+      if (quiet || mine !== ticket.current) return;
       setInvoices([]);
       setClients([]);
       setTemplates([]);
@@ -138,9 +164,9 @@ export function InvoiceTable() {
         description: error?.message || t('invoiceTable.toastLoadInvoicesFailed'),
       });
     } finally {
-      setLoading(false);
+      if (mine === ticket.current) setLoading(false);
     }
-  }, [selectedCompany, toast, t]);
+  }, [scopeKey, inTree, read, skipOff, toast, t]);
 
   // Colleagues' changes show up without reloading.
   useLiveRefresh(['invoices', 'payments', 'credit-notes', 'sales-orders', 'contacts', 'clients'], () => fetchData({ quiet: true }));
@@ -158,11 +184,6 @@ export function InvoiceTable() {
 
   const getTemplateName = (templateId?: string) =>
     templateId ? templates.find((template) => template.id === templateId)?.name || tr('Custom', 'مخصص') : tr('Default', 'افتراضي');
-
-  const getTemplate = (templateId?: string) =>
-    (templateId ? templates.find((template) => template.id === templateId) : undefined)
-    || templates.find((template) => template.isDefault)
-    || templates[0];
 
   const getCampaignName = (campaignId?: string) =>
     campaignId ? campaigns.find((campaign) => campaign.id === campaignId)?.name || campaignId : undefined;
@@ -191,7 +212,7 @@ export function InvoiceTable() {
 
   const submitCreditNote = async () => {
     const invoice = creditDialog.invoice;
-    if (!invoice || !selectedCompany) return;
+    if (!invoice) return;
     const amount = Number(creditAmount);
     if (!Number.isFinite(amount) || amount <= 0) {
       toast({ variant: 'destructive', title: t('invoiceTable.creditInvalid') });
@@ -199,7 +220,7 @@ export function InvoiceTable() {
     }
     setCreditPending(true);
     try {
-      const answer = await createCreditNote(selectedCompany.id, {
+      const answer = await createCreditNote(invoice.companyId, {
         invoiceId: invoice.id,
         reason: creditReason.trim() || undefined,
         lineItems: [{ description: creditReason.trim() || t('invoiceTable.creditDefaultLine'), amount }],
@@ -247,14 +268,15 @@ export function InvoiceTable() {
         getClientName(invoice.clientId, invoice.contactId),
         invoice.status,
         taskText,
+        inTree ? companyName(invoice.companyId) : '',
       ].some((value) => value.toLowerCase().includes(query));
     });
-  }, [invoices, search, statusFilter, tasks, clients, campaigns]);
+  }, [invoices, search, statusFilter, tasks, clients, campaigns, inTree, companyName]);
 
+  // In each company's currency: a foreign invoice counts at its own rate; a draft is not owed yet.
   const filteredOutstanding = React.useMemo(
-    // Summed in the company currency: a foreign invoice counts at its own rate.
-    () => filteredInvoices.reduce((sum, invoice) => sum + inCompanyCurrency(invoice.outstandingAmount, invoice.exchangeRate), 0),
-    [filteredInvoices],
+    () => inCompanyCurrencies(filteredInvoices.filter((invoice) => invoice.status !== 'Draft'), currencyOf, (invoice) => inCompanyCurrency(invoice.outstandingAmount, invoice.exchangeRate), baseCurrency),
+    [filteredInvoices, currencyOf, baseCurrency],
   );
 
   const handleStatusChange = async (invoiceId: string, status: InvoiceStatus) => {
@@ -271,9 +293,9 @@ export function InvoiceTable() {
   };
 
   const handleBulkStatus = async (targetStatus: InvoiceStatus, currentStatus: InvoiceStatus) => {
-    if (!selectedCompany) return;
+    if (!only) return;
     try {
-      const result = await bulkUpdateInvoiceStatus(selectedCompany.id, targetStatus, {
+      const result = await bulkUpdateInvoiceStatus(only, targetStatus, {
         currentStatus,
       });
       await fetchData();
@@ -358,6 +380,7 @@ export function InvoiceTable() {
 
   return (
     <>
+      <MissingCompanies missing={missing} />
       <SectionToolbar
         search={(
           <Input
@@ -386,10 +409,13 @@ export function InvoiceTable() {
             </SelectContent>
           </Select>
         )}
-        summary={t('invoiceTable.invoicesSummary').replace('{count}', String(filteredInvoices.length)).replace('{amount}', money(filteredOutstanding))}
+        summary={inTree
+          ? <span className="inline-flex flex-wrap items-baseline gap-x-2">{tr(`${filteredInvoices.length} invoices, still to collect:`, `${filteredInvoices.length} فاتورة، المتبقي للتحصيل:`)} <CurrencyTotals totals={filteredOutstanding} /></span>
+          : t('invoiceTable.invoicesSummary').replace('{count}', String(filteredInvoices.length)).replace('{amount}', money(filteredOutstanding[0]?.value ?? 0, selectedCompany.id))}
         actions={(
           <div data-tutorial="invoice-bulk-actions" className="flex items-center gap-2">
-            {canManageFinance && (
+            {/* On a company as a whole: never on several at once. */}
+            {only && canManage(only) && (
               <>
                 <Button
                   variant="outline"
@@ -414,6 +440,7 @@ export function InvoiceTable() {
                 downloadCsv(
                   `invoices-${format(new Date(), 'yyyy-MM-dd')}.csv`,
                   [
+                    ...(inTree ? ['company'] : []),
                     'invoiceNumber',
                     'client',
                     'issueDate',
@@ -423,13 +450,14 @@ export function InvoiceTable() {
                     'currency',
                   ],
                   filteredInvoices.map((invoice) => [
+                    ...(inTree ? [companyName(invoice.companyId)] : []),
                     invoice.invoiceNumber,
                     getClientName(invoice.clientId, invoice.contactId),
                     invoice.issueDate.toISOString(),
                     invoice.dueDate.toISOString(),
                     invoice.total,
                     invoice.status,
-                    invoice.currency || 'USD',
+                    invoice.currency || currencyOf(invoice.companyId) || '',
                   ]),
                 )
               }
@@ -437,25 +465,29 @@ export function InvoiceTable() {
               <Download className="me-2 h-4 w-4" />
               {t('finance.exportCsv')}
             </Button>
-            {canManageFinance && (
-              <CreateInvoiceSheet
-                open={isSheetOpen}
-                onOpenChange={setIsSheetOpen}
-                onInvoiceCreated={fetchData}
-              >
-                <Button data-tutorial="invoice-create-btn">
-                  <PlusCircle className="me-2 h-4 w-4" />
-                  {t('finance.createInvoice')}
-                </Button>
-              </CreateInvoiceSheet>
+            {(inTree || canManage(only)) && (
+              <CreateInCompany permission="invoices.create">
+                <CreateInvoiceSheet
+                  open={isSheetOpen}
+                  onOpenChange={setIsSheetOpen}
+                  onInvoiceCreated={fetchData}
+                >
+                  <Button data-tutorial="invoice-create-btn">
+                    <PlusCircle className="me-2 h-4 w-4" />
+                    {t('finance.createInvoice')}
+                  </Button>
+                </CreateInvoiceSheet>
+              </CreateInCompany>
             )}
-            {canManageFinance && editingInvoice && (
-              <CreateInvoiceSheet
-                open={isEditSheetOpen}
-                onOpenChange={setIsEditSheetOpen}
-                onInvoiceCreated={fetchData}
-                invoiceToEdit={editingInvoice}
-              />
+            {editingInvoice && canManage(editingInvoice.companyId) && (
+              <InCompany companyId={editingInvoice.companyId}>
+                <CreateInvoiceSheet
+                  open={isEditSheetOpen}
+                  onOpenChange={setIsEditSheetOpen}
+                  onInvoiceCreated={fetchData}
+                  invoiceToEdit={editingInvoice}
+                />
+              </InCompany>
             )}
           </div>
         )}
@@ -480,17 +512,17 @@ export function InvoiceTable() {
           <TableBody>
             {filteredInvoices.map((invoice) => (
               <TableRow key={invoice.id}>
-                <TableCell className="font-medium">{invoice.invoiceNumber}</TableCell>
+                <TableCell className="font-medium">{invoice.invoiceNumber}<CompanyLabel companyId={invoice.companyId} /></TableCell>
                 <TableCell>{getClientName(invoice.clientId, invoice.contactId)}</TableCell>
                 <TableCell>{format(invoice.issueDate, 'MMM d, yyyy')}</TableCell>
                 <TableCell>{format(invoice.dueDate, 'MMM d, yyyy')}</TableCell>
                 <TableCell>{getTemplateName(invoice.templateId)}</TableCell>
-                <TableCell className="text-end">{amountIn(invoice.total, invoice.currency)}</TableCell>
-                <TableCell className="text-end">{amountIn(invoice.paidAmount || 0, invoice.currency)}</TableCell>
-                <TableCell className="text-end">{amountIn(invoice.outstandingAmount || 0, invoice.currency)}</TableCell>
+                <TableCell className="text-end">{amountIn(invoice.total, invoice.currency, invoice.companyId)}</TableCell>
+                <TableCell className="text-end">{amountIn(invoice.paidAmount || 0, invoice.currency, invoice.companyId)}</TableCell>
+                <TableCell className="text-end">{amountIn(invoice.outstandingAmount || 0, invoice.currency, invoice.companyId)}</TableCell>
                 <TableCell>
                   <div className="flex items-center gap-2">
-                    {canManageFinance ? (
+                    {canManage(invoice.companyId) ? (
                       <Select
                         value={invoice.status}
                         onValueChange={(value) => handleStatusChange(invoice.id, value as InvoiceStatus)}
@@ -537,7 +569,7 @@ export function InvoiceTable() {
                       <Eye className="me-2 h-4 w-4" />
                       {t('invoiceTable.previewBtn')}
                     </Button>
-                    {canManageFinance && invoice.status === 'Draft' && (
+                    {canManage(invoice.companyId) && invoice.status === 'Draft' && (
                     <Button
                       variant="outline"
                       size="sm"
@@ -550,7 +582,7 @@ export function InvoiceTable() {
                       {t('invoiceTable.editBtn')}
                     </Button>
                     )}
-                    {canManageFinance && (
+                    {canManage(invoice.companyId) && (
                     <Button
                       variant="outline"
                       size="sm"
@@ -575,7 +607,7 @@ export function InvoiceTable() {
                       <Trash2 className="h-4 w-4" />
                     </Button>
                     )}
-                    {canManageFinance && (
+                    {canManage(invoice.companyId) && (
                     <Dialog
                       open={paymentDialog.open && paymentDialog.invoice?.id === invoice.id}
                       onOpenChange={(open) => {
@@ -618,15 +650,15 @@ export function InvoiceTable() {
                               <div className="grid gap-3 sm:grid-cols-3">
                                 <div className="rounded-md border p-3 text-sm">
                                   <div className="text-muted-foreground">{t('invoiceTable.invoiceTotalLabel')}</div>
-                                  <div className="text-lg font-semibold">{amountIn(invoice.total, invoice.currency)}</div>
+                                  <div className="text-lg font-semibold">{amountIn(invoice.total, invoice.currency, invoice.companyId)}</div>
                                 </div>
                                 <div className="rounded-md border p-3 text-sm">
                                   <div className="text-muted-foreground">{t('invoiceTable.paidLabel')}</div>
-                                  <div className="text-lg font-semibold">{amountIn(invoice.paidAmount || 0, invoice.currency)}</div>
+                                  <div className="text-lg font-semibold">{amountIn(invoice.paidAmount || 0, invoice.currency, invoice.companyId)}</div>
                                 </div>
                                 <div className="rounded-md border p-3 text-sm">
                                   <div className="text-muted-foreground">{t('invoiceTable.outstandingLabel')}</div>
-                                  <div className="text-lg font-semibold">{amountIn(invoice.outstandingAmount || 0, invoice.currency)}</div>
+                                  <div className="text-lg font-semibold">{amountIn(invoice.outstandingAmount || 0, invoice.currency, invoice.companyId)}</div>
                                 </div>
                               </div>
                               <div className="grid gap-3 sm:grid-cols-3">
@@ -702,7 +734,7 @@ export function InvoiceTable() {
                                       <TableCell>{format(payment.paidAt, 'MMM d, yyyy')}</TableCell>
                                       <TableCell>{payment.method || '—'}</TableCell>
                                       <TableCell>{payment.note || '—'}</TableCell>
-                                      <TableCell className="text-end">{amountIn(payment.amount, invoice.currency)}</TableCell>
+                                      <TableCell className="text-end">{amountIn(payment.amount, invoice.currency, invoice.companyId)}</TableCell>
                                       <TableCell className="text-end">
                                         <Button
                                           variant="ghost"
@@ -748,15 +780,15 @@ export function InvoiceTable() {
                               </TableBody>
                             </Table>
                           </div>
-                          {selectedCompany && (
+                          <InCompany companyId={invoice.companyId}>
                             <RecordSupportPanel
-                              companyId={selectedCompany.id}
+                              companyId={invoice.companyId}
                               entityType="invoice"
                               entityId={invoice.id}
                               title={t('invoiceTable.attachmentsTitle')}
                               compact
                             />
-                          )}
+                          </InCompany>
                         </div>
                         {(invoice.outstandingAmount || 0) > 0 && (
                         <DialogFooter>
@@ -840,12 +872,12 @@ export function InvoiceTable() {
               {t('invoiceTable.printHint')}
             </p>
             <div className="flex flex-wrap items-center gap-2">
-              {canManageFinance && previewInvoice && previewInvoice.status !== 'Draft' && (previewInvoice.outstandingAmount ?? 0) > 0 ? (
+              {previewInvoice && canManage(previewInvoice.companyId) && previewInvoice.status !== 'Draft' && (previewInvoice.outstandingAmount ?? 0) > 0 ? (
                 <Button variant="outline" onClick={() => previewInvoice && openCreditDialog(previewInvoice)}>
                   {t('invoiceTable.creditNote')}
                 </Button>
               ) : null}
-              {canManageFinance && previewInvoice && previewInvoice.status !== 'Draft' && (
+              {previewInvoice && canManage(previewInvoice.companyId) && previewInvoice.status !== 'Draft' && (
                 <EmailInvoiceButton invoiceId={previewInvoice.id} invoiceNumber={previewInvoice.invoiceNumber} defaultTo={clients.find((c) => c.id === previewInvoice.clientId)?.email} />
               )}
               <Button asChild variant="outline">
@@ -861,7 +893,7 @@ export function InvoiceTable() {
                 <Download className="me-2 h-4 w-4" />
                 {pdfPending ? t('invoiceTable.pdfPending') : t('invoiceTable.downloadPdf')}
               </Button>
-              {canWhatsapp && previewInvoice && (
+              {previewInvoice && canWhatsapp(previewInvoice.companyId) && (
                 <Button variant="outline" onClick={() => setWhatsappInvoice(previewInvoice)}>
                   <MessageCircle className="me-2 h-4 w-4" />
                   {tr('Send by WhatsApp', 'إرسال عبر واتساب')}
@@ -875,15 +907,17 @@ export function InvoiceTable() {
                 <InvoiceDocument
                   invoice={previewInvoice}
                   client={clients.find((client) => client.id === previewInvoice.clientId)}
-                  company={selectedCompany}
-                  template={previewInvoice.templateSnapshot || getTemplate(previewInvoice.templateId)}
+                  company={companyOf(previewInvoice.companyId) ?? selectedCompany}
+                  template={previewInvoice.templateSnapshot || templateFor(templates, previewInvoice.companyId, previewInvoice.templateId)}
                 />
               </div>
-              {selectedCompany && isModuleOn(selectedCompany, 'commissions') && (
-                <InvoiceCommissionsPanel
-                  companyId={selectedCompany.id}
-                  invoiceId={previewInvoice.id}
-                />
+              {isModuleOn(companyOf(previewInvoice.companyId), 'commissions') && (
+                <InCompany companyId={previewInvoice.companyId}>
+                  <InvoiceCommissionsPanel
+                    companyId={previewInvoice.companyId}
+                    invoiceId={previewInvoice.id}
+                  />
+                </InCompany>
               )}
             </div>
           )}
@@ -904,7 +938,11 @@ export function InvoiceTable() {
                 {tr('Credit notes need approval in this company: it goes for approval and is recorded once approved.', 'الإشعارات الدائنة تحتاج إلى موافقة في هذه الشركة: يُرسل للموافقة ويُسجَّل بعد اعتماده.')}
               </p>
             )}
-            {creditDialog.invoice && <WaitingHolds companyId={creditDialog.invoice.companyId} docType="credit_note" targetId={creditDialog.invoice.id} currency={creditDialog.invoice.currency} />}
+            {creditDialog.invoice && (
+              <InCompany companyId={creditDialog.invoice.companyId}>
+                <WaitingHolds companyId={creditDialog.invoice.companyId} docType="credit_note" targetId={creditDialog.invoice.id} currency={creditDialog.invoice.currency} />
+              </InCompany>
+            )}
             <div className="space-y-1">
               <Label>{t('invoiceTable.creditAmount')}</Label>
               <Input
@@ -938,6 +976,7 @@ export function InvoiceTable() {
         </DialogContent>
       </Dialog>
       {whatsappInvoice && (
+        <InCompany companyId={whatsappInvoice.companyId}>
         <SendDocumentDialog
           open={Boolean(whatsappInvoice)}
           onOpenChange={(open) => !open && setWhatsappInvoice(null)}
@@ -946,6 +985,7 @@ export function InvoiceTable() {
           number={whatsappInvoice.invoiceNumber}
           defaultPhone={clients.find((c) => c.id === whatsappInvoice.contactId || c.id === whatsappInvoice.clientId)?.phone || undefined}
         />
+        </InCompany>
       )}
     </>
   );

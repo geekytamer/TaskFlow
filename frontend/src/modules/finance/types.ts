@@ -522,6 +522,8 @@ export interface ProfitAndLossReport {
   totalRevenue: number;
   totalExpenses: number;
   netIncome: number;
+  /** The part that is trade with each company of the same group. */
+  intercompany: Array<{ companyId: string; revenue: number; expenses: number }>;
 }
 
 export type VendorBillStatus = 'Draft' | 'Approved' | 'Paid' | 'Overdue';
@@ -737,4 +739,6 @@ export interface FinanceOverview {
   revenueThisMonth: number;
   expensesThisMonth: number;
   netProfitThisMonth: number;
+  /** What the cash and bank accounts hold. */
+  cash: number;
 }

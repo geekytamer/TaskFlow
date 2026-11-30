@@ -9,9 +9,10 @@ import { useCompanyScope } from '@/context/company-scope-context';
 import { defaultCurrencyCode, normalizeCurrencyCode, type SupportedCurrencyCode } from '@/lib/currency';
 import { getCompanyFinanceSettings } from '@/services/financeService';
 
-export function useCurrencyOf(): (companyId: string) => SupportedCurrencyCode {
+/** A company's currency once it is known; undefined while it loads, or when it could not be read. */
+export function useKnownCurrencyOf(): (companyId: string) => SupportedCurrencyCode | undefined {
   const { companyIds } = useCompanyScope();
-  const [codes, setCodes] = React.useState<Record<string, SupportedCurrencyCode>>({});
+  const [codes, setCodes] = React.useState<Record<string, SupportedCurrencyCode | undefined>>({});
   const key = companyIds.join(',');
   React.useEffect(() => {
     let active = true;
@@ -20,10 +21,15 @@ export function useCurrencyOf(): (companyId: string) => SupportedCurrencyCode {
         const settings = await getCompanyFinanceSettings(id);
         return [id, normalizeCurrencyCode(settings?.currencyCode)] as const;
       } catch {
-        return [id, defaultCurrencyCode] as const;
+        return [id, undefined] as const;
       }
-    })).then((pairs) => { if (active) setCodes(Object.fromEntries(pairs)); });
+    })).then((pairs) => { if (active) setCodes((prev) => ({ ...prev, ...Object.fromEntries(pairs) })); });
     return () => { active = false; };
   }, [key]);
-  return React.useCallback((companyId: string) => codes[companyId] ?? defaultCurrencyCode, [codes]);
+  return React.useCallback((companyId: string) => codes[companyId], [codes]);
+}
+
+export function useCurrencyOf(): (companyId: string) => SupportedCurrencyCode {
+  const known = useKnownCurrencyOf();
+  return React.useCallback((companyId: string) => known(companyId) ?? defaultCurrencyCode, [known]);
 }
