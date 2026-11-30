@@ -21344,7 +21344,27 @@ export class DataStore {
       totalRevenue,
       totalExpenses,
       netIncome: Number((totalRevenue - totalExpenses).toFixed(2)),
+      intercompany: this.intercompanyTrade(companyId, effectiveFrom, to),
     };
+  }
+
+  /** Revenue and expenses in entries made with a company that is now in the same group. */
+  private intercompanyTrade(companyId: string, from: Date, to: Date): { revenue: number; expenses: number } {
+    const sisters = this.sisterCompanyIds(companyId);
+    if (!sisters.length) return { revenue: 0, expenses: 0 };
+    const rows = this.db
+      .prepare(
+        `SELECT a.type AS type, COALESCE(SUM(l.credit - l.debit), 0) AS net
+         FROM journal_lines l
+         JOIN journal_entries e ON e.id = l.entryId
+         JOIN ledger_accounts a ON a.id = l.accountId
+         WHERE e.companyId = ? AND e.entryDate >= ? AND e.entryDate <= ? AND a.type IN ('Revenue', 'Expense')
+           AND EXISTS (SELECT 1 FROM journal_lines p WHERE p.entryId = e.id AND p.partnerCompanyId IN (${sisters.map(() => '?').join(', ')}))
+         GROUP BY a.type`,
+      )
+      .all(companyId, from.toISOString(), to.toISOString(), ...sisters) as Array<{ type: string; net: number }>;
+    const net = (type: string) => Number((rows.find((r) => r.type === type)?.net ?? 0).toFixed(2));
+    return { revenue: net('Revenue') + 0, expenses: -net('Expense') + 0 };
   }
 
   /**
@@ -21947,13 +21967,18 @@ export class DataStore {
     return trx();
   }
 
+  /** Issued invoices with something left to collect. */
+  private openInvoices(companyId: string): Invoice[] {
+    return this.listInvoices(companyId)
+      .filter((invoice) => invoice.status !== 'Draft' && (invoice.outstandingAmount ?? invoice.total) > 0);
+  }
+
   getReceivablesAging(companyId: string, asOf: Date = new Date()): AgingBucket[] {
     return this.calculateAgingBuckets(
-      this.listInvoices(companyId)
-        .filter((invoice) => (invoice.outstandingAmount ?? invoice.total) > 0)
+      this.openInvoices(companyId)
         .map((invoice) => ({
           dueDate: invoice.dueDate,
-          amount: invoice.outstandingAmount ?? invoice.total,
+          amount: (invoice.outstandingAmount ?? invoice.total) * (invoice.exchangeRate || 1),
         })),
       asOf,
     );
@@ -22177,18 +22202,25 @@ export class DataStore {
     const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).toISOString();
     const nextMonth = new Date(now.getFullYear(), now.getMonth() + 1, 1).toISOString();
 
-    const openReceivablesAmount = this.listInvoices(companyId)
-      .filter((invoice) => (invoice.outstandingAmount ?? invoice.total) > 0)
-      .reduce((sum, invoice) => sum + (invoice.outstandingAmount ?? invoice.total) * (invoice.exchangeRate || 1), 0);
-    const openPayablesAmount = this.listVendorBills(companyId)
-      .filter(
-        (bill) =>
-          bill.status !== 'Draft' && (bill.outstandingAmount ?? bill.amount) > 0,
+    // In the company currency; a draft is not owed until it is issued.
+    const owedToUs = this.openInvoices(companyId)
+      .map((invoice) => ({ amount: (invoice.outstandingAmount ?? invoice.total) * (invoice.exchangeRate || 1), group: this.intercompanyPartner('client', invoice.clientId) !== null }));
+    const weOwe = this.listVendorBills(companyId)
+      .filter((bill) => bill.status !== 'Draft' && (bill.outstandingAmount ?? bill.amount) > 0)
+      .map((bill) => ({ amount: bill.outstandingAmount ?? bill.amount, group: this.intercompanyPartner('supplier', bill.supplierId) !== null }));
+    const sum = (rows: Array<{ amount: number; group: boolean }>, groupOnly = false) =>
+      Number(rows.reduce((n, r) => (groupOnly && !r.group ? n : n + r.amount), 0).toFixed(2));
+    const cashRow = this.db
+      .prepare(
+        `SELECT COALESCE(SUM(l.debit - l.credit), 0) AS n FROM journal_lines l
+         JOIN journal_entries e ON e.id = l.entryId
+         JOIN ledger_accounts a ON a.id = l.accountId
+         WHERE e.companyId = ? AND a.code IN ('1000', '1010') AND e.entryDate <= ?`,
       )
-      .reduce((sum, bill) => sum + (bill.outstandingAmount ?? bill.amount), 0);
+      .get(companyId, now.toISOString()) as { n: number };
     const paidThisMonthRow = this.db
       .prepare(
-        `SELECT COALESCE(SUM(p.amount), 0) as amount
+        `SELECT COALESCE(SUM(p.amount * COALESCE(NULLIF(i.exchangeRate, 0), 1)), 0) as amount
          FROM payments p
          JOIN invoices i ON i.id = p.invoiceId
          WHERE i.companyId = ? AND p.paidAt >= ? AND p.paidAt < ?`,
@@ -22204,7 +22236,7 @@ export class DataStore {
       .get(companyId, monthStart, nextMonth) as { amount: number };
     const billedThisMonthRow = this.db
       .prepare(
-        'SELECT COALESCE(SUM(total), 0) as amount FROM invoices WHERE companyId = ? AND issueDate >= ? AND issueDate < ?',
+        'SELECT COALESCE(SUM(total * COALESCE(NULLIF(exchangeRate, 0), 1)), 0) as amount FROM invoices WHERE companyId = ? AND issueDate >= ? AND issueDate < ?',
       )
       .get(companyId, monthStart, nextMonth) as { amount: number };
     const expensesRow = this.db
@@ -22223,11 +22255,14 @@ export class DataStore {
     );
 
     return {
-      openReceivables: Number(openReceivablesAmount.toFixed(2)),
-      openPayables: Number(openPayablesAmount.toFixed(2)),
-      paidThisMonth: Number(paidThisMonthRow.amount || 0),
+      openReceivables: sum(owedToUs),
+      openPayables: sum(weOwe),
+      groupReceivables: sum(owedToUs, true),
+      groupPayables: sum(weOwe, true),
+      cash: Number(Number(cashRow.n || 0).toFixed(2)),
+      paidThisMonth: Number(Number(paidThisMonthRow.amount || 0).toFixed(2)),
       paidPayablesThisMonth: Number(paidPayablesThisMonthRow.amount || 0),
-      billedThisMonth: Number(billedThisMonthRow.amount || 0),
+      billedThisMonth: Number(Number(billedThisMonthRow.amount || 0).toFixed(2)),
       expenseReceiptsThisMonth: Number(
         ((Number(expensesRow.amount) || 0) + standaloneExpensesThisMonth).toFixed(2),
       ),
