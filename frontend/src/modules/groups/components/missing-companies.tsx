@@ -1,6 +1,7 @@
 'use client';
 
 /** Names the companies a whole-group page could not show, and why: never a silent gap. */
+import * as React from 'react';
 import { EyeOff } from 'lucide-react';
 import { useCompanyScope } from '@/context/company-scope-context';
 import { useI18n } from '@/context/i18n-context';
@@ -22,7 +23,7 @@ export function MissingCompanies({ missing }: { missing: MissingCompany[] }) {
       <EyeOff className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
       <span>
         {ar ? 'غير معروض: ' : 'Not shown: '}
-        {missing.map((m) => `${companyName(m.companyId)} (${why(m)})`).join(ar ? '، ' : ', ')}
+        {missing.map((m, i) => <React.Fragment key={m.companyId}>{i > 0 && (ar ? '، ' : ', ')}<bdi>{companyName(m.companyId)}</bdi> <bdi>({why(m)})</bdi></React.Fragment>)}
       </span>
     </p>
   );

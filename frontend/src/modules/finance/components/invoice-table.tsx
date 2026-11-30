@@ -273,9 +273,9 @@ export function InvoiceTable() {
     });
   }, [invoices, search, statusFilter, tasks, clients, campaigns, inTree, companyName]);
 
-  // In each company's currency: a foreign invoice counts at its own rate.
+  // In each company's currency: a foreign invoice counts at its own rate; a draft is not owed yet.
   const filteredOutstanding = React.useMemo(
-    () => inCompanyCurrencies(filteredInvoices, currencyOf, (invoice) => inCompanyCurrency(invoice.outstandingAmount, invoice.exchangeRate), baseCurrency),
+    () => inCompanyCurrencies(filteredInvoices.filter((invoice) => invoice.status !== 'Draft'), currencyOf, (invoice) => inCompanyCurrency(invoice.outstandingAmount, invoice.exchangeRate), baseCurrency),
     [filteredInvoices, currencyOf, baseCurrency],
   );
 

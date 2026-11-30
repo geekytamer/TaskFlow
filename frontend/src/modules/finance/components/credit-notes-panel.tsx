@@ -16,6 +16,7 @@ import { useAcross } from '@/modules/groups/hooks/use-across';
 import { useCompanyAccess } from '@/modules/groups/hooks/use-company-access';
 import { useRowMoney } from '@/modules/groups/hooks/use-row-money';
 import { useModuleSkip } from '@/modules/groups/hooks/use-module-skip';
+import { useLiveRefresh } from '@/lib/live';
 import { inCompanyCurrencies, newestFirst } from '../lib/finance-rows';
 import { deleteCreditNote, getCreditNotes, getInvoices } from '@/services/financeService';
 import type { CreditNote } from '@/modules/finance/types';
@@ -57,6 +58,8 @@ export function CreditNotesPanel({ version = 0 }: { version?: number }) {
   }, [scopeKey, inTree, read, skipOff, toast, tr]);
 
   React.useEffect(() => { void load(); }, [load, version]);
+  // A note just issued from the invoice list above shows here.
+  useLiveRefresh(['credit-notes'], () => void load());
 
   const handleDelete = async (note: CreditNote) => {
     const ok = await confirm({
