@@ -54,6 +54,7 @@ import {
   generateCampaignInvoice,
   generateCampaignVendorBills,
   syncCampaignInvoice,
+  setCampaignInvoiceLock,
   updateCampaign,
   updateCampaignAssignment,
   updateCampaignDeliverable,
@@ -95,6 +96,8 @@ import {
   AlertCircle,
   Pencil,
   RefreshCw,
+  Lock,
+  LockOpen,
   Search,
   X,
 } from 'lucide-react';
@@ -517,13 +520,13 @@ export function CampaignsPage() {
     });
     setDialogOpen(true);
   };
-  const [deliverableForm, setDeliverableForm] = React.useState({ title: '', platform: '', dueDate: '', price: '', cost: '', vendorContactId: '', fulfillment: 'Internal' as 'Internal' | 'External' });
+  const [deliverableForm, setDeliverableForm] = React.useState({ title: '', platform: '', dueDate: '', price: '', cost: '', vendorContactId: '', fulfillment: 'Internal' as 'Internal' | 'External', replacesName: '' });
   const [addingDeliverable, setAddingDeliverable] = React.useState(false);
   const [deliverableDialogOpen, setDeliverableDialogOpen] = React.useState(false);
   /** The deliverable the dialog is editing; null = adding a new one. */
   const [editingDeliverable, setEditingDeliverable] = React.useState<CampaignDeliverable | null>(null);
   const [billingDeliverableId, setBillingDeliverableId] = React.useState<string | null>(null);
-  const emptyDeliverableForm = { title: '', platform: '', dueDate: '', price: '', cost: '', vendorContactId: '', fulfillment: 'Internal' as 'Internal' | 'External' };
+  const emptyDeliverableForm = { title: '', platform: '', dueDate: '', price: '', cost: '', vendorContactId: '', fulfillment: 'Internal' as 'Internal' | 'External', replacesName: '' };
   const openAddDeliverable = () => {
     setEditingDeliverable(null);
     setDeliverableForm(emptyDeliverableForm);
@@ -539,6 +542,7 @@ export function CampaignsPage() {
       cost: item.cost != null ? String(item.cost) : '',
       vendorContactId: item.vendorContactId || '',
       fulfillment: item.fulfillment === 'External' ? 'External' : 'Internal',
+      replacesName: item.replacesName || '',
     });
     setDeliverableDialogOpen(true);
   };
@@ -663,6 +667,34 @@ export function CampaignsPage() {
     } finally { setSubmitting(false); }
   };
 
+  const [lockingInvoice, setLockingInvoice] = React.useState(false);
+  const toggleInvoiceLock = async () => {
+    if (!selectedCompany || !selectedCampaign) return;
+    const locked = !selectedCampaign.invoiceLocked;
+    if (!locked && !(await confirm({
+      title: tr('Unfix the client invoice?', 'إلغاء تثبيت فاتورة العميل؟'),
+      description: tr(
+        'Sync can then rewrite a draft invoice or suggest a credit note, and profit is counted from the deliverables again.',
+        'بعدها تستطيع المزامنة إعادة كتابة الفاتورة المسودة أو اقتراح إشعار دائن، ويعود الربح محسوباً من المخرجات.',
+      ),
+      confirmText: tr('Unfix', 'إلغاء التثبيت'),
+      cancelText: t('common.cancel'),
+    }))) return;
+    setLockingInvoice(true);
+    try {
+      const updated = await setCampaignInvoiceLock(selectedCompany.id, selectedCampaign.id, locked);
+      setSelectedCampaign((prev) => (prev && prev.id === updated.id ? updated : prev));
+      await Promise.all([loadCampaigns(), loadCampaignHealth()]);
+      toast({
+        title: locked ? tr('Client invoice fixed', 'تم تثبيت فاتورة العميل') : tr('Client invoice unfixed', 'أُلغي تثبيت فاتورة العميل'),
+      });
+    } catch (error: any) {
+      toast({ variant: 'destructive', title: tr('Could not change the invoice', 'تعذر تغيير الفاتورة'), description: error?.message });
+    } finally {
+      setLockingInvoice(false);
+    }
+  };
+
   const handleSyncInvoice = async () => {
     if (!selectedCompany || !selectedCampaign) return;
     setSyncingInvoice(true);
@@ -734,24 +766,27 @@ export function CampaignsPage() {
     setCampaignSearch(''); setCampaignStatusFilter('all'); setCampaignClientFilter('all'); setCampaignYearFilter('all'); setCampaignIssueFilter('all');
   };
   const showCampaignMoney = canManageFinance && Object.keys(campaignHealth).length > 0;
-  const campaignIssueLabel = (issue: CampaignIssue, h?: CampaignHealth) => {
+  // A fixed invoice is the campaign's income, so that is what the budget is held against.
+  const campaignIssueLabel = (issue: CampaignIssue, h?: CampaignHealth, fixed = false) => {
     switch (issue) {
       case 'noDeliverables': return tr('No deliverables', 'بدون مخرجات');
       case 'missingCost': return tr(`${h?.missingCost ?? ''} missing cost`.trim(), `تكلفة ناقصة ${h?.missingCost ?? ''}`.trim());
       case 'unbilled': return tr(`${h?.unbilled ?? ''} not billed`.trim(), `غير مفوتر ${h?.unbilled ?? ''}`.trim());
       case 'noInvoice': return tr('No client invoice', 'بدون فاتورة عميل');
       case 'loss': return tr('Cost above price', 'تكلفة أعلى من السعر');
-      case 'budgetGap': return tr('Budget ≠ deliverables', 'الميزانية ≠ المخرجات');
+      case 'budgetGap': return fixed ? tr('Budget ≠ invoice', 'الميزانية ≠ الفاتورة') : tr('Budget ≠ deliverables', 'الميزانية ≠ المخرجات');
     }
   };
-  const campaignIssueHint = (issue: CampaignIssue) => {
+  const campaignIssueHint = (issue: CampaignIssue, fixed = false) => {
     switch (issue) {
       case 'noDeliverables': return tr('Add the deliverables so it can be invoiced and billed.', 'أضف المخرجات لتتم فوترتها.');
       case 'missingCost': return tr('External deliverables without a vendor cost: the vendor is never billed.', 'مخرجات خارجية بدون تكلفة مورد: لن تصدر فاتورة المورد.');
       case 'unbilled': return tr('Vendor cost with no vendor bill yet.', 'تكلفة مورد بدون فاتورة مورد بعد.');
       case 'noInvoice': return tr('Deliverables have client prices but no invoice was generated.', 'للمخرجات أسعار عميل لكن لم تُنشأ فاتورة.');
       case 'loss': return tr('A deliverable costs more than the client pays for it.', 'مخرج تكلفته أعلى مما يدفعه العميل.');
-      case 'budgetGap': return tr('Campaign budget differs from the sum of client prices.', 'ميزانية الحملة تختلف عن مجموع أسعار العميل.');
+      case 'budgetGap': return fixed
+        ? tr('Campaign budget differs from the fixed client invoice (before VAT).', 'ميزانية الحملة تختلف عن فاتورة العميل المثبتة (قبل الضريبة).')
+        : tr('Campaign budget differs from the sum of client prices.', 'ميزانية الحملة تختلف عن مجموع أسعار العميل.');
     }
   };
   const ALL_CAMPAIGN_ISSUES: CampaignIssue[] = ['missingCost', 'unbilled', 'noInvoice', 'loss', 'budgetGap', 'noDeliverables'];
@@ -943,10 +978,10 @@ export function CampaignsPage() {
                       {(campaignHealth[item.id]?.issues ?? []).map((issue) => (
                         <span
                           key={issue}
-                          title={campaignIssueHint(issue)}
+                          title={campaignIssueHint(issue, item.invoiceLocked)}
                           className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${issue === 'loss' ? 'border-red-300 bg-red-50 text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300' : 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300'}`}
                         >
-                          {campaignIssueLabel(issue, campaignHealth[item.id])}
+                          {campaignIssueLabel(issue, campaignHealth[item.id], item.invoiceLocked)}
                         </span>
                       ))}
                     </div>
@@ -1006,17 +1041,33 @@ export function CampaignsPage() {
         <DialogContent className="max-w-4xl gap-0 overflow-y-auto p-0 max-h-[90vh]">
         {selectedCampaign && (
         <div className="overflow-hidden rounded-xl bg-card">
-          <div className="flex items-center justify-between border-b bg-muted/40 px-5 py-3 pe-12">
+          <div className="flex flex-col items-start gap-2 border-b bg-muted/40 px-5 py-3 pe-12 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <DialogTitle className="font-semibold">{selectedCampaign.name}</DialogTitle>
               <p className="text-xs text-muted-foreground mt-0.5">{t('campaignsPage.execution')}</p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {canManageFinance && (selectedCampaign.invoiceId ? (
                 <>
                   <Badge variant="outline" className="gap-1 text-xs text-green-700 dark:text-green-300 border-green-300 dark:border-green-500/30 bg-green-50 dark:bg-green-500/10">
                     <Receipt className="h-3 w-3" /> {t('campaignsPage.invoiceGenerated')}
                   </Badge>
+                  <Button
+                    size="sm"
+                    variant={selectedCampaign.invoiceLocked ? 'secondary' : 'outline'}
+                    className="h-7 gap-1 text-xs"
+                    disabled={lockingInvoice}
+                    aria-pressed={Boolean(selectedCampaign.invoiceLocked)}
+                    title={selectedCampaign.invoiceLocked
+                      ? tr('The client invoice is fixed. Click to let it follow the deliverables again.', 'فاتورة العميل مثبتة. اضغط لتتبع المخرجات من جديد.')
+                      : tr('Keep the client invoice as it is, whatever changes in the deliverables', 'إبقاء فاتورة العميل كما هي مهما تغيرت المخرجات')}
+                    onClick={toggleInvoiceLock}
+                  >
+                    {selectedCampaign.invoiceLocked
+                      ? <><Lock className="h-3 w-3" /> {tr('Invoice fixed', 'الفاتورة مثبتة')}</>
+                      : <><LockOpen className="h-3 w-3" /> {tr('Fix invoice', 'تثبيت الفاتورة')}</>}
+                  </Button>
+                  {!selectedCampaign.invoiceLocked && (
                   <Button
                     size="sm"
                     variant="outline"
@@ -1027,6 +1078,7 @@ export function CampaignsPage() {
                   >
                     <RefreshCw className="h-3 w-3" /> {t('campaignsPage.syncInvoice', 'Sync invoice')}
                   </Button>
+                  )}
                 </>
               ) : (
                 <Button
@@ -1168,6 +1220,11 @@ export function CampaignsPage() {
                               ? (item.vendorContactId ? ` · ${t('campaignsPage.vendorLabel')}: ${contactName(item.vendorContactId)}` : '')
                               : ` · ${t('campaignsPage.fulfillmentInternalShort')}`}
                           </p>
+                          {item.replacesName && (
+                            <p className="mt-0.5 text-xs text-muted-foreground">
+                              {tr('Replaces', 'بديل عن')} <bdi className="font-medium text-foreground">{item.replacesName}</bdi>
+                            </p>
+                          )}
                           {item.fulfillment === 'External' && !item.vendorBillId && !((item.cost ?? 0) > 0) && (
                             <p className="mt-0.5 text-[11px] text-amber-700 dark:text-amber-300">
                               {tr('No vendor cost yet. Edit to add it.', 'لا توجد تكلفة مورد بعد. عدّل لإضافتها.')}
@@ -1459,6 +1516,20 @@ export function CampaignsPage() {
                 />
               </div>
             )}
+            <div className="space-y-1">
+              <Label htmlFor="deliverable-replaces" className="text-xs text-muted-foreground">{tr('Replaces (optional)', 'بديل عن (اختياري)')}</Label>
+              <Input id="deliverable-replaces" maxLength={120} value={deliverableForm.replacesName}
+                placeholder={tr('Name on the client invoice', 'الاسم الموجود في فاتورة العميل')}
+                onChange={(e) => setDeliverableForm((p) => ({ ...p, replacesName: e.target.value }))} />
+              <p className="text-[11px] text-muted-foreground">
+                {tr('For your team only. With no client price, it is not added to the client invoice.', 'لفريقكم فقط. وبدون سعر عميل لا يُضاف إلى فاتورة العميل.')}
+              </p>
+            </div>
+            {selectedCampaign?.invoiceLocked && (
+              <p className="rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+                {tr('The client invoice is fixed: nothing here changes it.', 'فاتورة العميل مثبتة: لا شيء هنا يغيرها.')}
+              </p>
+            )}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setDeliverableDialogOpen(false)}>{t('common.cancel')}</Button>
@@ -1490,12 +1561,14 @@ export function CampaignsPage() {
                   cost: deliverableForm.cost ? Number(deliverableForm.cost) : undefined,
                   fulfillment: deliverableForm.fulfillment,
                   vendorContactId: deliverableForm.fulfillment === 'External' ? (deliverableForm.vendorContactId || undefined) : undefined,
+                  replacesName: deliverableForm.replacesName.trim() || undefined,
                 };
                 if (editingDeliverable) {
                   // Emptied number fields are sent as 0 so they really clear.
                   await updateCampaignDeliverable(editingDeliverable.id, {
                     ...fields,
                     platform: fields.platform ?? '',
+                    replacesName: fields.replacesName ?? '',
                     price: fields.price ?? 0,
                     cost: fields.cost ?? 0,
                   });
