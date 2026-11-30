@@ -167,6 +167,8 @@ export interface CrmCampaign {
   notes?: string;
   archivedAt?: Date;
   invoiceId?: string;
+  /** The client invoice stays as agreed: sync is refused. */
+  invoiceLocked?: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -190,6 +192,8 @@ export interface CampaignDeliverable {
   cost?: number;
   fulfillment?: CampaignFulfillment;
   vendorBillId?: string;
+  /** Who on the client invoice this person stands in for (internal only). */
+  replacesName?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -942,6 +946,7 @@ export async function updateCampaignDeliverable(id: string, input: Partial<{
   cost: number;
   fulfillment: CampaignFulfillment;
   vendorBillId: string;
+    replacesName: string;
 }>): Promise<CampaignDeliverable> {
   const data = await apiFetch<any>(`/campaign-deliverables/${id}`, {
     method: 'PUT',
@@ -1289,6 +1294,14 @@ export async function syncCampaignInvoice(
     `/companies/${companyId}/campaigns/${campaignId}/sync-invoice`,
     { method: 'POST', body: JSON.stringify({ confirm }) },
   );
+}
+
+/** Keep the campaign's client invoice as it is, or let it follow the deliverables again. */
+export async function setCampaignInvoiceLock(companyId: string, campaignId: string, locked: boolean): Promise<CrmCampaign> {
+  return apiFetch<CrmCampaign>(`/companies/${companyId}/campaigns/${campaignId}/invoice-lock`, {
+    method: 'PUT',
+    body: JSON.stringify({ locked }),
+  });
 }
 
 /** Bill the campaign's unbilled external deliverables, or only `deliverableId`. */

@@ -6198,6 +6198,19 @@ export class DataStore {
           `);
         },
       },
+      {
+        // A campaign whose client invoice is fixed, and who a deliverable's person replaced.
+        id: '178_campaign_fixed_invoice',
+        run: () => {
+          const columnsOf = (table: string) => (this.db.prepare(`PRAGMA table_info(${table})`).all() as any[]).map((c) => c.name);
+          if (!columnsOf('crm_campaigns').includes('invoiceLocked')) {
+            this.db.exec('ALTER TABLE crm_campaigns ADD COLUMN invoiceLocked INTEGER NOT NULL DEFAULT 0;');
+          }
+          if (!columnsOf('campaign_deliverables').includes('replacesName')) {
+            this.db.exec('ALTER TABLE campaign_deliverables ADD COLUMN replacesName TEXT;');
+          }
+        },
+      },
     ];
 
     migrations.forEach((migration) => {
@@ -12822,6 +12835,7 @@ export class DataStore {
 		      notes: updates.notes === undefined ? existing.notes : updates.notes,
 		      archivedAt: updates.archivedAt ? new Date(updates.archivedAt) : existing.archivedAt,
 		      invoiceId: updates.invoiceId === undefined ? existing.invoiceId : updates.invoiceId,
+		      invoiceLocked: updates.invoiceLocked === undefined ? existing.invoiceLocked : updates.invoiceLocked,
 		      updatedAt: new Date(),
 		    };
 		    this.db
@@ -12829,7 +12843,7 @@ export class DataStore {
 		        `UPDATE crm_campaigns SET proposalId=@proposalId, opportunityId=@opportunityId, projectId=@projectId,
 		         contactId=@contactId, name=@name, status=@status, startDate=@startDate, endDate=@endDate, budget=@budget,
 		         ownerUserId=@ownerUserId, ownerName=@ownerName, visibility=@visibility, notes=@notes,
-		         archivedAt=@archivedAt, invoiceId=@invoiceId, updatedAt=@updatedAt WHERE id=@id`,
+		         archivedAt=@archivedAt, invoiceId=@invoiceId, invoiceLocked=@invoiceLocked, updatedAt=@updatedAt WHERE id=@id`,
 		      )
 		      .run(this.serializeCrmCampaign(campaign));
 		    const result = this.getCrmCampaignById(id);
@@ -12945,10 +12959,10 @@ export class DataStore {
 		      .prepare(
 		        `INSERT INTO campaign_deliverables
 		          (id, companyId, campaignId, contactId, vendorContactId, assignedUserId, assignedUserName, title, platform,
-		           dueDate, status, contentUrl, price, cost, fulfillment, vendorBillId, publishedAt, notes, createdAt, updatedAt)
+		           dueDate, status, contentUrl, price, cost, fulfillment, vendorBillId, replacesName, publishedAt, notes, createdAt, updatedAt)
 		         VALUES
 		          (@id, @companyId, @campaignId, @contactId, @vendorContactId, @assignedUserId, @assignedUserName, @title, @platform,
-		           @dueDate, @status, @contentUrl, @price, @cost, @fulfillment, @vendorBillId, @publishedAt, @notes, @createdAt, @updatedAt)`,
+		           @dueDate, @status, @contentUrl, @price, @cost, @fulfillment, @vendorBillId, @replacesName, @publishedAt, @notes, @createdAt, @updatedAt)`,
 		      )
 		      .run(this.serializeCampaignDeliverable(deliverable));
 		    this.createActivityEvent({
@@ -13016,6 +13030,8 @@ export class DataStore {
 		      price: updates.price === undefined ? existing.price : updates.price,
 		      cost: updates.cost === undefined ? existing.cost : updates.cost,
 		      vendorBillId: updates.vendorBillId === undefined ? existing.vendorBillId : updates.vendorBillId,
+		      // Absent: unchanged. Emptied: removed.
+		      replacesName: updates.replacesName === undefined ? existing.replacesName : updates.replacesName || undefined,
 		      publishedAt: updates.publishedAt === undefined ? existing.publishedAt : updates.publishedAt ? new Date(updates.publishedAt) : undefined,
 		      notes: updates.notes === undefined ? existing.notes : updates.notes,
 		      updatedAt: new Date(),
@@ -13026,7 +13042,7 @@ export class DataStore {
 		         assignedUserId=@assignedUserId,
 		         assignedUserName=@assignedUserName, title=@title, platform=@platform, dueDate=@dueDate,
 		         status=@status, contentUrl=@contentUrl, price=@price, cost=@cost, fulfillment=@fulfillment, vendorBillId=@vendorBillId,
-		         publishedAt=@publishedAt, notes=@notes,
+		         replacesName=@replacesName, publishedAt=@publishedAt, notes=@notes,
 		         updatedAt=@updatedAt WHERE id=@id`,
 		      );
 		    this.db.transaction(() => {
@@ -13130,7 +13146,11 @@ export class DataStore {
 		      const ds = this.listCampaignDeliverables(campaign.id);
 		      const billed = (d: CampaignDeliverable) => Boolean(d.vendorBillId && this.getVendorBillById(d.vendorBillId));
 		      const external = ds.filter((d) => (d.fulfillment ?? 'Internal') === 'External');
-		      const revenue = round(ds.reduce((a, d) => a + (d.price ?? 0), 0));
+		      const fixed = Boolean(campaign.invoiceLocked && campaign.invoiceId && this.getInvoiceById(campaign.invoiceId));
+      // A fixed invoice is what the client pays, whoever ended up filming.
+      const revenue = round(fixed
+        ? this.campaignInvoicedNet(campaign)
+        : ds.reduce((a, d) => a + (d.price ?? 0), 0));
 		      const cost = round(ds.reduce((a, d) => a + (d.cost ?? 0), 0));
 		      const expenses = round(this.listCampaignExpenses(campaign.id)
 		        .filter((e) => e.status !== 'Rejected')
@@ -13152,7 +13172,20 @@ export class DataStore {
 		    });
 		  }
 
-		  listCampaignExpenses(campaignId: string): CampaignExpense[] {
+		  /** What the campaign's invoices bring in, before VAT, less credit notes, in the company currency. */
+  private campaignInvoicedNet(campaign: CrmCampaign): number {
+    return this.listInvoices(campaign.companyId)
+      .filter((i) => i.campaignId === campaign.id)
+      .reduce((sum, i) => {
+        const vat = this.computeInvoiceTotals(i.lineItems || [], i.taxRate);
+        // A credit note is stated with VAT; take back only its pre-VAT share.
+        const netShare = vat.gross > 0 ? vat.net / vat.gross : 1;
+        const net = vat.net - this.getInvoiceCreditedAmount(i.id) * netShare;
+        return sum + net * (Number(i.exchangeRate) || 1);
+      }, 0);
+  }
+
+  listCampaignExpenses(campaignId: string): CampaignExpense[] {
 		    const rows = this.db
 		      .prepare('SELECT * FROM campaign_expenses WHERE campaignId = ? ORDER BY expenseDate DESC, createdAt DESC')
 		      .all(campaignId) as any[];
@@ -21976,14 +22009,7 @@ export class DataStore {
     }
     this.addContactRole(contact.id, companyId, 'Client', 'Invoice');
 
-    const deliverables = this.listCampaignDeliverables(campaignId);
-    const lineItems = deliverables.map((d) => ({
-      itemType: 'Manual' as const,
-      description: d.title,
-      quantity: 1,
-      unitPrice: d.price || 0,
-      amount: d.price || 0,
-    }));
+    const lineItems = this.campaignInvoiceLines(campaignId);
     const now = new Date();
     const invoice = this.createInvoice({
       companyId,
@@ -22001,8 +22027,42 @@ export class DataStore {
       currency: undefined,
       taxRate: undefined,
     });
-    this.updateCrmCampaign(campaignId, { invoiceId: invoice.id });
+    // A new invoice starts free: an earlier lock was about the invoice it replaces.
+    this.updateCrmCampaign(campaignId, { invoiceId: invoice.id, invoiceLocked: false });
     return invoice;
+  }
+
+  /**
+   * One line per deliverable. Someone who stood in without a client price is
+   * already covered by the line of the person they replaced.
+   */
+  private campaignInvoiceLines(campaignId: string) {
+    return this.listCampaignDeliverables(campaignId)
+      .filter((d) => !(d.replacesName && !((d.price ?? 0) > 0)))
+      .map((d) => ({
+        itemType: 'Manual' as const,
+        description: d.title,
+        quantity: 1,
+        unitPrice: d.price || 0,
+        amount: d.price || 0,
+      }));
+  }
+
+  /** Fix the campaign's client invoice as it is, or free it again. */
+  setCampaignInvoiceLock(companyId: string, campaignId: string, locked: boolean): CrmCampaign {
+    const campaign = this.getCrmCampaignById(campaignId);
+    if (!campaign || campaign.companyId !== companyId) throw new HttpError(404, 'Campaign not found.');
+    if (locked && !(campaign.invoiceId && this.getInvoiceById(campaign.invoiceId))) {
+      throw new HttpError(400, 'This campaign has no client invoice to fix yet.');
+    }
+    if (Boolean(campaign.invoiceLocked) === locked) return campaign;
+    const updated = this.updateCrmCampaign(campaignId, { invoiceLocked: locked })!;
+    this.createActivityEvent({
+      companyId, entityType: 'campaign', entityId: campaignId, action: locked ? 'invoice_fixed' : 'invoice_unfixed',
+      summary: locked ? `Client invoice of ${campaign.name} fixed.` : `Client invoice of ${campaign.name} no longer fixed.`,
+      metadata: { invoiceId: campaign.invoiceId },
+    });
+    return updated;
   }
 
   /**
@@ -22046,14 +22106,11 @@ export class DataStore {
       return { status: 'resynced', invoice };
     }
 
-    const deliverables = this.listCampaignDeliverables(campaignId);
-    const desiredLines = deliverables.map((d) => ({
-      itemType: 'Manual' as const,
-      description: d.title,
-      quantity: 1,
-      unitPrice: d.price || 0,
-      amount: d.price || 0,
-    }));
+    if (campaign.invoiceLocked) {
+      throw new HttpError(409, 'This campaign\'s client invoice is fixed, so it does not follow the deliverables. Unfix it first to sync.');
+    }
+
+    const desiredLines = this.campaignInvoiceLines(campaignId);
     const desiredTotal = Number(desiredLines.reduce((sum, l) => sum + l.amount, 0).toFixed(2));
 
     // Draft → safe to rewrite in place (nothing recognised on the ledger yet).
@@ -25538,6 +25595,7 @@ export class DataStore {
 		      notes: campaign.notes ?? null,
 		      archivedAt: campaign.archivedAt ? campaign.archivedAt.toISOString() : null,
 		      invoiceId: campaign.invoiceId ?? null,
+		      invoiceLocked: campaign.invoiceLocked ? 1 : 0,
 		      createdAt: campaign.createdAt.toISOString(),
 		      updatedAt: campaign.updatedAt.toISOString(),
 		    };
@@ -25562,6 +25620,7 @@ export class DataStore {
 		      notes: row.notes ?? undefined,
 		      archivedAt: row.archivedAt ? new Date(row.archivedAt) : undefined,
 		      invoiceId: row.invoiceId ?? undefined,
+		      invoiceLocked: Boolean(row.invoiceLocked),
 		      createdAt: new Date(row.createdAt),
 		      updatedAt: new Date(row.updatedAt),
 		    };
@@ -25581,6 +25640,7 @@ export class DataStore {
 		      cost: deliverable.cost ?? null,
 		      fulfillment: deliverable.fulfillment ?? 'Internal',
 		      vendorBillId: deliverable.vendorBillId ?? null,
+		      replacesName: deliverable.replacesName ?? null,
 		      publishedAt: deliverable.publishedAt ? deliverable.publishedAt.toISOString() : null,
 		      notes: deliverable.notes ?? null,
 		      createdAt: deliverable.createdAt.toISOString(),
@@ -25606,6 +25666,7 @@ export class DataStore {
 		      cost: row.cost === null || row.cost === undefined ? undefined : Number(row.cost),
 		      fulfillment: (row.fulfillment as CampaignFulfillment) ?? 'Internal',
 		      vendorBillId: row.vendorBillId ?? undefined,
+		      replacesName: row.replacesName ?? undefined,
 		      publishedAt: row.publishedAt ? new Date(row.publishedAt) : undefined,
 		      notes: row.notes ?? undefined,
 		      createdAt: new Date(row.createdAt),

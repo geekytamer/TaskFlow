@@ -5215,8 +5215,20 @@ export function createServer(options: CreateServerOptions = {}) {
 		        );
 		        res.json(result);
 		      } catch (error) {
+		        if (error instanceof HttpError) throw error;
 		        throw new HttpError(400, error instanceof Error ? error.message : 'Could not sync the campaign invoice.');
 		      }
+		    }),
+		  );
+
+		  app.put(
+		    '/companies/:companyId/campaigns/:campaignId/invoice-lock',
+		    authMiddleware,
+		    handler((req, res) => {
+		      requireCompanyRoles(req, req.params.companyId, companyManagementRoles);
+		      const locked = optionalBoolean(asRecord(req.body, 'body').locked);
+		      if (locked === undefined) throw new HttpError(400, 'locked is required.');
+		      res.json(withActor(req, () => store.setCampaignInvoiceLock(req.params.companyId, req.params.campaignId, locked)));
 		    }),
 		  );
 
@@ -5298,6 +5310,7 @@ export function createServer(options: CreateServerOptions = {}) {
 		          price: optionalNumber(body.price),
 		          cost: optionalNumber(body.cost),
 		          fulfillment: body.fulfillment !== undefined ? enumValue(body.fulfillment, 'fulfillment', campaignFulfillments) : undefined,
+		          replacesName: optionalString(body.replacesName),
 		        }),
 		      );
 		      res.status(201).json(deliverable);
@@ -5336,6 +5349,7 @@ export function createServer(options: CreateServerOptions = {}) {
 		          price: body.price !== undefined ? optionalNumber(body.price) : undefined,
 		          cost: body.cost !== undefined ? optionalNumber(body.cost) : undefined,
 		          fulfillment: body.fulfillment !== undefined ? enumValue(body.fulfillment, 'fulfillment', campaignFulfillments) : undefined,
+		          replacesName: body.replacesName !== undefined ? optionalString(body.replacesName) ?? '' : undefined,
 		        }),
 		      );
 		      } catch (error) {

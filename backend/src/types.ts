@@ -1724,6 +1724,8 @@ export interface CrmCampaign {
   notes?: string;
   archivedAt?: Date;
   invoiceId?: string;
+  /** The client invoice is agreed and stays as it is: sync never touches it. */
+  invoiceLocked?: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -1749,6 +1751,8 @@ export interface CampaignDeliverable {
   // 'Internal' costs count toward campaign margin but never become a payable.
   fulfillment?: CampaignFulfillment;
   vendorBillId?: string;
+  /** Who on the client invoice this person stands in for. Internal: never on the invoice or portal. */
+  replacesName?: string;
   createdAt: Date;
   updatedAt: Date;
 }

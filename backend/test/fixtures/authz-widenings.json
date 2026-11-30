@@ -1,11 +1,13 @@
 {
   "campaigns:campaigns.generate-invoice.create": [
     "GET /companies/:companyId/campaigns/health",
-    "POST /companies/:companyId/campaigns/:campaignId/sync-invoice"
+    "POST /companies/:companyId/campaigns/:campaignId/sync-invoice",
+    "PUT /companies/:companyId/campaigns/:campaignId/invoice-lock"
   ],
   "campaigns:campaigns.sync-invoice.create": [
     "GET /companies/:companyId/campaigns/health",
-    "POST /companies/:companyId/campaigns/:campaignId/generate-invoice"
+    "POST /companies/:companyId/campaigns/:campaignId/generate-invoice",
+    "PUT /companies/:companyId/campaigns/:campaignId/invoice-lock"
   ],
   "campaigns:delete": [
     "PUT /campaign-assignments/:id",

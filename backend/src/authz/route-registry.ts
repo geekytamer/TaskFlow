@@ -474,6 +474,7 @@ export const ROUTES: readonly RouteDecl[] = [
   { method: 'DELETE', path: '/campaigns/:id', permission: 'campaigns.delete', legacyRoles: AM },
   { method: 'POST', path: '/companies/:companyId/campaigns/:campaignId/generate-invoice', permission: 'campaigns.invoice', legacyRoles: MGMT },
   { method: 'POST', path: '/companies/:companyId/campaigns/:campaignId/sync-invoice', permission: 'campaigns.invoice', legacyRoles: MGMT },
+  { method: 'PUT', path: '/companies/:companyId/campaigns/:campaignId/invoice-lock', permission: 'campaigns.invoice', legacyRoles: MGMT },
   { method: 'POST', path: '/companies/:companyId/campaigns/:campaignId/generate-vendor-bills', permission: 'campaigns.create', legacyRoles: ALL },
   { method: 'GET', path: '/campaigns/:id/deliverables', permission: 'campaigns.view', legacyRoles: ALL },
   { method: 'POST', path: '/campaigns/:id/deliverables', permission: 'campaigns.create', legacyRoles: ALL },
