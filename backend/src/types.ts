@@ -1197,7 +1197,7 @@ export interface ProfitAndLossReport {
   totalExpenses: number;
   netIncome: number;
   /** The part of the totals that is trade with each company of the same group: a group holding both leaves it out of its own profit. */
-  intercompany: Array<{ companyId: string; revenue: number; expenses: number }>;
+  intercompany: Array<{ companyId: string; revenue: number; expenses: number; stock: number }>;
 }
 
 export type VendorBillStatus = 'Draft' | 'Approved' | 'Paid' | 'Overdue';

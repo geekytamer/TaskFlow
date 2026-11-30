@@ -19613,6 +19613,8 @@ export class DataStore {
     for (const invoice of this.listInvoices(companyId)) {
       const currency = (invoice.currency || base).toUpperCase();
       if (currency === base) continue;
+      // A draft has posted no receivable: there is nothing to revalue.
+      if (invoice.status === 'Draft') continue;
       if (invoice.issueDate.getTime() > asOf.getTime()) continue;
       // Group balances stay at their booked rate (1160, not 1100); translation is the consolidation's job.
       if (this.intercompanyPartner('client', invoice.clientId)) continue;
@@ -19629,12 +19631,12 @@ export class DataStore {
 
     const netAdjustment = Number(lines.reduce((sum, l) => sum + l.delta, 0).toFixed(2));
     const result = { asOf, netAdjustment, lines, skippedCurrencies: [...skipped] };
-    if (netAdjustment === 0) return result;
-
     // One entry per company per revaluation date; re-running replaces it so a
-    // corrected rate doesn't stack on top of the previous adjustment.
+    // corrected rate doesn't stack on top of the previous adjustment (and takes
+    // it away when nothing is left to adjust).
     const sourceId = `${companyId}:${asOf.toISOString().slice(0, 10)}`;
-    this.removeJournalEntriesBySource('fx_revaluation', sourceId);
+    if (normalizedRates.size) this.removeJournalEntriesBySource('fx_revaluation', sourceId);
+    if (netAdjustment === 0) return result;
 
     const arAccountId = this.getSystemAccountId(companyId, '1100');
     const fxAccountId = this.getSystemAccountId(companyId, '5950');
@@ -21348,7 +21350,11 @@ export class DataStore {
     };
   }
 
-  /** Revenue and expenses in entries made with each company that is now in the same group. */
+  /**
+   * Revenue and expenses in entries made with each company that is now in the
+   * same group, and goods billed against a purchase order (2100): stock, an
+   * expense only when it is sold on.
+   */
   private intercompanyTrade(companyId: string, from: Date, to: Date): ProfitAndLossReport['intercompany'] {
     const sisters = this.sisterCompanyIds(companyId);
     if (!sisters.length) return [];
@@ -21360,12 +21366,13 @@ export class DataStore {
                WHERE partnerCompanyId IN (${sisters.map(() => '?').join(', ')}) GROUP BY entryId) p ON p.entryId = e.id
          JOIN journal_lines l ON l.entryId = e.id
          JOIN ledger_accounts a ON a.id = l.accountId
-         WHERE e.companyId = ? AND e.entryDate >= ? AND e.entryDate <= ? AND a.type IN ('Revenue', 'Expense')
+         WHERE e.companyId = ? AND e.entryDate >= ? AND e.entryDate <= ?
+           AND (a.type IN ('Revenue', 'Expense') OR (a.code = '2100' AND e.sourceType = 'vendor_bill'))
          GROUP BY p.partner, a.type`,
       )
       .all(...sisters, companyId, from.toISOString(), to.toISOString()) as Array<{ partner: string; type: string; net: number }>;
     const net = (partner: string, type: string) => Number((rows.find((r) => r.partner === partner && r.type === type)?.net ?? 0).toFixed(2));
-    return [...new Set(rows.map((r) => r.partner))].map((id) => ({ companyId: id, revenue: net(id, 'Revenue') + 0, expenses: -net(id, 'Expense') + 0 }));
+    return [...new Set(rows.map((r) => r.partner))].map((id) => ({ companyId: id, revenue: net(id, 'Revenue') + 0, expenses: -net(id, 'Expense') + 0, stock: -net(id, 'Liability') + 0 }));
   }
 
   /**
@@ -22260,7 +22267,7 @@ export class DataStore {
       .get(companyId, monthStart, nextMonth) as { amount: number };
     const billedThisMonthRow = this.db
       .prepare(
-        'SELECT COALESCE(SUM(total * COALESCE(NULLIF(exchangeRate, 0), 1)), 0) as amount FROM invoices WHERE companyId = ? AND issueDate >= ? AND issueDate < ?',
+        "SELECT COALESCE(SUM(total * COALESCE(NULLIF(exchangeRate, 0), 1)), 0) as amount FROM invoices WHERE companyId = ? AND status != 'Draft' AND issueDate >= ? AND issueDate < ?",
       )
       .get(companyId, monthStart, nextMonth) as { amount: number };
     const expensesRow = this.db
