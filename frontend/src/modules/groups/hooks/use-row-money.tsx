@@ -26,6 +26,9 @@ export function useRowMoney() {
     [currencyOf],
   );
   const amount = React.useCallback((value: number, companyId: string) => amountIn(value, null, companyId), [amountIn]);
-  const money = React.useCallback((value: number, companyId: string) => formatCurrency(value, currencyOf(companyId) ?? ownCode), [currencyOf, ownCode]);
+  const money = React.useCallback((value: number, companyId: string) => {
+    const code = currencyOf(companyId);
+    return code ? formatCurrency(value, code) : (value || 0).toFixed(3);
+  }, [currencyOf]);
   return { currencyOf, amount, amountIn, money, baseCurrency: currencyOf(selectedCompany?.id ?? '') ?? ownCode };
 }

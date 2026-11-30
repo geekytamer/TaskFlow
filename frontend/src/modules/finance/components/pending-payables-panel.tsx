@@ -19,10 +19,17 @@ import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
-import { useCompany } from '@/context/company-context';
+import type { MissingCompany } from '@/lib/fan-out';
+import { CompanyLabel } from '@/modules/groups/components/company-cell';
+import { CurrencyTotals } from '@/modules/groups/components/currency-totals';
+import { MissingCompanies } from '@/modules/groups/components/missing-companies';
+import { useAcross, type AcrossRow } from '@/modules/groups/hooks/use-across';
+import { useCompanyAccess } from '@/modules/groups/hooks/use-company-access';
+import { useModuleSkip } from '@/modules/groups/hooks/use-module-skip';
+import { useRowMoney } from '@/modules/groups/hooks/use-row-money';
+import { inCompanyCurrencies } from '../lib/finance-rows';
 import { useI18n } from '@/context/i18n-context';
 import { useToast } from '@/hooks/use-toast';
-import { useCompanyCurrency } from '@/lib/currency';
 import { billPendingPayable, getPendingPayables, type PendingPayable } from '@/services/financeService';
 import { ArrowUpRight, FilePlus2, RefreshCw, ShoppingCart, Megaphone } from 'lucide-react';
 
@@ -52,15 +59,19 @@ const isoToday = () => format(new Date(), 'yyyy-MM-dd');
 const isoInDays = (days: number) => format(new Date(Date.now() + days * 86400000), 'yyyy-MM-dd');
 
 export function PendingPayablesPanel({ onBilled }: { onBilled?: () => void }) {
-  const { selectedCompany } = useCompany();
+  const { key: scopeKey, inTree, read } = useAcross();
+  const { accessOf } = useCompanyAccess();
+  const { currencyOf, money, baseCurrency } = useRowMoney();
+  const skipOff = useModuleSkip();
+  const [missing, setMissing] = React.useState<MissingCompany[]>([]);
+  const ticket = React.useRef(0);
   const { language } = useI18n();
   const { toast } = useToast();
-  const { money } = useCompanyCurrency();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
 
-  const [rows, setRows] = React.useState<PendingPayable[]>([]);
+  const [rows, setRows] = React.useState<AcrossRow<PendingPayable>[]>([]);
   const [loading, setLoading] = React.useState(true);
-  const [selected, setSelected] = React.useState<PendingPayable | null>(null);
+  const [selected, setSelected] = React.useState<AcrossRow<PendingPayable> | null>(null);
   const [saving, setSaving] = React.useState(false);
   const [form, setForm] = React.useState<DraftForm>({
     amount: '',
@@ -71,31 +82,36 @@ export function PendingPayablesPanel({ onBilled }: { onBilled?: () => void }) {
   });
 
   const load = React.useCallback(async () => {
-    if (!selectedCompany) {
+    if (!scopeKey) {
       setRows([]);
       setLoading(false);
       return;
     }
+    const mine = ++ticket.current;
     setLoading(true);
     try {
-      setRows(await getPendingPayables(selectedCompany.id));
+      const answer = await read(getPendingPayables, inTree ? skipOff('vendor-bills') : undefined);
+      if (mine !== ticket.current) return;
+      setRows(answer.rows);
+      setMissing(answer.missing);
     } catch (error: any) {
+      if (mine !== ticket.current) return;
       toast({
         variant: 'destructive',
         title: tr('Could not load pending payables', 'تعذّر تحميل المستحقات المعلّقة'),
         description: error?.message,
       });
     } finally {
-      setLoading(false);
+      if (mine === ticket.current) setLoading(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedCompany, toast]);
+  }, [scopeKey, inTree, read, skipOff, toast]);
 
   React.useEffect(() => {
     load();
   }, [load]);
 
-  const openPreview = (row: PendingPayable) => {
+  const openPreview = (row: AcrossRow<PendingPayable>) => {
     setSelected(row);
     setForm({
       amount: String(row.amount),
@@ -110,10 +126,10 @@ export function PendingPayablesPanel({ onBilled }: { onBilled?: () => void }) {
   const amountValid = Number.isFinite(enteredAmount) && enteredAmount > 0 && (!selected || enteredAmount <= selected.amount + 0.0001);
 
   const handleCreate = async () => {
-    if (!selectedCompany || !selected || !amountValid) return;
+    if (!selected || !amountValid) return;
     setSaving(true);
     try {
-      const bill = await billPendingPayable(selectedCompany.id, {
+      const bill = await billPendingPayable(selected.companyId, {
         sourceType: selected.sourceType,
         sourceId: selected.sourceId,
         amount: enteredAmount,
@@ -124,7 +140,7 @@ export function PendingPayablesPanel({ onBilled }: { onBilled?: () => void }) {
       });
       toast({
         title: tr('Draft bill created', 'تم إنشاء مسودة فاتورة'),
-        description: `${bill.billNumber} · ${money(bill.amount)}`,
+        description: `${bill.billNumber} · ${money(bill.amount, selected.companyId)}`,
       });
       setSelected(null);
       await load();
@@ -140,7 +156,9 @@ export function PendingPayablesPanel({ onBilled }: { onBilled?: () => void }) {
     }
   };
 
-  const total = rows.reduce((sum, row) => sum + row.amount, 0);
+  const total = inCompanyCurrencies(rows, currencyOf, (row) => row.amount, baseCurrency);
+  // A single company shows the button as before; in a group each row asks its own company.
+  const canBill = (companyId: string) => !inTree || accessOf(companyId).can('vendor-bills.create');
 
   return (
     <Card data-tutorial="finance-pending-payables">
@@ -159,14 +177,15 @@ export function PendingPayablesPanel({ onBilled }: { onBilled?: () => void }) {
         </div>
         <div className="flex items-center gap-2">
           {rows.length > 0 && (
-            <span className="whitespace-nowrap text-sm font-semibold tabular-nums">{money(total)}</span>
+            <span className="whitespace-nowrap text-sm font-semibold tabular-nums"><CurrencyTotals totals={total} /></span>
           )}
-          <Button variant="outline" size="icon" onClick={load} title={tr('Refresh', 'تحديث')}>
+          <Button variant="outline" size="icon" onClick={() => load()} title={tr('Refresh', 'تحديث')}>
             <RefreshCw className="h-4 w-4" />
           </Button>
         </div>
       </CardHeader>
-      <CardContent>
+      <CardContent className="space-y-3">
+        <MissingCompanies missing={missing} />
         {loading ? (
           <div className="space-y-2">
             <Skeleton className="h-10 w-full" />
@@ -214,16 +233,18 @@ export function PendingPayablesPanel({ onBilled }: { onBilled?: () => void }) {
                           </div>
                         </div>
                       </TableCell>
-                      <TableCell>{row.vendorName}</TableCell>
+                      <TableCell>{row.vendorName}<CompanyLabel companyId={row.companyId} /></TableCell>
                       <TableCell className="max-w-[22rem] text-sm text-muted-foreground">{row.description}</TableCell>
                       <TableCell className="text-end tabular-nums text-muted-foreground">
-                        {row.alreadyBilled ? money(row.alreadyBilled) : '—'}
+                        {row.alreadyBilled ? money(row.alreadyBilled, row.companyId) : '—'}
                       </TableCell>
-                      <TableCell className="text-end font-semibold tabular-nums">{money(row.amount)}</TableCell>
+                      <TableCell className="text-end font-semibold tabular-nums">{money(row.amount, row.companyId)}</TableCell>
                       <TableCell className="text-end">
-                        <Button size="sm" variant="outline" onClick={() => openPreview(row)}>
-                          {tr('Preview & bill', 'معاينة وفوترة')}
-                        </Button>
+                        {canBill(row.companyId) && (
+                          <Button size="sm" variant="outline" onClick={() => openPreview(row)}>
+                            {tr('Preview & bill', 'معاينة وفوترة')}
+                          </Button>
+                        )}
                       </TableCell>
                     </TableRow>
                   );
@@ -268,12 +289,12 @@ export function PendingPayablesPanel({ onBilled }: { onBilled?: () => void }) {
                 {Boolean(selected.alreadyBilled) && (
                   <div className="flex items-center justify-between gap-3">
                     <span className="text-muted-foreground">{tr('Already billed', 'مفوتر سابقاً')}</span>
-                    <span className="tabular-nums">{money(selected.alreadyBilled || 0)}</span>
+                    <span className="tabular-nums">{money(selected.alreadyBilled || 0, selected.companyId)}</span>
                   </div>
                 )}
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-muted-foreground">{tr('Outstanding', 'المتبقي')}</span>
-                  <span className="font-semibold tabular-nums">{money(selected.amount)}</span>
+                  <span className="font-semibold tabular-nums">{money(selected.amount, selected.companyId)}</span>
                 </div>
                 <p className="border-t pt-2 text-muted-foreground">{selected.description}</p>
               </div>
@@ -334,8 +355,8 @@ export function PendingPayablesPanel({ onBilled }: { onBilled?: () => void }) {
               {amountValid && enteredAmount < selected.amount - 0.0001 && (
                 <p className="text-xs text-muted-foreground">
                   {tr(
-                    `Partial bill — ${money(selected.amount - enteredAmount)} stays outstanding on this source.`,
-                    `فوترة جزئية — يبقى ${money(selected.amount - enteredAmount)} مستحقاً على هذا المصدر.`,
+                    `Partial bill — ${money(selected.amount - enteredAmount, selected.companyId)} stays outstanding on this source.`,
+                    `فوترة جزئية — يبقى ${money(selected.amount - enteredAmount, selected.companyId)} مستحقاً على هذا المصدر.`,
                   )}
                 </p>
               )}
