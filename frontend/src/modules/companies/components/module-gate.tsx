@@ -3,6 +3,9 @@
 import * as React from 'react';
 import { usePathname } from 'next/navigation';
 import { PowerOff } from 'lucide-react';
+import { useCompany } from '@/context/company-context';
+import { useCompanyScope } from '@/context/company-scope-context';
+import { GROUP_AWARE_PAGES } from '@/modules/groups/lib/group-aware';
 import { usePermissions } from '@/context/permissions-context';
 import { useI18n } from '@/context/i18n-context';
 import { moduleLabel } from '@/modules/permissions/lib/labels';
@@ -16,7 +19,13 @@ export function ModuleGate({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { moduleOn } = usePermissions();
   const { t, language } = useI18n();
-  const pageModule = pathname ? modulesForPath(pathname).find((m) => !moduleOn(m)) : undefined;
+  const { inTree, companyIds } = useCompanyScope();
+  const { companies } = useCompany();
+  // A page that merges a whole group is off only when every company in view has it off.
+  const off = (m: string) => (inTree && pathname && GROUP_AWARE_PAGES.has(pathname)
+    ? companyIds.every((id) => companies.find((c) => c.id === id)?.disabledModules?.includes(m))
+    : !moduleOn(m));
+  const pageModule = pathname ? modulesForPath(pathname).find(off) : undefined;
   if (!pageModule) return <>{children}</>;
   const name = moduleLabel(pageModule, t);
   return (

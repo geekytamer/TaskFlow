@@ -96,6 +96,8 @@ export const NOTIFY_KEYS: Readonly<Record<string, { key: string; min: Scope }>> 
   'tasks:all.read': { key: 'tasks.view', min: 'company' },
   // A customer's WhatsApp message: people who read the company's chats.
   'whatsapp:read': { key: 'whatsapp.view', min: 'own' },
+  // An expiring company paper: people who keep the documents.
+  'documents:write': { key: 'documents.edit', min: 'own' },
 };
 
 /**

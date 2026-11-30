@@ -58,6 +58,11 @@ export interface LibraryItem {
   mimeType?: string;
   sizeBytes?: number;
   folder?: string;
+  /** Company papers (documents/papers.ts). */
+  paperType?: string;
+  paperNumber?: string;
+  issuedOn?: string;
+  expiresOn?: string;
   hasContent: boolean;
   url?: string;
   entityType: string;
@@ -71,7 +76,7 @@ export interface LibraryItem {
 }
 
 export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
-  const { store, documentText, authMiddleware, requireCompanyAccess, allowsKey, canSee, canViewProject, canViewTask } = ctx;
+  const { store, documentText, authMiddleware, requireCompanyAccess, requireCompanyRoles, allowsKey, canSee, canViewProject, canViewTask } = ctx;
 
   /** The record behind an attachment, by entity type (undefined when gone or unknown). */
   const recordOf = (entityType: string, id: string): any => {
@@ -145,6 +150,10 @@ export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
           mimeType: a.mimeType,
           sizeBytes: a.sizeBytes,
           folder: a.folder,
+          paperType: a.paperType,
+          paperNumber: a.paperNumber,
+          issuedOn: a.issuedOn,
+          expiresOn: a.expiresOn,
           hasContent: Boolean(a.hasContent),
           url: a.url,
           entityType: a.entityType,
@@ -193,6 +202,16 @@ export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
         matches.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
       }
       res.json({ items: matches.slice(0, LIMIT), truncated: matches.length > LIMIT, folders });
+    }),
+  );
+
+  // The company's legal papers, every version (the grid shows the current one).
+  app.get(
+    '/companies/:companyId/papers',
+    authMiddleware,
+    handler((req, res) => {
+      requireCompanyRoles(req, req.params.companyId, MANAGEMENT);
+      res.json(store.listAttachmentPapers(req.params.companyId));
     }),
   );
 }

@@ -1374,7 +1374,7 @@ export function readFileAsDataUrl(file: File): Promise<string> {
  * opens them in a new tab (view) or saves them to disk (download). A plain
  * anchor can't be used because the download endpoint requires a bearer token.
  */
-async function fetchAttachmentBlob(attachmentId: string, download: boolean): Promise<Blob> {
+export async function fetchAttachmentBlob(attachmentId: string, download: boolean): Promise<Blob> {
   const token = getStoredToken();
   const query = download ? '?download=1' : '';
   const res = await fetch(`${API_BASE_URL}/record-attachments/${attachmentId}/content${query}`, {

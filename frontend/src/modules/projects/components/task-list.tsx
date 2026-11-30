@@ -16,6 +16,7 @@ import {
   Repeat,
 } from 'lucide-react';
 import { useCompany } from '@/context/company-context';
+import { reachesAllMine, tasksInView } from '@/modules/projects/lib/task-scope';
 import { useCompanyScope } from '@/context/company-scope-context';
 import { usePermissions } from '@/context/permissions-context';
 import { useI18n } from '@/context/i18n-context';
@@ -47,6 +48,7 @@ import {
 } from '@/components/ui/popover';
 import { cn } from '@/lib/utils';
 import { getCurrentLocale } from '@/lib/locale';
+import { InCompany } from '@/modules/groups/components/in-company';
 import { TaskDetailsSheet } from './task-details-sheet';
 import { useLiveRefresh } from '@/lib/live';
 
@@ -375,8 +377,8 @@ function TaskGroup({
 type Scope = 'today' | 'mine' | 'all' | 'unassigned';
 
 export function TaskList({ projectId }: { projectId?: string }) {
-  const { selectedCompany, projects, currentUser } = useCompany();
-  const { inTree, companyIds: groupCompanyIds, companyName } = useCompanyScope();
+  const { selectedCompany, companies, projects, currentUser } = useCompany();
+  const { isGroup, inTree, filter: groupFilter, companyIds: groupCompanyIds, companyName } = useCompanyScope();
   const { language } = useI18n();
   const { toast } = useToast();
   const selectedCompanyId = selectedCompany?.id;
@@ -440,27 +442,20 @@ export function TaskList({ projectId }: { projectId?: string }) {
     [scopeStorageKey],
   );
 
+  // Every task the person can see, in any company; the view narrows it. Only the newest answer lands.
+  const loadTicket = React.useRef(0);
   const loadData = React.useCallback(async (opts?: { quiet?: boolean }) => {
     const quiet = opts?.quiet === true;
     if (!selectedCompanyId) return;
+    const ticket = ++loadTicket.current;
     if (!quiet) setLoading(true);
     try {
-      const [tasksData, usersData, clientData] = await Promise.all([
-        getTasks(),
-        getCompanyPeople(selectedCompanyId).catch(() => []),
-        canLoadClients
-          ? getClients(selectedCompanyId)
-          : Promise.resolve([]),
-      ]);
-      setTasks(tasksData);
-      setUsers(usersData);
-      setClients(clientData);
+      const tasksData = await getTasks();
+      if (ticket === loadTicket.current) setTasks(tasksData);
     } catch (error: any) {
-      if (quiet) return;
+      if (quiet || ticket !== loadTicket.current) return;
       console.error('Failed to load tasks', error);
       setTasks([]);
-      setUsers([]);
-      setClients([]);
       toastRef.current({
         variant: 'destructive',
         title: trRef.current('Error', 'خطأ'),
@@ -469,9 +464,32 @@ export function TaskList({ projectId }: { projectId?: string }) {
           trRef.current('Could not load tasks.', 'تعذر تحميل المهام.'),
       });
     } finally {
-      setLoading(false);
+      if (ticket === loadTicket.current) setLoading(false);
     }
-  }, [selectedCompanyId, canLoadClients]);
+  }, [selectedCompanyId]);
+
+  // Names change far less often than tasks: loaded per company, when the companies on screen change.
+  const viewKey = inTree ? groupCompanyIds.join(',') : selectedCompanyId ?? '';
+  const peopleKey = React.useMemo(() => {
+    // My tasks from elsewhere name their people too.
+    const mine = tasks.filter((t) => currentUserId && t.assignedUserIds?.includes(currentUserId)).map((t) => t.companyId);
+    return [...new Set([...viewKey.split(','), ...mine])].filter(Boolean).join(',');
+  }, [tasks, viewKey, currentUserId]);
+  React.useEffect(() => {
+    let active = true;
+    void Promise.all(peopleKey.split(',').filter(Boolean).map((id) => getCompanyPeople(id).catch(() => []))).then((lists) => {
+      if (active) setUsers([...new Map(lists.flat().map((p) => [p.id, p])).values()]);
+    });
+    return () => { active = false; };
+  }, [peopleKey]);
+  React.useEffect(() => {
+    let active = true;
+    const ids = canLoadClients ? viewKey.split(',').filter(Boolean) : [];
+    void Promise.all(ids.map((id) => getClients(id).catch(() => [] as Client[]))).then((lists) => {
+      if (active) setClients(lists.flat());
+    });
+    return () => { active = false; };
+  }, [viewKey, canLoadClients]);
 
   // Colleagues' changes show up without reloading.
   useLiveRefresh(['tasks', 'projects', 'time-entries', 'comments'], () => loadData({ quiet: true }));
@@ -486,26 +504,26 @@ export function TaskList({ projectId }: { projectId?: string }) {
     [projects],
   );
 
-  // Company / project scoped.
+  const personal = scope === 'mine' || scope === 'today';
+  // In "My Day" and "My tasks" the person's own tasks come from every company,
+  // unless they asked for some companies or for this one only.
+  const widen = reachesAllMine({ personal, isGroup, inTree, filter: groupFilter });
+  const practiceIds = React.useMemo(() => new Set(companies.filter((c) => c.isTraining).map((c) => c.id)), [companies]);
   const scopedTasks = React.useMemo(
-    () =>
-      tasks.filter((t) => {
-        if (projectId) return t.projectId === projectId;
-        if (archivedProjectIds.has(t.projectId)) return false;
-        // In a group: every company of it that the filter leaves in.
-        if (inTree) return groupCompanyIds.includes(t.companyId);
-        return t.companyId === selectedCompanyId;
-      }),
-    [tasks, projectId, selectedCompanyId, inTree, groupCompanyIds, archivedProjectIds],
+    () => tasksInView(tasks, {
+      companyIds: inTree ? groupCompanyIds : selectedCompanyId ? [selectedCompanyId] : [],
+      projectId, personal: widen, me: currentUserId, practiceIds, archivedProjectIds,
+    }),
+    [tasks, projectId, selectedCompanyId, inTree, groupCompanyIds, archivedProjectIds, widen, currentUserId, practiceIds],
   );
 
-  /** In a group spanning several companies, each task says which one it is in. */
+  /** In a list spanning several companies, each task says which one it is in. */
   const companyNameOf = companyName;
 
-  /** Say which company a task is in only when the view holds more than one. */
+  /** Say which company a task is in only when the view holds one from elsewhere. */
   const showCompany = React.useMemo(
-    () => inTree && new Set(scopedTasks.map((t) => t.companyId)).size > 1,
-    [inTree, scopedTasks],
+    () => !projectId && scopedTasks.some((t) => t.companyId !== selectedCompanyId),
+    [projectId, scopedTasks, selectedCompanyId],
   );
 
   const todayStart = React.useMemo(() => startOfDay(new Date()), []);
@@ -525,8 +543,6 @@ export function TaskList({ projectId }: { projectId?: string }) {
       return Boolean(dueSoon) || spanDayToday(t) !== undefined || status !== 'To Do' || t.priority === 'Urgent';
     });
   }, [scopedTasks, scope, currentUserId, todayStart]);
-
-  const personal = scope === 'mine' || scope === 'today';
 
   // In "My tasks" a shared task shows this person's own part; elsewhere the whole task.
   const viewStatus = React.useCallback(
@@ -777,18 +793,21 @@ export function TaskList({ projectId }: { projectId?: string }) {
         </div>
       )}
 
+      {/* The task's own people, files and invoice, whichever company is open. */}
       {selectedTask && (
-        <TaskDetailsSheet
-          open={!!selectedTask}
-          onOpenChange={(open) => {
-            if (!open) setSelectedTask(null);
-          }}
-          onTaskUpdate={() => {
-            setSelectedTask(null);
-            loadData();
-          }}
-          task={selectedTask}
-        />
+        <InCompany companyId={selectedTask.companyId} orElseHere>
+          <TaskDetailsSheet
+            open={!!selectedTask}
+            onOpenChange={(open) => {
+              if (!open) setSelectedTask(null);
+            }}
+            onTaskUpdate={() => {
+              setSelectedTask(null);
+              loadData();
+            }}
+            task={selectedTask}
+          />
+        </InCompany>
       )}
     </div>
   );

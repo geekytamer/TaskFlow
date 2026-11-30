@@ -94,6 +94,7 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, RoutePermission>> = {
   'GET /companies/:companyId/records/:entityType/:entityId/attachments': { module: 'documents', action: 'read' },
   'GET /record-attachments/:id/content': { module: 'documents', action: 'read' },
   'GET /companies/:companyId/library': { module: 'documents', action: 'read' },
+  'GET /companies/:companyId/papers': { module: 'documents', action: 'read' },
   'PATCH /record-attachments/:id': { module: 'documents', action: 'write' },
   'GET /companies/:companyId/records/:entityType/:entityId/timeline': { module: 'documents', action: 'read' },
   'POST /companies/:companyId/document-templates': { module: 'documents', action: 'create' },

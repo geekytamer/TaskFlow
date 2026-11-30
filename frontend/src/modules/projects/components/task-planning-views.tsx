@@ -19,16 +19,17 @@ import { getTasks } from '@/services/projectService';
 import { getCompanyPeople, type PersonSummary } from '@/services/userService';
 import type { Task } from '../types';
 import { dayKey, hoursText, monthGrid, tasksByDay, weekStart, workload } from '../lib/task-planning';
+import { InCompany } from '@/modules/groups/components/in-company';
 import { TaskDetailsSheet } from './task-details-sheet';
 
 type Tr = (en: string, ar: string) => string;
-const useTr = (): { tr: Tr; locale: string } => {
+export const useTr = (): { tr: Tr; locale: string } => {
   const { language } = useI18n();
   return { tr: React.useCallback((en: string, ar: string) => (language === 'ar' ? ar : en), [language]), locale: language === 'ar' ? 'ar' : 'en-GB' };
 };
 
 /** The tasks in the companies on screen, people's names, and a details sheet to open one. */
-function usePlanningData() {
+export function usePlanningData() {
   const { companyIds } = useCompanyScope();
   const { selectedCompany } = useCompany();
   const [tasks, setTasks] = React.useState<Task[] | null>(null);
@@ -50,9 +51,9 @@ function usePlanningData() {
   return { tasks, names, reload: load };
 }
 
-function OpenTask({ task, onClose, onChanged }: { task: Task | null; onClose: () => void; onChanged: () => void }) {
+export function OpenTask({ task, onClose, onChanged }: { task: Task | null; onClose: () => void; onChanged: () => void }) {
   if (!task) return null;
-  return <TaskDetailsSheet open task={task} onOpenChange={(open) => { if (!open) onClose(); }} onTaskUpdate={() => { onClose(); onChanged(); }} />;
+  return <InCompany companyId={task.companyId} orElseHere><TaskDetailsSheet open task={task} onOpenChange={(open) => { if (!open) onClose(); }} onTaskUpdate={() => { onClose(); onChanged(); }} /></InCompany>;
 }
 
 const statusDot = (t: Task) => (t.status === 'Done' ? 'bg-emerald-500' : t.dueDate && new Date(t.dueDate) < new Date() ? 'bg-destructive' : t.priority === 'Urgent' || t.priority === 'High' ? 'bg-amber-500' : 'bg-primary');

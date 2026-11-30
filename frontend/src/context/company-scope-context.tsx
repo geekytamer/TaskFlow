@@ -7,11 +7,14 @@
  * group by default (`tree`): group-aware pages read `companyIds`, the tree
  * narrowed by the company filter. `self` shows the group company's own
  * records, as every page does for a company without children. Scope and
- * filter are remembered per company.
+ * filter are remembered per company and per section (finance, HR, ...), so
+ * changing the company in one never changes another.
  */
 import * as React from 'react';
+import { usePathname } from 'next/navigation';
 import { useCompany } from '@/context/company-context';
 import { isGroupCompany, requestCompanyIds, scopeCompanyIds, subtree, type CompanyScope } from '@/lib/company-tree';
+import { sectionOf } from '@/lib/company-section';
 
 const SCOPE_KEY = 'taskflow_scope_';
 const FILTER_KEY = 'taskflow_scope_filter_';
@@ -21,6 +24,8 @@ interface CompanyScopeContextType {
   isGroup: boolean;
   /** A group, shown whole: what group-aware pages check. */
   inTree: boolean;
+  /** The part of the app this page belongs to. */
+  section: string;
   scope: CompanyScope;
   setScope: (scope: CompanyScope) => void;
   /** The companies a page should show. */
@@ -44,19 +49,19 @@ const read = (key: string): string | null => {
     return null;
   }
 };
-const write = (key: string, value: string | null) => {
+const write = (key: string, value: string) => {
   try {
-    if (value === null) localStorage.removeItem(key);
-    else localStorage.setItem(key, value);
+    localStorage.setItem(key, value);
   } catch {
     /* a browser that refuses storage still works, it just forgets */
   }
 };
 
-/** A company's remembered scope and filter. */
-const stored = (id: string): { scope: CompanyScope; filter: string[] } => {
-  const saved = read(FILTER_KEY + id);
-  return { scope: read(SCOPE_KEY + id) === 'self' ? 'self' : 'tree', filter: saved ? saved.split(',').filter(Boolean) : [] };
+/** A company's remembered scope and filter in a section; before sections, one per company. */
+const stored = (id: string, section: string): { scope: CompanyScope; filter: string[] } => {
+  const scope = read(`${SCOPE_KEY}${id}:${section}`) ?? read(SCOPE_KEY + id);
+  const filter = read(`${FILTER_KEY}${id}:${section}`) ?? read(FILTER_KEY + id);
+  return { scope: scope === 'self' ? 'self' : 'tree', filter: filter ? filter.split(',').filter(Boolean) : [] };
 };
 
 export function CompanyScopeProvider({ children }: { children: React.ReactNode }) {
@@ -65,10 +70,12 @@ export function CompanyScopeProvider({ children }: { children: React.ReactNode }
   // Each company's choice, read from storage the first time it is needed: a
   // switch never renders once with the previous company's scope or filter.
   const [chosen, setChosen] = React.useState<Record<string, { scope: CompanyScope; filter: string[] }>>({});
-  const current = selectedId ? chosen[selectedId] ?? stored(selectedId) : { scope: 'tree' as CompanyScope, filter: [] as string[] };
+  const section = sectionOf(usePathname() ?? '/');
+  const key = selectedId ? `${selectedId}:${section}` : null;
+  const current = selectedId && key ? chosen[key] ?? stored(selectedId, section) : { scope: 'tree' as CompanyScope, filter: [] as string[] };
   const { scope, filter } = current;
-  const choose = React.useCallback((id: string, patch: Partial<{ scope: CompanyScope; filter: string[] }>) => {
-    setChosen((prev) => ({ ...prev, [id]: { ...(prev[id] ?? stored(id)), ...patch } }));
+  const choose = React.useCallback((k: string, patch: Partial<{ scope: CompanyScope; filter: string[] }>, base: { scope: CompanyScope; filter: string[] }) => {
+    setChosen((prev) => ({ ...prev, [k]: { ...(prev[k] ?? base), ...patch } }));
   }, []);
 
   const value = React.useMemo<CompanyScopeContextType>(() => {
@@ -80,23 +87,26 @@ export function CompanyScopeProvider({ children }: { children: React.ReactNode }
     return {
       isGroup,
       inTree: isGroup && scope === 'tree',
+      section,
       scope,
       setScope: (next) => {
-        if (selectedId) choose(selectedId, { scope: next });
-        if (selectedId) write(SCOPE_KEY + selectedId, next === 'self' ? 'self' : null);
+        if (!key) return;
+        choose(key, { scope: next }, { scope, filter });
+        write(`${SCOPE_KEY}${key}`, next);
+      },
+      setFilter: (ids) => {
+        if (!key) return;
+        choose(key, { filter: ids }, { scope, filter });
+        write(`${FILTER_KEY}${key}`, ids.join(','));
       },
       companyIds: selectedId ? scopeCompanyIds(companies, selectedId, scope, liveFilter) : [],
       requestIds: selectedId ? requestCompanyIds(companies, selectedId, scope, liveFilter) : [],
       treeCompanyIds,
       filter: liveFilter,
-      setFilter: (ids) => {
-        if (selectedId) choose(selectedId, { filter: ids });
-        if (selectedId) write(FILTER_KEY + selectedId, ids.length ? ids.join(',') : null);
-      },
       companyName: (id) => names.get(id) ?? id,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [companies, selectedId, scope, filter.join(','), choose]);
+  }, [companies, selectedId, key, scope, filter.join(','), choose]);
 
   return <CompanyScopeContext.Provider value={value}>{children}</CompanyScopeContext.Provider>;
 }
@@ -106,7 +116,7 @@ export function useCompanyScope(): CompanyScopeContextType {
   if (!context) {
     // Above the provider (the login screen): one company, no scope.
     return {
-      isGroup: false, inTree: false, scope: 'self', setScope: () => {},
+      isGroup: false, inTree: false, section: 'home', scope: 'self', setScope: () => {},
       companyIds: [], requestIds: [], treeCompanyIds: [], filter: [], setFilter: () => {}, companyName: (id) => id,
     };
   }

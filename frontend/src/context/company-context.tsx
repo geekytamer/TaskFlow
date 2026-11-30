@@ -2,6 +2,7 @@
 'use client';
 
 import * as React from 'react';
+import { firstCompany } from '@/lib/company-section';
 import type { Company } from '@/modules/companies/types';
 import type { Project } from '@/modules/projects/types';
 import type { User } from '@/modules/users/types';
@@ -72,8 +73,8 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
 
     if (accessibleCompanies.length > 0) {
       const storedCompanyId = (() => { try { return localStorage.getItem('selectedCompanyId'); } catch { return null; } })();
-      // Ensure the stored company is one the user can actually access
-      const companyToSelect = accessibleCompanies.find(c => c.id === storedCompanyId) || accessibleCompanies[0];
+      // The last company chosen when still accessible, else a group, else the first.
+      const companyToSelect = firstCompany(accessibleCompanies, storedCompanyId, currentUser?.companyIds ?? [])!;
       
       if (!selectedCompany || selectedCompany.id !== companyToSelect.id) {
         setSelectedCompany(companyToSelect);
@@ -83,7 +84,7 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
       setSelectedCompany(null);
     }
     setLoading(false);
-  }, [fetchCompanies, fetchProjects, selectedCompany]);
+  }, [fetchCompanies, fetchProjects, selectedCompany, currentUser]);
 
 
   React.useEffect(() => {

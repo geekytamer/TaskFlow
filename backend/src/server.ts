@@ -174,6 +174,7 @@ import { registerClientEmailRoutes } from './routes/client-email';
 import { registerSearchRoutes } from './routes/search';
 import { registerLibraryRoutes } from './routes/library';
 import { registerServiceRoutes } from './routes/services';
+import { assertPaper, parsePaper, withoutType, type PaperDetails } from './documents/papers';
 import { DocumentTextIndex } from './documents/text-index';
 import { registerApprovalRoutes } from './routes/approvals';
 import { registerIntercompanyRoutes } from './routes/intercompany';
@@ -886,6 +887,7 @@ export function createServer(options: CreateServerOptions = {}) {
         const overdue = store.sweepOverdueInvoiceNotifications();
         const lowStock = store.sweepLowStockNotifications();
         const expiring = store.sweepExpiryNotifications();
+        store.sweepPaperExpiry();
         sweepOverdueReadings(store);
         sweepShipments(store);
         void sweepClientReminders(store)
@@ -6082,11 +6084,18 @@ export function createServer(options: CreateServerOptions = {}) {
         }
       }
 
+      const sent = parsePaper(body);
+      assertPaper(entityType, sent);
+      const paper = withoutType(sent);
       const attachment = withActor(req, () =>
         store.createRecordAttachment({
           companyId: req.params.companyId,
           entityType,
           entityId: req.params.entityId,
+          paperType: paper.paperType ?? undefined,
+          paperNumber: paper.paperNumber ?? undefined,
+          issuedOn: paper.issuedOn ?? undefined,
+          expiresOn: paper.expiresOn ?? undefined,
           fileName: requiredString(body.fileName, 'fileName', { min: 1 }),
           url: optionalString(body.url),
           mimeType: optionalString(body.mimeType),
@@ -6163,7 +6172,10 @@ export function createServer(options: CreateServerOptions = {}) {
       requireRecordSupportAccess(req, attachment.companyId, attachment.entityType, attachment.entityId);
       requireCompanyRoles(req, attachment.companyId, companyManagementRoles);
       const body = asRecord(req.body, 'body');
-      const updates: { fileName?: string; folder?: string | null } = {};
+      const paper = parsePaper(body);
+      const whole = { paperType: attachment.paperType, paperNumber: attachment.paperNumber, issuedOn: attachment.issuedOn, expiresOn: attachment.expiresOn, ...paper } as PaperDetails;
+      assertPaper(attachment.entityType, whole);
+      const updates: { fileName?: string; folder?: string | null } & PaperDetails = whole.paperType ? { ...paper } : withoutType(whole);
       if (body.fileName !== undefined) updates.fileName = requiredString(body.fileName, 'fileName', { min: 1 }).slice(0, 200);
       if (body.folder !== undefined) updates.folder = libraryFolder(body.folder);
       res.json(withActor(req, () => store.updateRecordAttachment(req.params.id, updates)));

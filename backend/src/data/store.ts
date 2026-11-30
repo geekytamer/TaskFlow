@@ -2,6 +2,7 @@ import { canAccessCompany, HttpError } from '../http';
 import { type Names, resolveNames, scriptSide } from '../names';
 import { kindFromGreenType } from '../services/whatsappKinds';
 import { slaOf } from '../conversations/sla';
+import { currentPapers, newestFirst, reminderStep, type PaperDetails } from '../documents/papers';
 import { DocumentTextStore } from '../documents/text-store';
 import { childIds, subtreeIds, topOf, wouldCycle } from '../companies/tree';
 import { taskWeek, weekStartOf } from '../tasks/task-week';
@@ -6209,6 +6210,17 @@ export class DataStore {
           if (!columnsOf('campaign_deliverables').includes('replacesName')) {
             this.db.exec('ALTER TABLE campaign_deliverables ADD COLUMN replacesName TEXT;');
           }
+        },
+      },
+      {
+        // Documents → Company papers: which paper a company file is, and until when.
+        id: '179_company_papers',
+        run: () => {
+          const columns = (this.db.prepare('PRAGMA table_info(record_attachments)').all() as any[]).map((c) => c.name);
+          for (const c of ['paperType', 'paperNumber', 'issuedOn', 'expiresOn']) {
+            if (!columns.includes(c)) this.db.exec(`ALTER TABLE record_attachments ADD COLUMN ${c} TEXT;`);
+          }
+          this.db.exec('CREATE INDEX IF NOT EXISTS idx_record_attachments_paper ON record_attachments (companyId, paperType) WHERE paperType IS NOT NULL;');
         },
       },
     ];
@@ -23145,7 +23157,7 @@ export class DataStore {
   // (potentially large) file bytes on every list. Instead expose a boolean via
   // `length(content)` and serve the bytes only through getRecordAttachmentContent.
   private static readonly recordAttachmentColumns =
-    'id, companyId, entityType, entityId, fileName, url, mimeType, sizeBytes, note, folder, uploadedByUserId, uploadedByName, createdAt, (content IS NOT NULL) AS hasContent';
+    'id, companyId, entityType, entityId, fileName, url, mimeType, sizeBytes, note, folder, paperType, paperNumber, issuedOn, expiresOn, uploadedByUserId, uploadedByName, createdAt, (content IS NOT NULL) AS hasContent';
 
   listRecordAttachments(
     companyId: string,
@@ -23203,7 +23215,7 @@ export class DataStore {
 
     this.db
       .prepare(
-        'INSERT INTO record_attachments (id, companyId, entityType, entityId, fileName, url, mimeType, sizeBytes, note, folder, uploadedByUserId, uploadedByName, content, createdAt) VALUES (@id, @companyId, @entityType, @entityId, @fileName, @url, @mimeType, @sizeBytes, @note, @folder, @uploadedByUserId, @uploadedByName, @content, @createdAt)',
+        'INSERT INTO record_attachments (id, companyId, entityType, entityId, fileName, url, mimeType, sizeBytes, note, folder, paperType, paperNumber, issuedOn, expiresOn, uploadedByUserId, uploadedByName, content, createdAt) VALUES (@id, @companyId, @entityType, @entityId, @fileName, @url, @mimeType, @sizeBytes, @note, @folder, @paperType, @paperNumber, @issuedOn, @expiresOn, @uploadedByUserId, @uploadedByName, @content, @createdAt)',
       )
       .run({
         id: attachment.id,
@@ -23216,6 +23228,10 @@ export class DataStore {
         sizeBytes: attachment.sizeBytes ?? null,
         note: attachment.note ?? null,
         folder: attachment.folder ?? null,
+        paperType: attachment.paperType ?? null,
+        paperNumber: attachment.paperNumber ?? null,
+        issuedOn: attachment.issuedOn ?? null,
+        expiresOn: attachment.expiresOn ?? null,
         uploadedByUserId: attachment.uploadedByUserId ?? null,
         uploadedByName: attachment.uploadedByName ?? null,
         content,
@@ -23252,15 +23268,48 @@ export class DataStore {
     return rows.map((row) => this.decodeRecordAttachment(row));
   }
 
-  /** Rename an attachment or move it to a folder (null clears the folder). */
-  updateRecordAttachment(id: string, updates: { fileName?: string; folder?: string | null }): RecordAttachment | undefined {
+  /** A company's legal papers, newest issue first (every version). */
+  listAttachmentPapers(companyId: string): RecordAttachment[] {
+    const rows = this.db
+      .prepare(`SELECT ${DataStore.recordAttachmentColumns} FROM record_attachments WHERE companyId = ? AND entityType = 'company' AND entityId = companyId AND paperType IS NOT NULL`)
+      .all(companyId) as any[];
+    return rows.map((row) => this.decodeRecordAttachment(row)).sort(newestFirst);
+  }
+
+  /** Tells whoever keeps the documents that a current paper is expiring: at 60, 30 and 7 days, and once expired. */
+  sweepPaperExpiry(now = new Date()): number {
+    const companies = this.db.prepare("SELECT DISTINCT companyId FROM record_attachments WHERE paperType IS NOT NULL AND expiresOn IS NOT NULL").all() as Array<{ companyId: string }>;
+    let count = 0;
+    for (const { companyId } of companies) {
+      const recipients = this.listUserIdsWithPermission(companyId, 'documents:write', ['Admin', 'Manager', 'Accountant']);
+      if (!recipients.length) continue;
+      const companyName = this.getCompanyById(companyId)?.name ?? '';
+      for (const paper of currentPapers(this.listAttachmentPapers(companyId))) {
+        const due = paper.expiresOn ? reminderStep(paper.expiresOn, now) : null;
+        if (!due) continue;
+        const expired = due.step === 'expired';
+        // Once per step for this exact expiry date: entityId carries both.
+        count += this.notify({
+          companyId, userIds: recipients, type: 'paper_expiry',
+          title: `${expired ? 'Expired' : 'Expiring'}: ${paper.fileName} (${companyName})`,
+          body: `${expired ? 'Expired on' : 'Expires on'} ${paper.expiresOn}.`,
+          data: { tKey: expired ? 'notif.paperExpired.t' : 'notif.paperExpiring.t', bKey: 'notif.paperExpiry.b', name: paper.fileName, company: companyName, date: paper.expiresOn! },
+          link: '/documents?tab=papers', entityType: 'company_paper', entityId: `${paper.id}:${paper.expiresOn}:${due.step}`,
+          dedupeWithinMs: 10 * 365 * 864e5,
+        }).length;
+      }
+    }
+    return count;
+  }
+
+  /** Rename an attachment, move it to a folder, or change its paper details (null clears one). */
+  updateRecordAttachment(id: string, updates: { fileName?: string; folder?: string | null } & PaperDetails): RecordAttachment | undefined {
     const existing = this.getRecordAttachmentById(id);
     if (!existing) return undefined;
-    this.db.prepare('UPDATE record_attachments SET fileName = ?, folder = ? WHERE id = ?').run(
-      updates.fileName ?? existing.fileName,
-      updates.folder === undefined ? existing.folder ?? null : updates.folder,
-      id,
-    );
+    const keep = (k: 'folder' | 'paperType' | 'paperNumber' | 'issuedOn' | 'expiresOn') =>
+      (updates[k] === undefined ? existing[k] ?? null : updates[k]);
+    this.db.prepare('UPDATE record_attachments SET fileName = ?, folder = ?, paperType = ?, paperNumber = ?, issuedOn = ?, expiresOn = ? WHERE id = ?')
+      .run(updates.fileName ?? existing.fileName, keep('folder'), keep('paperType'), keep('paperNumber'), keep('issuedOn'), keep('expiresOn'), id);
     return this.getRecordAttachmentById(id);
   }
 
@@ -25806,6 +25855,10 @@ export class DataStore {
         row.sizeBytes === null || row.sizeBytes === undefined ? undefined : Number(row.sizeBytes),
       note: row.note ?? undefined,
       folder: row.folder ?? undefined,
+      paperType: row.paperType ?? undefined,
+      paperNumber: row.paperNumber ?? undefined,
+      issuedOn: row.issuedOn ?? undefined,
+      expiresOn: row.expiresOn ?? undefined,
       uploadedByUserId: row.uploadedByUserId ?? undefined,
       uploadedByName: row.uploadedByName ?? undefined,
       hasContent:

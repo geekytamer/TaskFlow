@@ -21,11 +21,20 @@ import { useCompany } from '@/context/company-context';
 import { useI18n } from '@/context/i18n-context';
 import { usePermissions } from '@/context/permissions-context';
 import { useToast } from '@/hooks/use-toast';
+import { useCompanyScope } from '@/context/company-scope-context';
+import { fanOut, type MissingCompany } from '@/lib/fan-out';
+import { CompanyLabel } from '@/modules/groups/components/company-cell';
+import { CreateTargetSelect, useCreateChoices, useCreateTarget } from '@/modules/groups/components/company-picker';
+import { MissingCompanies } from '@/modules/groups/components/missing-companies';
+import { useModuleSkip } from '@/modules/groups/hooks/use-module-skip';
+import { mergeLibrary } from '@/modules/documents/lib/merge-library';
 import { downloadDocumentPdf } from '@/services/documentService';
 import {
   deleteRecordAttachment, downloadRecordAttachment, readFileAsDataUrl, viewRecordAttachment,
 } from '@/services/financeService';
 import { getLibrary, updateLibraryFile, uploadToLibrary, type LibraryItem } from '@/services/libraryService';
+
+import { badPaperDates, changedPaper, NO_PAPER, paperFields, PaperInputs, type PaperForm } from './paper-inputs';
 
 const MAX_BYTES = 20 * 1024 * 1024;
 
@@ -73,13 +82,23 @@ export function LibraryPanel({ onNewDocument }: { onNewDocument?: () => void } =
   const { toast } = useToast();
   const confirm = useConfirm();
   const { can } = usePermissions();
-  const canUpload = can('documents.create');
-  const canEdit = can('documents.edit');
-  const canDelete = can('documents.delete');
+  const { inTree, companyIds } = useCompanyScope();
+  // On a whole group every row asks its own company.
+  const create = useCreateTarget('documents.create');
+  const canUpload = inTree ? Boolean(create.target) : can('documents.create');
+  const editIn = useCreateChoices(inTree ? 'documents.edit' : '');
+  const deleteIn = useCreateChoices(inTree ? 'documents.delete' : '');
+  const canEdit = (item: LibraryItem) => (inTree ? editIn.includes(item.companyId ?? '') : can('documents.edit'));
+  const canDelete = (item: LibraryItem) => (inTree ? deleteIn.includes(item.companyId ?? '') : can('documents.delete'));
   // Without documents.view the library is only the files on the person's tasks and projects (server rule).
-  const full = can('documents.view');
+  const viewIn = useCreateChoices(inTree ? 'documents.view' : '');
+  const full = inTree ? viewIn.length > 0 : can('documents.view');
   const sources = full ? SOURCES : SOURCES.filter((s) => s.value === 'task' || s.value === 'project');
-  const companyId = selectedCompany?.id;
+  const uploadTo = inTree ? create.target : selectedCompany?.id;
+  const skipOff = useModuleSkip();
+  const skip = React.useMemo(() => skipOff('documents'), [skipOff]);
+  const scopeKey = inTree ? companyIds.join(',') : selectedCompany?.id ?? '';
+  const [missing, setMissing] = React.useState<MissingCompany[]>([]);
 
   const [q, setQ] = React.useState('');
   const [query, setQuery] = React.useState('');
@@ -100,28 +119,37 @@ export function LibraryPanel({ onNewDocument }: { onNewDocument?: () => void } =
   }, [q]);
 
   const load = React.useCallback(async () => {
-    if (!companyId) return;
+    if (!scopeKey) return;
     const request = ++requestRef.current;
+    const filters = { q: query, source: source === 'all' ? undefined : source, folder: folder === 'all' ? undefined : folder };
     setLoading(true);
     try {
-      const page = await getLibrary(companyId, {
-        q: query,
-        source: source === 'all' ? undefined : source,
-        folder: folder === 'all' ? undefined : folder,
-      });
+      let pages;
+      let left: MissingCompany[] = [];
+      if (inTree) {
+        const answer = await fanOut(scopeKey.split(','), async (id) => [{ companyId: id, page: await getLibrary(id, filters) }], { skip });
+        pages = answer.rows;
+        left = answer.missing;
+      } else {
+        pages = [{ companyId: scopeKey, page: await getLibrary(scopeKey, filters) }];
+      }
       if (request !== requestRef.current) return;
+      // One company keeps the server's own ranking; several are merged.
+      const page = inTree ? mergeLibrary(pages, query) : pages[0].page;
       setItems(page.items);
       setFolders(page.folders);
       setTruncated(page.truncated);
+      setMissing(left);
     } catch (error: any) {
       if (request !== requestRef.current) return;
       setItems([]);
+      setMissing([]);
       toast({ variant: 'destructive', title: tr('Library could not be loaded', 'تعذّر تحميل المكتبة'), description: error?.message });
     } finally {
       if (request === requestRef.current) setLoading(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [companyId, query, source, folder, toast]);
+  }, [scopeKey, inTree, query, source, folder, skip, toast]);
 
   React.useEffect(() => { load(); }, [load]);
 
@@ -212,9 +240,12 @@ export function LibraryPanel({ onNewDocument }: { onNewDocument?: () => void } =
         )}
       </div>
 
+      <MissingCompanies missing={missing} />
       {truncated && (
         <p className="text-xs text-muted-foreground">
-          {tr('Showing the newest 500 files. Search or filter to find older ones.', 'تظهر أحدث ٥٠٠ ملف. ابحث أو استخدم الفلاتر للوصول للأقدم.')}
+          {inTree
+            ? tr('Showing the newest files. Search or filter to find older ones.', 'تظهر أحدث الملفات. ابحث أو استخدم الفلاتر للوصول للأقدم.')
+            : tr('Showing the newest 500 files. Search or filter to find older ones.', 'تظهر أحدث ٥٠٠ ملف. ابحث أو استخدم الفلاتر للوصول للأقدم.')}
         </p>
       )}
 
@@ -266,6 +297,7 @@ export function LibraryPanel({ onNewDocument }: { onNewDocument?: () => void } =
                       <FileIcon item={item} />
                       <bdi className="truncate">{item.name}</bdi>
                     </button>
+                    {item.companyId && <CompanyLabel companyId={item.companyId} />}
                     {item.snippet && (
                       <p className="mt-1 max-w-[28rem] text-xs leading-relaxed text-muted-foreground" dir="auto">{item.snippet}</p>
                     )}
@@ -294,12 +326,12 @@ export function LibraryPanel({ onNewDocument }: { onNewDocument?: () => void } =
                           <Download className="h-4 w-4" aria-hidden />
                         </Button>
                       )}
-                      {canEdit && item.kind === 'attachment' && (
+                      {canEdit(item) && item.kind === 'attachment' && (
                         <Button size="icon" variant="ghost" onClick={() => setMoving(item)} aria-label={tr('Rename or move to folder', 'إعادة التسمية أو النقل لمجلد')} title={tr('Rename or move to folder', 'إعادة التسمية أو النقل لمجلد')}>
                           <FolderInput className="h-4 w-4" aria-hidden />
                         </Button>
                       )}
-                      {canDelete && item.kind === 'attachment' && (
+                      {canDelete(item) && item.kind === 'attachment' && (
                         <Button size="icon" variant="ghost" onClick={() => remove(item)} aria-label={tr('Delete', 'حذف')} title={tr('Delete', 'حذف')}>
                           <Trash2 className="h-4 w-4" aria-hidden />
                         </Button>
@@ -313,11 +345,12 @@ export function LibraryPanel({ onNewDocument }: { onNewDocument?: () => void } =
         </div>
       )}
 
-      {companyId && (
+      {uploadTo && (
         <UploadDialog
           open={uploadOpen}
           onOpenChange={setUploadOpen}
-          companyId={companyId}
+          companyId={uploadTo}
+          target={<CreateTargetSelect {...create} />}
           folders={folders}
           defaultFolder={folder === 'all' ? '' : folder}
           onUploaded={load}
@@ -329,11 +362,13 @@ export function LibraryPanel({ onNewDocument }: { onNewDocument?: () => void } =
 }
 
 function UploadDialog({
-  open, onOpenChange, companyId, folders, defaultFolder, onUploaded,
+  open, onOpenChange, companyId, target, folders, defaultFolder, onUploaded,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   companyId: string;
+  /** On a whole group: which company the file goes to. */
+  target?: React.ReactNode;
   folders: string[];
   defaultFolder: string;
   onUploaded: () => void;
@@ -385,6 +420,7 @@ function UploadDialog({
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
+          {target}
           <div className="space-y-1">
             <Label htmlFor="library-files">{tr('Files', 'الملفات')}</Label>
             <Input id="library-files" type="file" multiple onChange={(event) => setFiles(Array.from(event.target.files ?? []))} />
@@ -424,17 +460,29 @@ function MoveDialog({
   const { toast } = useToast();
   const [name, setName] = React.useState('');
   const [folder, setFolder] = React.useState('');
+  const [paper, setPaper] = React.useState<PaperForm>(NO_PAPER);
   const [saving, setSaving] = React.useState(false);
+  // Only a company's own file can be one of its papers.
+  const canBePaper = item?.entityType === 'company';
+  const bad = canBePaper && paper.paperType !== '' && badPaperDates(paper);
 
   React.useEffect(() => {
-    if (item) { setName(item.name); setFolder(item.folder ?? ''); }
+    if (!item) return;
+    setName(item.name);
+    setFolder(item.folder ?? '');
+    setPaper({ paperType: item.paperType ?? '', paperNumber: item.paperNumber ?? '', issuedOn: item.issuedOn ?? '', expiresOn: item.expiresOn ?? '' });
   }, [item]);
 
   const save = async () => {
-    if (!item || !name.trim()) return;
+    if (!item || !name.trim() || bad) return;
     setSaving(true);
     try {
-      await updateLibraryFile(item.id, { fileName: name.trim(), folder: folder.trim() });
+      await updateLibraryFile(item.id, {
+        // Only what changed here, so a colleague's newer edit of the rest stays.
+        ...(name.trim() !== item.name ? { fileName: name.trim() } : {}),
+        ...(folder.trim() !== (item.folder ?? '') ? { folder: folder.trim() } : {}),
+        ...(canBePaper ? changedPaper(item, paperFields(paper)) : {}),
+      });
       onClose();
       onSaved();
     } catch (error: any) {
@@ -461,10 +509,11 @@ function MoveDialog({
             <Input id="library-move-folder" list="library-move-folders" value={folder} onChange={(event) => setFolder(event.target.value)} dir="auto" maxLength={80} />
             <datalist id="library-move-folders">{folders.map((f) => <option key={f} value={f} />)}</datalist>
           </div>
+          {canBePaper && <PaperInputs value={paper} onChange={setPaper} withType />}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>{tr('Cancel', 'إلغاء')}</Button>
-          <Button onClick={save} disabled={saving || !name.trim()}>{saving ? tr('Saving…', 'جارٍ الحفظ…') : tr('Save', 'حفظ')}</Button>
+          <Button onClick={save} disabled={saving || !name.trim() || bad}>{saving ? tr('Saving…', 'جارٍ الحفظ…') : tr('Save', 'حفظ')}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
