@@ -11,7 +11,12 @@ import { CompanyContext, type CompanyContextType } from '@/context/company-conte
 import { CompanyScopeProvider } from '@/context/company-scope-context';
 import { PermissionsProvider } from '@/context/permissions-context';
 
-export function InCompany({ companyId, children }: { companyId: string; children: React.ReactNode }) {
+export function InCompany({ companyId, children, orElseHere = false }: {
+  companyId: string;
+  children: React.ReactNode;
+  /** When the company is not in the list yet (just added to it), render in the open one instead of nothing. */
+  orElseHere?: boolean;
+}) {
   const outer = React.useContext(CompanyContext);
   const company = outer?.companies.find((c) => c.id === companyId) ?? null;
   const value = React.useMemo<CompanyContextType | null>(() => {
@@ -19,7 +24,7 @@ export function InCompany({ companyId, children }: { companyId: string; children
     const role = outer.currentUser?.companyRoles?.find((r) => r.companyId === company.id)?.role ?? outer.currentUser?.role ?? null;
     return { ...outer, selectedCompany: company, currentRole: role };
   }, [outer, company]);
-  if (!outer || !company || !value) return null;
+  if (!outer || !company || !value) return outer && orElseHere ? <>{children}</> : null;
   // Already this company: nothing to change.
   if (outer.selectedCompany?.id === company.id) return <>{children}</>;
   return (

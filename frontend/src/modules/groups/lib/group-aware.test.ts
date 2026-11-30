@@ -13,7 +13,7 @@ test('pages that merge a whole group, settings and single records are not framed
 });
 
 test('every other page is shown once per company of the group', () => {
-  for (const path of ['/inventory', '/hr/leave', '/crm/pipeline', '/documents', '/purchases/rfq']) {
+  for (const path of ['/inventory', '/hr/leave', '/crm/pipeline', '/purchases/rfq']) {
     assert.equal(framePerCompany(path), true, path);
   }
 });

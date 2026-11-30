@@ -1978,7 +1978,8 @@ export type NotificationType =
   | 'message_received'
   | 'thread_assigned'
   | 'response_overdue'
-  | 'whatsapp_assigned';
+  | 'whatsapp_assigned'
+  | 'paper_expiry';
 
 export interface Notification {
   id: string;
@@ -2036,6 +2037,11 @@ export interface RecordAttachment {
   note?: string;
   /** Documents → Library folder label; none when unset. */
   folder?: string;
+  /** Documents → Company papers: which paper a company file is (documents/papers.ts), its number and its dates (YYYY-MM-DD). */
+  paperType?: string;
+  paperNumber?: string;
+  issuedOn?: string;
+  expiresOn?: string;
   uploadedByUserId?: string;
   uploadedByName?: string;
   /** True when the file bytes are stored in the system and can be viewed/downloaded. */

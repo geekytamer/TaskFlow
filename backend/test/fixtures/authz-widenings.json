@@ -114,6 +114,7 @@
     "POST /companies/:companyId/name-suggestion"
   ],
   "documents:read": [
+    "GET /companies/:companyId/papers",
     "GET /documents/:id/text",
     "GET /record-attachments/:id/text"
   ],

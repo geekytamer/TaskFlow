@@ -8,7 +8,7 @@ test('documents workspace: library first, one generic template builder', async (
   assert.ok(Array.isArray(documentWorkspaceTabs));
   assert.deepEqual(
     documentWorkspaceTabs.map((tab: { value: string }) => tab.value),
-    ['library', 'templates', 'documents'],
+    ['library', 'papers', 'templates', 'documents'],
   );
 });
 

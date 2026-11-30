@@ -2,22 +2,22 @@
 
 import * as React from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { CalendarDays, ClipboardList, ListTodo, Users } from 'lucide-react';
+import { CalendarDays, ClipboardList, Gauge, ListTodo, Users } from 'lucide-react';
 import { useI18n } from '@/context/i18n-context';
 import { cn } from '@/lib/utils';
 import { TaskList } from './task-list';
+import { TaskPeopleView } from './task-people-view';
 import { CreateTaskSheet } from './create-task-sheet';
 import { ScopeBar } from '@/modules/groups/components/scope-bar';
-import { useCompanyScope } from '@/context/company-scope-context';
+import { CreateInCompany } from '@/modules/groups/components/company-picker';
 import { TaskCalendar, TaskWeekReport, TaskWorkload } from './task-planning-views';
 
-const VIEWS = ['list', 'calendar', 'workload', 'week'] as const;
+const VIEWS = ['list', 'people', 'calendar', 'workload', 'week'] as const;
 type View = (typeof VIEWS)[number];
 
 export function TasksPage() {
   const { t, language } = useI18n();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
-  const { inTree } = useCompanyScope();
   const router = useRouter();
   const params = useSearchParams();
   const asked = params.get('view');
@@ -30,8 +30,9 @@ export function TasksPage() {
   };
   const labels: Record<View, [string, React.ComponentType<{ className?: string }>]> = {
     list: [tr('List', 'قائمة'), ListTodo],
+    people: [tr('By person', 'حسب الموظف'), Users],
     calendar: [tr('Calendar', 'التقويم'), CalendarDays],
-    workload: [tr('Workload', 'عبء العمل'), Users],
+    workload: [tr('Workload', 'عبء العمل'), Gauge],
     week: [tr('Week', 'الأسبوع'), ClipboardList],
   };
 
@@ -43,9 +44,9 @@ export function TasksPage() {
           <h1 className="text-3xl font-bold font-headline">{t('tasksPage.title')}</h1>
           <p className="text-muted-foreground mt-1">{t('tasksPage.subtitle')}</p>
         </div>
-        <div className="flex items-center gap-2">
-          <ScopeBar />
-          {!inTree && <CreateTaskSheet />}
+        <div className="flex max-w-full flex-wrap items-center gap-2">
+          <ScopeBar className="max-w-full flex-wrap" />
+          <CreateInCompany permission="tasks.create"><CreateTaskSheet /></CreateInCompany>
         </div>
       </div>
 
@@ -64,6 +65,7 @@ export function TasksPage() {
       </div>
 
       {view === 'list' && <TaskList />}
+      {view === 'people' && <TaskPeopleView />}
       {view === 'calendar' && <TaskCalendar />}
       {view === 'workload' && <TaskWorkload />}
       {view === 'week' && <TaskWeekReport initialWeek={params.get('week') ?? undefined} />}

@@ -25,6 +25,7 @@ import { usePermissions } from '@/context/permissions-context';
 import { NewDocumentDialog } from './new-document-dialog';
 import { DocumentComposer } from './document-composer';
 import { LibraryPanel } from './library-panel';
+import { PapersPanel } from './papers-panel';
 import { Card, CardContent } from '@/components/ui/card';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
@@ -53,7 +54,15 @@ type View =
   | { mode: 'list' }
   | { mode: 'compose'; template: InvoiceTemplate; document?: DocumentInstance };
 
-export function DocumentsPanel() {
+/**
+ * One company's library, templates and documents. On a whole group the page
+ * shows `part` of it once per company (GroupDocuments).
+ */
+export function DocumentsPanel({ part, onComposing }: {
+  part?: 'templates' | 'documents';
+  /** A document is open in the composer (its text is lost if the panel goes). */
+  onComposing?: (composing: boolean) => void;
+} = {}) {
   const { selectedCompany } = useCompany();
   const { language } = useI18n();
   const { toast } = useToast();
@@ -69,10 +78,16 @@ export function DocumentsPanel() {
   const [loading, setLoading] = React.useState(true);
   const [view, setView] = React.useState<View>({ mode: 'list' });
   const [chooserOpen, setChooserOpen] = React.useState(false);
+  const composing = view.mode === 'compose';
+  React.useEffect(() => {
+    if (!composing) return;
+    onComposing?.(true);
+    return () => onComposing?.(false);
+  }, [composing, onComposing]);
   const { can } = usePermissions();
   const canCreateDocument = can('documents.create');
   const loadRequest = React.useRef(0);
-  const activeTab = getDocumentWorkspaceTab(searchParams.get('tab'));
+  const activeTab = part ?? getDocumentWorkspaceTab(searchParams.get('tab'));
   const requestedTemplateType = searchParams.get('type');
   const activeTemplateType = (
     DOCUMENT_TEMPLATE_TYPES.some((item) => item.value === requestedTemplateType)
@@ -144,7 +159,7 @@ export function DocumentsPanel() {
 
   return (
     <div className="space-y-4">
-      <div className="grid gap-3 sm:grid-cols-2">
+      {!part && <div className="grid gap-3 sm:grid-cols-2">
         <Card>
           <CardContent className="flex items-center gap-3 p-4">
             <div className="rounded-lg bg-primary/10 p-2 text-primary"><LayoutTemplate className="h-5 w-5" /></div>
@@ -163,15 +178,15 @@ export function DocumentsPanel() {
             </div>
           </CardContent>
         </Card>
-      </div>
+      </div>}
 
       <Card>
         <CardContent className="p-4 sm:p-6">
           {loading ? (
             <Skeleton className="h-48 w-full rounded-lg" />
           ) : (
-          <Tabs value={activeTab} onValueChange={handleTabChange} className="space-y-4">
-            <div className="overflow-x-auto pb-1">
+          <Tabs dir={language === 'ar' ? 'rtl' : 'ltr'} value={activeTab} onValueChange={handleTabChange} className="space-y-4">
+            {!part && <div className="overflow-x-auto pb-1">
               <TabsList className="h-auto min-w-max">
                 {DOCUMENT_WORKSPACE_TABS.map((tab) => (
                   <TabsTrigger key={tab.value} value={tab.value}>
@@ -179,11 +194,13 @@ export function DocumentsPanel() {
                   </TabsTrigger>
                 ))}
               </TabsList>
-            </div>
+            </div>}
 
             <TabsContent value="library" className="space-y-3">
               <LibraryPanel onNewDocument={canCreateDocument ? () => setChooserOpen(true) : undefined} />
             </TabsContent>
+
+            <TabsContent value="papers"><PapersPanel /></TabsContent>
 
             <TabsContent value="templates" className="space-y-3">
               <div className="rounded-lg border bg-muted/20 p-4">

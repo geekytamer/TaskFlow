@@ -1,4 +1,8 @@
 import { apiFetch } from '@/lib/api-client';
+import type { Paper } from '@/modules/documents/lib/papers';
+
+/** Which company paper a file is, its number and its dates (YYYY-MM-DD); null clears one. */
+export interface PaperFields { paperType?: string | null; paperNumber?: string | null; issuedOn?: string | null; expiresOn?: string | null }
 
 /** Documents → Library (spec 2026-11-06-documents-hub-design). */
 export interface LibraryItem {
@@ -8,6 +12,10 @@ export interface LibraryItem {
   mimeType?: string;
   sizeBytes?: number;
   folder?: string;
+  paperType?: string;
+  paperNumber?: string;
+  issuedOn?: string;
+  expiresOn?: string;
   hasContent: boolean;
   url?: string;
   entityType: string;
@@ -16,6 +24,8 @@ export interface LibraryItem {
   route: string | null;
   uploadedByName?: string;
   createdAt: Date;
+  /** Whose it is, when several companies are listed together. */
+  companyId?: string;
   /** Where the search words appear inside the file, when they matched its text. */
   snippet?: string;
 }
@@ -42,7 +52,7 @@ export async function getLibrary(
 
 export async function uploadToLibrary(
   companyId: string,
-  data: { fileName: string; mimeType?: string; sizeBytes?: number; contentBase64: string; folder?: string },
+  data: { fileName: string; mimeType?: string; sizeBytes?: number; contentBase64: string; folder?: string } & PaperFields,
 ): Promise<void> {
   await apiFetch(`/companies/${companyId}/records/company/${companyId}/attachments`, {
     method: 'POST',
@@ -52,10 +62,16 @@ export async function uploadToLibrary(
 
 export async function updateLibraryFile(
   attachmentId: string,
-  updates: { fileName?: string; folder?: string },
+  updates: { fileName?: string; folder?: string } & PaperFields,
 ): Promise<void> {
   await apiFetch(`/record-attachments/${attachmentId}`, {
     method: 'PATCH',
     body: JSON.stringify(updates),
   });
+}
+
+/** A company's legal papers, every version. */
+export async function getPapers(companyId: string): Promise<Paper[]> {
+  const rows = await apiFetch<Paper[]>(`/companies/${companyId}/papers`);
+  return rows.map((p) => ({ ...p, createdAt: new Date(p.createdAt) }));
 }
