@@ -37,6 +37,7 @@ const PATH_MODULES: Readonly<Record<string, string>> = {
   '/hr/employees': 'hr',
   '/hr/attendance': 'hr',
   '/hr/leave': 'hr',
+  '/hr/me': 'hr',
   '/hr/payroll': 'payroll',
   '/company-profile': 'settings',
   '/users': 'settings',
