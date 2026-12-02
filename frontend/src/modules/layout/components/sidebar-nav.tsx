@@ -13,7 +13,7 @@ import {
   SidebarGroupContent,
   useSidebar,
 } from '@/components/ui/sidebar';
-import { LayoutDashboard, Users, Network, FolderKanban, Settings, Banknote, ReceiptText, Package, ShoppingCart, Handshake, Truck, BookUser, CalendarClock, ChartNoAxesCombined, BarChart3, Megaphone, UserRoundSearch, BadgeDollarSign, CheckSquare, MessageSquare, Sparkles, Contact2, CalendarOff, CalendarCheck, Wallet, ClipboardCheck, FileQuestion, Scale, Factory, Building2, FileText, ShieldCheck, ClipboardList, GraduationCap, Lock, Ship, ScanLine, Inbox, MessagesSquare, Gauge, FileCheck, UserPlus, Settings2, Layers, Bot } from 'lucide-react';
+import { LayoutDashboard, Users, Network, FolderKanban, Settings, Banknote, ReceiptText, Package, ShoppingCart, Handshake, Truck, BookUser, CalendarClock, ChartNoAxesCombined, BarChart3, Megaphone, UserRoundSearch, UserRound, BadgeDollarSign, CheckSquare, MessageSquare, Sparkles, Contact2, CalendarOff, CalendarCheck, Wallet, ClipboardCheck, FileQuestion, Scale, Factory, Building2, FileText, ShieldCheck, ClipboardList, GraduationCap, Lock, Ship, ScanLine, Inbox, MessagesSquare, Gauge, FileCheck, UserPlus, Settings2, Layers, Bot } from 'lucide-react';
 import { useAuthGuard } from '@/hooks/use-auth-guard';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useI18n } from '@/context/i18n-context';
@@ -114,6 +114,7 @@ export const NAV_SECTIONS: NavSection[] = [
   {
     labelKey: 'nav.section.hr',
     items: [
+      { href: '/hr/me', labelKey: 'nav.myHr', icon: UserRound },
       { href: '/hr/employees', labelKey: 'nav.employees', icon: Contact2, tutorial: 'nav-employees' },
       { href: '/hr/attendance', labelKey: 'nav.attendance', icon: CalendarCheck, tutorial: 'nav-attendance' },
       { href: '/hr/leave', labelKey: 'nav.leave', icon: CalendarOff, tutorial: 'nav-leave' },

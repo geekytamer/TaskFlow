@@ -265,6 +265,44 @@ export async function deleteAttendance(id: string): Promise<void> {
   await apiFetch(`/attendance/${id}`, { method: 'DELETE' });
 }
 
+// ── My attendance and payslips: read only, on the person's own HR records ──
+export interface MyRecordHead {
+  employeeId: string;
+  name: string;
+  companyId: string;
+  companyName: string;
+}
+export interface MyAttendanceRecord extends MyRecordHead {
+  days: Array<{ id: string; date: string; status: AttendanceStatus; hours: number; note?: string }>;
+}
+export async function getMyAttendance(range?: { from?: string; to?: string }): Promise<{ from: string; to: string; records: MyAttendanceRecord[] }> {
+  const q = new URLSearchParams();
+  if (range?.from) q.set('from', range.from);
+  if (range?.to) q.set('to', range.to);
+  const qs = q.toString();
+  const data = await apiFetch<{ from: string; to: string; records?: MyAttendanceRecord[] }>(`/me/attendance${qs ? `?${qs}` : ''}`);
+  return { from: data.from, to: data.to, records: data.records ?? [] };
+}
+export interface MyPayslip {
+  id: string;
+  runId: string;
+  period: string;
+  status: PayrollRunStatus;
+  basic: number;
+  allowances: number;
+  deductions: number;
+  net: number;
+}
+export interface MyPayslipsRecord extends MyRecordHead {
+  currency: string;
+  payslips: MyPayslip[];
+}
+/** Approved or paid runs only, where the person is registered and payroll is on. */
+export async function getMyPayslips(): Promise<MyPayslipsRecord[]> {
+  const data = await apiFetch<{ records?: MyPayslipsRecord[] }>('/me/payslips');
+  return data.records ?? [];
+}
+
 // ─── Payroll ─────────────────────────────────────────────────────────────────
 
 export async function getPayrollRuns(companyId: string): Promise<PayrollRun[]> {

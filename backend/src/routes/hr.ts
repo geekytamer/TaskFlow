@@ -267,6 +267,43 @@ export function registerHrRoutes(app: Express, ctx: RouteContext): void {
     }
   }));
 
+  // ─── My attendance and payslips: the same records, read only ───────────────
+  const recordView = (e: Employee) => ({ employeeId: e.id, name: e.name, companyId: e.companyId, companyName: store.getCompanyById(e.companyId)?.name ?? '' });
+  const isoDay = (value: unknown, fallback: string) => {
+    const day = optionalString(value);
+    if (day === undefined) return fallback;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new HttpError(400, 'Dates are YYYY-MM-DD.');
+    return day;
+  };
+  app.get('/me/attendance', authMiddleware, handler((req, res) => {
+    // This month by default; a range never longer than a year.
+    const today = new Date().toISOString().slice(0, 10);
+    const to = isoDay(req.query.to, today);
+    const from = isoDay(req.query.from, `${to.slice(0, 7)}-01`);
+    if (from > to) throw new HttpError(400, 'The start is after the end.');
+    if (Date.parse(to) - Date.parse(from) > 366 * 86_400_000) throw new HttpError(400, 'Ask for a year at most.');
+    res.json({
+      from,
+      to,
+      records: myRecords(req).map((e) => ({
+        ...recordView(e),
+        days: store.listAttendance(e.companyId, { employeeId: e.id, from, to })
+          .map(({ id, date, status, hours, note }) => ({ id, date, status, hours, note })),
+      })),
+    });
+  }));
+  app.get('/me/payslips', authMiddleware, handler((req, res) => {
+    // Pay where the person is registered: only approved or paid runs, where payroll is on.
+    res.json({
+      records: myRecords(req).filter((e) => store.isModuleEnabled(e.companyId, 'payroll')).map((e) => ({
+        ...recordView(e),
+        currency: store.getCompanyFinanceSettings(e.companyId).currencyCode,
+        payslips: store.payslipsOfEmployee(e.id)
+          .map(({ id, runId, period, status, basic, allowances, deductions, net }) => ({ id, runId, period, status, basic, allowances, deductions, net })),
+      })),
+    });
+  }));
+
   app.get('/companies/:companyId/leave-types', authMiddleware, handler((req, res) => {
     requireCompanyAccess(req, req.params.companyId);
     res.json(store.listLeaveTypes(req.params.companyId));
