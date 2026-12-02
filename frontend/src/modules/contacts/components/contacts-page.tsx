@@ -7,6 +7,7 @@ import { LinkMenuItems, LinkedCompanies, useFolded } from '@/modules/groups/comp
 import { MissingCompanies } from '@/modules/groups/components/missing-companies';
 import { CreateTargetSelect, useCreateTarget } from '@/modules/groups/components/company-picker';
 import * as React from 'react';
+import { LinkSuggestions } from '@/modules/groups/components/link-suggestions';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -470,6 +471,7 @@ export function ContactsPage() {
       description={t('contacts.subtitle')}
       actions={
         <div className="flex flex-wrap items-center gap-2">
+        <LinkSuggestions kind="contact" onLinked={() => void reloadContacts()} />
         {selectedCompany && !createTarget.inTree ? (
           <CsvImportExport
             exportPath={`/companies/${selectedCompany.id}/contacts/export`}

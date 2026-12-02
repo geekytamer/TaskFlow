@@ -12,6 +12,7 @@ import { MissingCompanies } from '@/modules/groups/components/missing-companies'
 import { CreateTargetSelect, useCreateTarget } from '@/modules/groups/components/company-picker';
 import { useCurrencyOf } from '@/modules/groups/hooks/use-currency-of';
 import * as React from 'react';
+import { LinkSuggestions } from '@/modules/groups/components/link-suggestions';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -184,6 +185,7 @@ export function SuppliersPage() {
       description={t('sections.suppliers.description')}
       actions={
         <div className="flex flex-wrap items-center gap-2">
+        <LinkSuggestions kind="contact" onLinked={reload} />
         <CreateTargetSelect {...createTarget} />
         {createTarget.target && <Dialog open={openCreate} onOpenChange={setOpenCreate}>
           <DialogTrigger asChild>

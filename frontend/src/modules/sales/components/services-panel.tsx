@@ -4,6 +4,7 @@ import { BilingualNameFields, namesOf, namesPayload, type BilingualNames } from 
 import { displayName } from '@/lib/display-name';
 import { matchesSearch } from '@/lib/search-normalize';
 import * as React from 'react';
+import { LinkSuggestions } from '@/modules/groups/components/link-suggestions';
 import { Languages, Loader2, Pencil, PlusCircle, Tags, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useConfirm } from '@/components/ui/confirm-dialog';
@@ -159,6 +160,7 @@ export function ServicesPanel() {
           </Button>
         )}
         <CreateTargetSelect {...createTarget} />
+        <LinkSuggestions kind="item" services onLinked={load} />
         {canCreate && (
           <Button onClick={() => setEditing('new')}>
             <PlusCircle className="me-2 h-4 w-4" aria-hidden />
