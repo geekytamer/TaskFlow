@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { framePerCompany, sectionCompanies } from './group-aware';
+import { closedSections, framePerCompany, sectionCompanies } from './group-aware';
 
 test('pages that merge a whole group, settings and single records are not framed', () => {
   for (const path of ['/', '/tasks', '/projects', '/contacts', '/clients', '/suppliers', '/sales', '/purchases', '/purchases/requisitions', '/finance', '/approvals', '/hr/leave']) {
@@ -27,4 +27,22 @@ test('the group with no register of its own gets no section on pages of legal re
   assert.deepEqual(sectionCompanies(['g', 'a'], companies, '/calendar'), ['g', 'a']);
   // A group that keeps its own register keeps its section.
   assert.deepEqual(sectionCompanies(['g', 'a'], [{ id: 'g' }, { id: 'a' }], '/inventory'), ['g', 'a']);
+});
+
+test('a section the person cannot open is named, not shown empty', () => {
+  const open = { ready: true, moduleOn: () => true };
+  const access: Record<string, { ready: boolean; moduleOn: (m: string) => boolean }> = {
+    a: open,
+    refused: { ready: false, moduleOn: () => true },
+    off: { ready: true, moduleOn: (m) => m !== 'hr' },
+  };
+  const answered = (id: string) => id in access;
+  const of = (id: string) => access[id];
+  assert.deepEqual(closedSections(['a', 'refused', 'off', 'waiting'], '/hr/employees', answered, of), [
+    { companyId: 'refused', reason: 'forbidden' },
+    { companyId: 'off', reason: 'off' },
+  ]);
+  // Not answered yet: kept until it is. A page of no module: only a refusal closes it.
+  assert.deepEqual(closedSections(['waiting'], '/hr/employees', answered, of), []);
+  assert.deepEqual(closedSections(['refused', 'off'], '/calendar', answered, of), [{ companyId: 'refused', reason: 'forbidden' }]);
 });

@@ -1,4 +1,5 @@
 import { issuingCompanies } from '@/lib/umbrella';
+import type { MissingCompany } from '@/lib/fan-out';
 import { moduleForPath } from '@/modules/companies/lib/company-modules';
 
 /**
@@ -39,4 +40,32 @@ export const framePerCompany = (pathname: string): boolean => {
 export function sectionCompanies<T extends { id: string; isUmbrella?: boolean }>(ids: readonly string[], companies: readonly T[], pathname: string): string[] {
   const pageModule = moduleForPath(pathname);
   return pageModule ? issuingCompanies(ids, companies, `${pageModule}.view`) : [...ids];
+}
+
+/** What a section needs to know of one company's answer (an `Access`). */
+interface SectionAccess {
+  ready: boolean;
+  moduleOn: (module: string) => boolean;
+}
+
+/**
+ * Sections a person cannot open, named instead of shown empty: the company
+ * refused them (not a member there, even a super admin), or the page's module
+ * is switched off there. A company not answered yet keeps its section.
+ */
+export function closedSections(
+  ids: readonly string[],
+  pathname: string,
+  answered: (companyId: string) => boolean,
+  accessOf: (companyId: string) => SectionAccess,
+): MissingCompany[] {
+  const pageModule = moduleForPath(pathname);
+  const closed: MissingCompany[] = [];
+  for (const companyId of ids) {
+    if (!answered(companyId)) continue;
+    const access = accessOf(companyId);
+    if (!access.ready) closed.push({ companyId, reason: 'forbidden' });
+    else if (pageModule && !access.moduleOn(pageModule)) closed.push({ companyId, reason: 'off' });
+  }
+  return closed;
 }

@@ -10,8 +10,10 @@ import * as React from 'react';
 import { usePathname } from 'next/navigation';
 import { useCompany } from '@/context/company-context';
 import { useCompanyScope } from '@/context/company-scope-context';
-import { sectionCompanies } from '../lib/group-aware';
+import { closedSections, sectionCompanies } from '../lib/group-aware';
+import { useCompanyAccess } from '../hooks/use-company-access';
 import { InCompany } from './in-company';
+import { MissingCompanies } from './missing-companies';
 
 /**
  * Inside one company's section of a group page: the section's position, so the
@@ -24,10 +26,17 @@ export function PerCompany({ children }: { children: React.ReactNode }) {
   const { inTree, companyIds, companyName } = useCompanyScope();
   const { companies } = useCompany();
   const pathname = usePathname() ?? '/';
+  const { accessOf, answered } = useCompanyAccess();
   if (!inTree) return <>{children}</>;
-  const shown = sectionCompanies(companyIds, companies, pathname);
+  const sections = sectionCompanies(companyIds, companies, pathname);
+  // A company that refuses the person (or has the page's module off) is named
+  // once, not shown as an empty section whose loads all fail.
+  const closed = closedSections(sections, pathname, answered, accessOf);
+  const closedIds = new Set(closed.map((m) => m.companyId));
+  const shown = sections.filter((id) => !closedIds.has(id));
   return (
     <div className="space-y-8">
+      <MissingCompanies missing={closed} />
       {shown.map((id, index) => (
         // After the first section, a page's own title is not repeated.
         <section key={id} aria-label={companyName(id)} className={index > 0 ? 'space-y-3 [&_h1]:hidden' : 'space-y-3'}>
