@@ -384,6 +384,8 @@ export interface InventoryItem {
   customFields?: Record<string, unknown>;
   /** Set when the item was removed but its history had to stay. */
   archivedAt?: Date;
+  /** Shared by copies of the same item in other companies of the group (wave 3). */
+  groupLinkId?: string | null;
 }
 
 export interface RecipeComponent {
@@ -1513,6 +1515,8 @@ export interface Contact {
   customFields?: Record<string, unknown>;
   createdAt: Date;
   updatedAt: Date;
+  /** Shared by copies of the same contact in other companies of the group (wave 3). */
+  groupLinkId?: string | null;
 }
 
 export type PayoutMethod = 'Bank transfer' | 'Cash' | 'Wallet' | 'Other';

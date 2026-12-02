@@ -1,6 +1,7 @@
 import { canAccessCompany, HttpError } from '../http';
 import { parseWorkScope, type WorkScope } from '../companies/work-scope';
 import { UMBRELLA_REFUSAL } from '../companies/umbrella';
+import { SHARED_CONTACT_FIELDS, type LinkKind } from '../groups/links';
 import { type Names, resolveNames, scriptSide } from '../names';
 import { kindFromGreenType } from '../services/whatsappKinds';
 import { slaOf } from '../conversations/sla';
@@ -6235,6 +6236,17 @@ export class DataStore {
           if (!columnsOf('users').includes('workScope')) this.db.exec('ALTER TABLE users ADD COLUMN workScope TEXT;');
         },
       },
+      {
+        // Wave 3: the same client, supplier, service or product in several group companies.
+        id: '181_group_links',
+        run: () => {
+          const columnsOf = (table: string) => (this.db.prepare(`PRAGMA table_info(${table})`).all() as any[]).map((c) => c.name);
+          for (const table of ['contacts', 'inventory_items']) {
+            if (!columnsOf(table).includes('groupLinkId')) this.db.exec(`ALTER TABLE ${table} ADD COLUMN groupLinkId TEXT;`);
+            this.db.exec(`CREATE INDEX IF NOT EXISTS idx_${table}_group_link ON ${table} (groupLinkId) WHERE groupLinkId IS NOT NULL;`);
+          }
+        },
+      },
     ];
 
     migrations.forEach((migration) => {
@@ -11930,6 +11942,7 @@ export class DataStore {
 	      payoutAccounts: row.payoutAccounts ? this.parseJson<PayoutAccount[]>(row.payoutAccounts) ?? undefined : undefined,
 	      visibility: (row.visibility as 'Public' | 'Private') ?? 'Public',
 	      customFields: row.customFields ? this.parseJson<Record<string, unknown>>(row.customFields) ?? undefined : undefined,
+	      groupLinkId: row.groupLinkId ?? null,
 	      createdAt: new Date(row.createdAt),
 	      updatedAt: new Date(row.updatedAt),
 	    };
@@ -25136,6 +25149,7 @@ export class DataStore {
       location: row.location ?? undefined,
       customFields: row.customFields ? this.parseJson<Record<string, unknown>>(row.customFields) ?? undefined : undefined,
       archivedAt: row.archivedAt ? new Date(row.archivedAt) : undefined,
+      groupLinkId: row.groupLinkId ?? null,
     };
   }
 
@@ -26214,6 +26228,144 @@ export class DataStore {
     ).all(user.id) as any[];
     const mine = user.companyIds ?? [];
     return rows.filter((r) => !mine.includes(r.companyId)).map((r) => this.decodeTask(r)).filter((t) => this.isGuestAssignee(user, t));
+  }
+
+  // ─── Linked copies across a group (wave 3) ─────────────────────────────
+
+  private linkTable(kind: LinkKind): 'contacts' | 'inventory_items' {
+    return kind === 'contact' ? 'contacts' : 'inventory_items';
+  }
+
+  /** A contact that stands for a sister company (an intercompany client or supplier). */
+  private isPartnerContact(contact: Contact): boolean {
+    const client = contact.clientId
+      ? (this.db.prepare('SELECT intercompanyCompanyId AS p FROM clients WHERE id = ?').get(contact.clientId) as { p?: string | null } | undefined)
+      : undefined;
+    const supplier = contact.supplierId
+      ? (this.db.prepare('SELECT intercompanyCompanyId AS p FROM suppliers WHERE id = ?').get(contact.supplierId) as { p?: string | null } | undefined)
+      : undefined;
+    return Boolean(client?.p || supplier?.p);
+  }
+
+  /** The record behind a link, or 404. Private contacts, partner records and archived items are refused. */
+  private linkableRecord(kind: LinkKind, id: string): { id: string; companyId: string; groupLinkId: string | null } {
+    if (kind === 'contact') {
+      const contact = this.getContactById(id);
+      if (!contact) throw new HttpError(404, 'Contact not found.');
+      if (contact.visibility === 'Private') throw new HttpError(400, 'A private contact can’t be shared with other companies.');
+      if (this.isPartnerContact(contact)) throw new HttpError(400, 'A group company’s own record can’t be shared with other companies.');
+      return { id: contact.id, companyId: contact.companyId, groupLinkId: contact.groupLinkId ?? null };
+    }
+    const item = this.getInventoryItemById(id);
+    if (!item) throw new HttpError(404, 'Item not found.');
+    if (item.archivedAt) throw new HttpError(400, 'An archived item can’t be shared with other companies.');
+    return { id: item.id, companyId: item.companyId, groupLinkId: item.groupLinkId ?? null };
+  }
+
+  /** The other records with the same link whose company is in this record's group tree. */
+  linkedCopies(kind: LinkKind, id: string): Array<{ id: string; companyId: string }> {
+    const table = this.linkTable(kind);
+    const row = this.db.prepare(`SELECT companyId, groupLinkId FROM ${table} WHERE id = ?`).get(id) as { companyId: string; groupLinkId: string | null } | undefined;
+    if (!row?.groupLinkId) return [];
+    const sisters = new Set(this.sisterCompanyIds(row.companyId));
+    return (this.db.prepare(`SELECT id, companyId FROM ${table} WHERE groupLinkId = ? AND id != ? ORDER BY rowid`).all(row.groupLinkId, id) as Array<{ id: string; companyId: string }>)
+      .filter((r) => sisters.has(r.companyId));
+  }
+
+  /** Two records may be linked only inside one tree, never on the umbrella, never two of one company. */
+  private assertLinkSet(records: Array<{ id: string; companyId: string }>) {
+    const companies = records.map((r) => r.companyId);
+    if (new Set(companies).size !== companies.length) throw new HttpError(400, 'Two records of one company can’t be linked.');
+    if (companies.some((c) => this.isUmbrellaCompany(c))) throw new HttpError(400, UMBRELLA_REFUSAL);
+    const sisters = new Set([companies[0], ...this.sisterCompanyIds(companies[0])]);
+    if (companies.some((c) => !sisters.has(c))) throw new HttpError(400, 'Only records of companies in one group can be linked.');
+  }
+
+  /** Gives the records one link id (an existing one when any has it). Merges and deletes nothing. */
+  linkRecords(kind: LinkKind, ids: string[]): string {
+    const unique = [...new Set(ids)];
+    if (unique.length < 2) throw new HttpError(400, 'Choose at least two records to link.');
+    const table = this.linkTable(kind);
+    const trx = this.db.transaction(() => {
+      const records = unique.map((id) => this.linkableRecord(kind, id));
+      // Copies already linked count as their companies too.
+      const linked = records.flatMap((r) => (r.groupLinkId ? this.linkedCopies(kind, r.id) : []))
+        .filter((c) => !unique.includes(c.id));
+      this.assertLinkSet([...records, ...linked.filter((c, i, all) => all.findIndex((x) => x.id === c.id) === i)]);
+      const linkId = records.find((r) => r.groupLinkId)?.groupLinkId ?? uuid();
+      const update = this.db.prepare(`UPDATE ${table} SET groupLinkId = ? WHERE id = ?`);
+      for (const r of records) update.run(linkId, r.id);
+      return linkId;
+    });
+    return trx();
+  }
+
+  /** Takes one record out of its link. The others stay linked to each other; nothing is deleted. */
+  unlinkRecord(kind: LinkKind, id: string): void {
+    const table = this.linkTable(kind);
+    const result = this.db.prepare(`UPDATE ${table} SET groupLinkId = NULL WHERE id = ?`).run(id);
+    if (!result.changes) throw new HttpError(404, kind === 'contact' ? 'Contact not found.' : 'Item not found.');
+  }
+
+  /** The copy target: a real company of the source's tree, not the source's own. */
+  private assertCopyTarget(sourceCompanyId: string, companyId: string) {
+    if (!this.getCompanyById(companyId)) throw new HttpError(404, 'Company not found.');
+    if (this.isUmbrellaCompany(companyId)) throw new HttpError(400, UMBRELLA_REFUSAL);
+    if (companyId === sourceCompanyId) throw new HttpError(400, 'It is already in that company.');
+    if (!this.sisterCompanyIds(sourceCompanyId).includes(companyId)) throw new HttpError(400, 'That company is not in this company’s group.');
+  }
+
+  /**
+   * This contact's copy in a sister company: the existing linked one, or a new
+   * public one with the shared fields and the Client/Vendor roles. Balances,
+   * credit, payment details, notes and owner stay behind.
+   */
+  copyContactTo(contactId: string, companyId: string): Contact {
+    const trx = this.db.transaction(() => {
+      const record = this.linkableRecord('contact', contactId);
+      this.assertCopyTarget(record.companyId, companyId);
+      const existing = this.linkedCopies('contact', contactId).find((c) => c.companyId === companyId);
+      if (existing) return this.getContactById(existing.id)!;
+      const source = this.getContactById(contactId)!;
+      const fields: Record<string, unknown> = {};
+      for (const f of SHARED_CONTACT_FIELDS) if ((source as any)[f] !== undefined) fields[f] = (source as any)[f];
+      const roles = (source.roles ?? []).filter((r) => r === 'Client' || r === 'Vendor');
+      const copy = this.createContact({ ...(fields as any), companyId, roles, visibility: 'Public' });
+      if (roles.includes('Client')) this.ensureClientRowForContact(copy.id);
+      const linkId = record.groupLinkId ?? uuid();
+      this.db.prepare('UPDATE contacts SET groupLinkId = ? WHERE id IN (?, ?)').run(linkId, contactId, copy.id);
+      const actor = this.currentActor;
+      this.createActivityEvent({
+        companyId, actorUserId: actor?.userId, actorName: actor?.name, entityType: 'contact', entityId: copy.id,
+        action: 'copied_from_group', summary: `${copy.name} added from ${this.getCompanyById(record.companyId)?.name ?? 'another group company'}.`,
+        metadata: { sourceContactId: contactId, sourceCompanyId: record.companyId },
+      });
+      return this.getContactById(copy.id)!;
+    });
+    return trx();
+  }
+
+  /**
+   * This item's copy in a sister company: the existing linked one, or a new one
+   * with the shared fields and today's selling price. Stock and cost start at 0.
+   */
+  copyItemTo(itemId: string, companyId: string): InventoryItem {
+    const trx = this.db.transaction(() => {
+      const record = this.linkableRecord('item', itemId);
+      this.assertCopyTarget(record.companyId, companyId);
+      const existing = this.linkedCopies('item', itemId).find((c) => c.companyId === companyId);
+      if (existing) return this.getInventoryItemById(existing.id)!;
+      const source = this.getInventoryItemById(itemId)!;
+      const copy = this.createInventoryItem({
+        companyId, name: source.name, nameAr: source.nameAr, nameEn: source.nameEn, category: source.category, unit: source.unit,
+        vatApplicable: source.vatApplicable, tracksInventory: source.tracksInventory, salePrice: source.salePrice,
+        onHand: 0, unitCost: 0, reorderPoint: 0,
+      } as CreateInventoryItemInput);
+      const linkId = record.groupLinkId ?? uuid();
+      this.db.prepare('UPDATE inventory_items SET groupLinkId = ? WHERE id IN (?, ?)').run(linkId, itemId, copy.id);
+      return this.getInventoryItemById(copy.id)!;
+    });
+    return trx();
   }
 
   /** The sister company a client or supplier record stands for, if any. */
