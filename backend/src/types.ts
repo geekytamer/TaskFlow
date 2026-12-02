@@ -344,6 +344,9 @@ export interface Client {
   flexiUpfrontPct?: number | null;
   flexiMaxMonths?: number | null;
   flexiState?: 'active' | 'frozen' | 'closed' | null;
+  /** The contact behind this row, and its link to the same record in other group companies (wave 3). */
+  contactId?: string;
+  groupLinkId?: string | null;
 }
 
 export interface Supplier {
@@ -357,6 +360,9 @@ export interface Supplier {
   paymentTermsDays?: number;
   notes?: string;
   isActive: boolean;
+  /** The contact behind this row, and its link to the same record in other group companies (wave 3). */
+  contactId?: string;
+  groupLinkId?: string | null;
 }
 
 export interface InventoryItem {

@@ -14640,6 +14640,8 @@ export class DataStore {
 	          phone: c.phone ?? row.phone ?? undefined,
 	          vatNumber: c.taxNumber ?? row.vatNumber ?? undefined,
 	          notes: c.notes ?? row.notes ?? undefined,
+	          contactId: c.id,
+	          groupLinkId: c.groupLinkId ?? null,
 	        };
 	      }
 	    }
@@ -14657,6 +14659,8 @@ export class DataStore {
       vatNumber: c.taxNumber,
       notes: c.notes,
       status: 'Active',
+      contactId: c.id,
+      groupLinkId: c.groupLinkId ?? null,
     };
   }
 
@@ -14671,6 +14675,8 @@ export class DataStore {
 	          email: c.email ?? row.email ?? undefined,
 	          phone: c.phone ?? row.phone ?? undefined,
 	          notes: c.notes ?? row.notes ?? undefined,
+	          contactId: c.id,
+	          groupLinkId: c.groupLinkId ?? null,
 	        };
 	      }
 	    }
@@ -14684,6 +14690,8 @@ export class DataStore {
       phone: c.phone,
       notes: c.notes,
       isActive: true,
+      contactId: c.id,
+      groupLinkId: c.groupLinkId ?? null,
     };
   }
 

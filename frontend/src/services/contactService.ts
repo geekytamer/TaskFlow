@@ -85,6 +85,8 @@ export interface Contact {
   lastActivityAt?: string | null;
   createdAt: Date;
   updatedAt: Date;
+  /** Shared with the same record in other companies of the group (wave 3). */
+  groupLinkId?: string | null;
 }
 
 const toDate = (v: any) => (v ? new Date(v) : undefined);
