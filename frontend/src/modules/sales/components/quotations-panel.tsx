@@ -4,7 +4,7 @@ import { allNames, displayName } from '@/lib/display-name';
 import * as React from 'react';
 import { STANDARD_VAT_RATE } from '@/lib/vat';
 import { format } from 'date-fns';
-import { Download, FileText, Languages, Loader2, MessageCircle, MoreHorizontal, PlusCircle, Printer } from 'lucide-react';
+import { CopyPlus, Download, FileText, Languages, Loader2, MessageCircle, MoreHorizontal, PlusCircle, Printer } from 'lucide-react';
 import { SendDocumentDialog } from '@/modules/whatsapp/components/send-document-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -41,7 +41,7 @@ import { getServices } from '@/services/servicesService';
 import { createContact } from '@/services/contactService';
 import { ServiceDialog } from './services-panel';
 import {
-  convertQuotationToInvoice, convertQuotationToSalesOrder, copyQuotation, createQuotation, deleteQuotation, downloadQuotationPdf, getQuotation, getQuotations,
+  convertQuotationToInvoice, convertQuotationToSalesOrder, copyQuotation, copyQuotationTo, createQuotation, deleteQuotation, downloadQuotationPdf, getQuotation, getQuotations,
   setQuotationStatus, updateQuotation,
 } from '@/services/quotationService';
 import { SalesLineItemsEditor, emptyItemRow, formDiscountTotals, formItemsTotal, formOptionalTotal, itemsToForm, prepareItems, type SalesItemForm } from './sales-line-items';
@@ -57,6 +57,10 @@ import { useAcross } from '@/modules/groups/hooks/use-across';
 import { useCompanyAccess } from '@/modules/groups/hooks/use-company-access';
 import { useModuleSkip } from '@/modules/groups/hooks/use-module-skip';
 import { useRowMoney } from '@/modules/groups/hooks/use-row-money';
+import { pickerOptions } from '@/modules/groups/lib/fold-links';
+import { useCompanyScope } from '@/context/company-scope-context';
+import { ApiError } from '@/lib/api-client';
+import { copyContactTo, copyItemTo } from '@/services/groupLinkService';
 import { useApprovalStatuses } from '@/modules/approvals/hooks/use-approval-statuses';
 
 const statusStyles: Record<QuotationStatus, string> = {
@@ -156,6 +160,9 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
   const clients = React.useMemo(() => allClients.filter((c) => !multi || c.companyId === companyId), [allClients, multi, companyId]);
   const setClients = (update: (prev: Contact[]) => Contact[]) => setAllClients(update);
   const [inventory, setInventory] = React.useState<InventoryItem[]>([]);
+  /** Every company's price list in view: a quote may take a line from another company's (wave 3). */
+  const [allItems, setAllItems] = React.useState<InventoryItem[]>([]);
+  const { treeCompanyIds, companyName } = useCompanyScope();
   // A typed line being saved to the price list, and the quick new-client form.
   const [serviceLine, setServiceLine] = React.useState<number | null>(null);
   const [newClient, setNewClient] = React.useState<{ name: string; phone: string; email: string } | null>(null);
@@ -200,6 +207,8 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
         const [quoteData, clientData] = await Promise.all([
           read((id) => getQuotations(id, { opportunityId }), skipOff('sales')),
           read((id) => getContacts(id, 'Client'), skipOff('sales')),
+          read((id) => (inventoryOnIn(id) ? getInventoryItems(id) : getServices(id)), skipOff('sales'))
+            .then((answer) => setAllItems(answer.rows), () => setAllItems([])),
         ]);
         setQuotes(quoteData.rows);
         setMissing(quoteData.missing);
@@ -224,6 +233,44 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
   }, [ownId, scopeKey, multi, read, skipOff, opportunityId, loadFormData, toast, t]);
 
   React.useEffect(() => { load(); }, [load]);
+
+  // The quote company's own records first, then the same kind kept only by other companies of the group.
+  const clientChoices = React.useMemo(
+    () => {
+      if (!multi) return { own: clients, others: [] as Contact[] };
+      const choices = pickerOptions(allClients, companyId, treeCompanyIds);
+      // A private contact stays in its company.
+      return { own: choices.own, others: choices.others.filter((c) => c.visibility !== 'Private') };
+    },
+    [multi, allClients, clients, companyId, treeCompanyIds],
+  );
+  const otherItems = React.useMemo(
+    () => (multi ? pickerOptions(allItems, companyId, treeCompanyIds).others.map((item) => ({ item, companyName: companyName(item.companyId) })) : undefined),
+    [multi, allItems, companyId, treeCompanyIds, companyName],
+  );
+  const cantAdd = (error: unknown) => toast({
+    variant: 'destructive',
+    title: error instanceof ApiError && error.status === 403
+      ? tr(`You can't add it to ${companyName(companyId)}. Ask someone who can.`, `لا يمكنك إضافته إلى ${companyName(companyId)}. اطلب ذلك ممن يملك الصلاحية.`)
+      : tr("Couldn't add it", 'تعذرت الإضافة'),
+    description: error instanceof ApiError && error.status !== 403 ? error.message : undefined,
+  });
+  /** A client of another company picked for this quote: its copy in the quote's company (made or reused). */
+  const pickOtherClient = async (sourceId: string) => {
+    try {
+      const copy = await copyContactTo(sourceId, companyId);
+      setAllClients((prev) => [...prev.filter((c) => c.id !== copy.id), copy]);
+      setForm((prev) => ({ ...prev, contactId: copy.id }));
+    } catch (error) { cantAdd(error); }
+  };
+  const pickOtherItem = async (source: InventoryItem): Promise<InventoryItem | null> => {
+    try {
+      const copy = await copyItemTo(source.id, companyId);
+      setInventory((prev) => [...prev.filter((i) => i.id !== copy.id), copy]);
+      setAllItems((prev) => [...prev.filter((i) => i.id !== copy.id), copy]);
+      return copy;
+    } catch (error) { cantAdd(error); return null; }
+  };
 
   const clientName = React.useMemo(() => {
     const map = new Map<string, string>();
@@ -428,6 +475,35 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
     }
   };
 
+  /** Copy to another company of the group; a rate is asked only when its currency needs one. */
+  const [copyRate, setCopyRate] = React.useState<{ quote: Quotation; companyId: string; message: string; rate: string } | null>(null);
+  const copyTo = async (quote: Quotation, target: string, rate?: number) => {
+    const name = companyName(target);
+    try {
+      const { quote: copy, linesKeptAsText } = await copyQuotationTo(quote.id, target, rate);
+      setCopyRate(null);
+      toast({
+        title: tr(`Copied to ${name} as ${copy.quoteNumber}`, `نُسخ إلى ${name} برقم ${copy.quoteNumber}`),
+        description: linesKeptAsText > 0
+          ? tr(`${linesKeptAsText} line(s) kept as text: the item isn't in ${name}.`, `${linesKeptAsText} سطر بقي نصًا: الصنف غير موجود في ${name}.`)
+          : undefined,
+      });
+      await load();
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 400 && /exchange rate/i.test(error.message) && rate === undefined) {
+        setCopyRate({ quote, companyId: target, message: error.message, rate: '' });
+        return;
+      }
+      toast({
+        variant: 'destructive',
+        title: error instanceof ApiError && error.status === 403
+          ? tr(`You can't copy it to ${name}. Ask someone who can.`, `لا يمكنك النسخ إلى ${name}. اطلب ذلك ممن يملك الصلاحية.`)
+          : tr("Couldn't copy", 'تعذر النسخ'),
+        description: error instanceof Error && !(error instanceof ApiError && error.status === 403) ? error.message : undefined,
+      });
+    }
+  };
+
   const move = (quote: Quotation, status: QuotationStatus) => run(() => setQuotationStatus(quote.id, status));
   const makeOrder = (quote: Quotation, includeOptional?: number[]) => run(async () => {
     const order = await convertQuotationToSalesOrder(quote.id, includeOptional ? { includeOptional } : {});
@@ -599,6 +675,11 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
                                 toast({ title: tr(`Copied as ${c.quoteNumber}`, `تم النسخ برقم ${c.quoteNumber}`) });
                               })}>{tr('Copy quote', 'نسخ العرض')}</DropdownMenuItem>
                             )}
+                            {multi && createTarget.choices.filter((id) => id !== quote.companyId).map((id) => (
+                              <DropdownMenuItem key={`copy-${id}`} onClick={() => void copyTo(quote, id)}>
+                                <CopyPlus className="me-2 h-4 w-4" />{tr('Copy to ', 'نسخ إلى ')}<bdi>{companyName(id)}</bdi>
+                              </DropdownMenuItem>
+                            ))}
                             {(['ar', 'en'] as const).map((lang) => (
                               <DropdownMenuItem
                                 key={lang}
@@ -652,9 +733,15 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
                 <div className="flex gap-2">
                   <div className="min-w-0 flex-1">
                     <Combobox
-                      options={clients.map((c) => ({ value: c.id, label: displayName(c, language), keywords: allNames(c) }))}
+                      options={[
+                        ...clientChoices.own.map((c) => ({ value: c.id, label: displayName(c, language), keywords: allNames(c) })),
+                        ...clientChoices.others.map((c) => ({ value: `other:${c.id}`, label: `${displayName(c, language)} · ${companyName(c.companyId)}`, keywords: `${allNames(c)} ${companyName(c.companyId)}` })),
+                      ]}
                       value={form.contactId}
-                      onValueChange={(value) => setForm((prev) => ({ ...prev, contactId: value }))}
+                      onValueChange={(value) => {
+                        if (value.startsWith('other:')) { void pickOtherClient(value.slice(6)); return; }
+                        setForm((prev) => ({ ...prev, contactId: value }));
+                      }}
                       placeholder={t('sales.selectClient')}
                       searchPlaceholder={t('sales.selectClient')}
                     />
@@ -713,7 +800,7 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
           </div>
           {/* The line table is wider than the dialog: it scrolls on its own instead of stretching the form. */}
           <div className="min-w-0 overflow-x-auto">
-            <SalesLineItemsEditor rows={form.items} onChange={(rows) => setForm((prev) => ({ ...prev, items: rows }))} inventory={inventory} onSaveAsService={canCreate ? setServiceLine : undefined} documentLanguage={form.language || undefined} quoteLines />
+            <SalesLineItemsEditor rows={form.items} onChange={(rows) => setForm((prev) => ({ ...prev, items: rows }))} inventory={inventory} onSaveAsService={canCreate ? setServiceLine : undefined} documentLanguage={form.language || undefined} quoteLines otherItems={otherItems} onPickOther={pickOtherItem} />
           </div>
           <dl className="ms-auto grid w-full max-w-xs grid-cols-2 gap-y-1 text-sm">
             {disc.discount > 0 && <>
@@ -777,6 +864,25 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
           <DialogFooter>
             <Button variant="outline" onClick={() => setEditing(null)}>{t('common.cancel')}</Button>
             <Button onClick={save} disabled={saving}>{saving ? t('common.loading') : t('quotes.save')}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={copyRate !== null} onOpenChange={(open) => { if (!open) setCopyRate(null); }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{tr('Exchange rate', 'سعر الصرف')}</DialogTitle>
+            <DialogDescription>{copyRate?.message}</DialogDescription>
+          </DialogHeader>
+          {copyRate && (
+            <div className="space-y-1">
+              <Label htmlFor="copy-rate">{tr(`1 ${copyRate.quote.currency ?? ''} =`, `1 ${copyRate.quote.currency ?? ''} =`)}</Label>
+              <Input id="copy-rate" type="number" min="0" step="any" dir="ltr" className="text-end" value={copyRate.rate} onChange={(e) => setCopyRate({ ...copyRate, rate: e.target.value })} />
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setCopyRate(null)}>{t('common.cancel')}</Button>
+            <Button disabled={!copyRate || !(Number(copyRate.rate) > 0)} onClick={() => copyRate && void copyTo(copyRate.quote, copyRate.companyId, Number(copyRate.rate))}>{tr('Copy', 'نسخ')}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

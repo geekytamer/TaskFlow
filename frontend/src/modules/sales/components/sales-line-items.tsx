@@ -119,6 +119,8 @@ export const prepareItems = (rows: SalesItemForm[], inventoryMap: Map<string, In
     })
     .filter((item): item is NonNullable<typeof item> => Boolean(item));
 
+const OTHER = 'other:';
+
 /** The editable lines table shared by sales orders and quotations. */
 export function SalesLineItemsEditor({
   rows,
@@ -128,6 +130,8 @@ export function SalesLineItemsEditor({
   onSaveAsService,
   documentLanguage,
   quoteLines,
+  otherItems,
+  onPickOther,
 }: {
   rows: SalesItemForm[];
   onChange: (rows: SalesItemForm[]) => void;
@@ -140,6 +144,10 @@ export function SalesLineItemsEditor({
   documentLanguage?: 'ar' | 'en';
   /** Quotations: adds section headings, optional lines, a unit and details. */
   quoteLines?: boolean;
+  /** A group open whole: items kept only by other companies, offered after the document company's own. */
+  otherItems?: Array<{ item: InventoryItem; companyName: string }>;
+  /** Brings an item of another company into the document's company; null when it couldn't. */
+  onPickOther?: (item: InventoryItem) => Promise<InventoryItem | null>;
 }) {
   const { t, language } = useI18n();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
@@ -153,7 +161,12 @@ export function SalesLineItemsEditor({
     label: `${inventoryItem.sku} - ${displayName(inventoryItem, docLanguage)}`,
     // A service is also found by its category ("Team ads" lists that section).
     keywords: [allNames(inventoryItem), inventoryItem.category].filter(Boolean).join(' '),
-  })), [inventory, docLanguage]);
+  })).concat((otherItems ?? []).map(({ item, companyName }) => ({
+    value: `${OTHER}${item.id}`,
+    label: `${item.sku} - ${displayName(item, docLanguage)} · ${companyName}`,
+    keywords: [allNames(item), item.category, companyName].filter(Boolean).join(' '),
+  }))), [inventory, otherItems, docLanguage]);
+  const otherMap = React.useMemo(() => new Map((otherItems ?? []).map(({ item }) => [item.id, item])), [otherItems]);
   // A line picked from an item follows the document's language when it changes.
   React.useEffect(() => {
     const next = rows.map((row) => {
@@ -215,6 +228,22 @@ export function SalesLineItemsEditor({
                     onValueChange={(value) => {
                       if (!value) {
                         update(index, { inventoryItemId: '', description: '', descriptionAr: undefined, descriptionEn: undefined, unitPrice: '0' });
+                        return;
+                      }
+                      if (value.startsWith(OTHER)) {
+                        const source = otherMap.get(value.slice(OTHER.length));
+                        if (!source || !onPickOther) return;
+                        void onPickOther(source).then((copy) => {
+                          if (!copy) return;
+                          update(index, {
+                            inventoryItemId: copy.id,
+                            sku: copy.sku,
+                            description: displayName(copy, docLanguage),
+                            descriptionAr: copy.nameAr,
+                            descriptionEn: copy.nameEn,
+                            unitPrice: String(copy.salePrice || 0),
+                          });
+                        });
                         return;
                       }
                       const inventoryItem = inventoryMap.get(value);
