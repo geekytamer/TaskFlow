@@ -34,7 +34,9 @@ const COLUMNS: Array<{ metricId: string; en: string; ar: string; money?: boolean
 
 export function GroupOverview() {
   const { inTree, companyIds, requestIds, companyName } = useCompanyScope();
-  const { companies, selectedCompany, setSelectedCompany, lockedCompanyId } = useCompany();
+  const { companies, selectedCompany, setSelectedCompany, lockedCompanyId: lockedId } = useCompany();
+  // Staff fixed to this group stay in it.
+  const lockedCompanyId = lockedId && lockedId === selectedCompany?.id ? lockedId : undefined;
   const group = inTree ? selectedCompany : null;
   const { language } = useI18n();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { canOpen, lockedCompany, scopeFromValue, scopeLabel, scopeValue } from './work-scope';
+import { canOpen, lockOf, lockedCompany, scopeFromValue, scopeLabel, scopeValue } from './work-scope';
 
 test('the company a person works in, when the super admin fixed it', () => {
   const reach = ['g', 'a', 'peak'];
@@ -12,11 +12,15 @@ test('the company a person works in, when the super admin fixed it', () => {
   assert.equal(lockedCompany({ kind: 'company', companyId: 'gone' }, false, reach), undefined, 'out of reach: not locked out of everything');
 });
 
-test('a locked person opens their company and the practice company only', () => {
+test('a whole-group person keeps their companies outside the group; one company closes the rest', () => {
+  const companies = [{ id: 'g' }, { id: 'a', parentCompanyId: 'g' }, { id: 'b', parentCompanyId: 'g' }, { id: 'peak' }, { id: 'practice', isTraining: true }];
   assert.equal(canOpen(undefined, { id: 'x' }), true);
-  assert.equal(canOpen('g', { id: 'g' }), true);
-  assert.equal(canOpen('g', { id: 'a' }), false);
-  assert.equal(canOpen('g', { id: 'practice', isTraining: true }), true);
+  const group = lockOf({ kind: 'group', groupId: 'g', role: 'Accountant' }, false, companies);
+  assert.equal(group?.companyId, 'g');
+  assert.deepEqual(companies.filter((c) => canOpen(group, c)).map((c) => c.id), ['g', 'peak', 'practice']);
+  const one = lockOf({ kind: 'company', companyId: 'peak' }, false, companies);
+  assert.deepEqual(companies.filter((c) => canOpen(one, c)).map((c) => c.id), ['peak', 'practice']);
+  assert.equal(lockOf({ kind: 'company', companyId: 'peak' }, true, companies), undefined, 'the super admin');
 });
 
 test('a scope reads as a short label', () => {

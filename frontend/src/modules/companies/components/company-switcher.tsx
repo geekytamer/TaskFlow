@@ -32,9 +32,9 @@ import { CompanyMark } from './company-mark';
  */
 export function CompanySwitcher() {
   const [open, setOpen] = useState(false);
-  const { companies: reachable, selectedCompany, setSelectedCompany, lockedCompanyId } = useCompany();
+  const { companies: reachable, selectedCompany, setSelectedCompany, lockedCompanyId, lock } = useCompany();
   // Staff the super admin fixed to a company or the group don't switch (the practice company aside).
-  const companies = reachable.filter((c) => canOpen(lockedCompanyId, c));
+  const companies = reachable.filter((c) => canOpen(lock, c));
   const { t, language } = useI18n();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
   const router = useRouter();
