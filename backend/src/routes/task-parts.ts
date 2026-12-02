@@ -10,14 +10,14 @@ import { handler } from './shared';
  * The person finishes their own part; whoever runs the task (its creator, or
  * a company Admin or Manager) may change any part and name what each part is.
  */
-export function registerTaskPartRoutes(app: Express, ctx: Pick<RouteContext, 'store' | 'authMiddleware' | 'requireCompanyAccess' | 'canViewTask' | 'withActor'>) {
-  const { store, authMiddleware, requireCompanyAccess, canViewTask, withActor } = ctx;
+export function registerTaskPartRoutes(app: Express, ctx: Pick<RouteContext, 'store' | 'authMiddleware' | 'requireTaskWork' | 'withActor'>) {
+  const { store, authMiddleware, requireTaskWork, withActor } = ctx;
 
   app.patch('/tasks/:id/parts/:userId', authMiddleware, handler((req, res) => {
     const task = store.getTaskById(req.params.id);
     if (!task) throw new HttpError(404, 'Task not found.');
-    requireCompanyAccess(req, task.companyId);
-    if (!canViewTask(req, task)) throw new HttpError(404, 'Task not found.');
+    // A guest assignee from a sister company holds no role here, so finishes only their own part.
+    requireTaskWork(req, task, { hide: true });
     const partOwner = req.params.userId;
     if (!task.parts?.some((p) => p.userId === partOwner)) throw new HttpError(404, 'This person has no part in the task.');
 

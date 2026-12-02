@@ -33,6 +33,8 @@ interface RecordSupportPanelProps {
   entityId: string;
   title?: string;
   compact?: boolean;
+  /** The files only, to open: for a task's guest assignee from a sister company (no timeline, no adding or removing). */
+  filesOnly?: boolean;
 }
 
 export function RecordSupportPanel({
@@ -41,6 +43,7 @@ export function RecordSupportPanel({
   entityId,
   title,
   compact = false,
+  filesOnly = false,
 }: RecordSupportPanelProps) {
   const { toast } = useToast();
   const { language } = useI18n();
@@ -57,11 +60,12 @@ export function RecordSupportPanel({
   const [localFile, setLocalFile] = React.useState<File | null>(null);
 
   const permissions = usePermissions();
-  const canDelete = permissions.can('documents.delete');
+  const canDelete = !filesOnly && permissions.can('documents.delete');
   // Attachments and the timeline are read with documents.view and added with
   // documents.create: without them the panel is absent instead of refused.
-  const canView = permissions.can('documents.view');
-  const canCreate = permissions.can('documents.create');
+  // A guest's permissions are those of their own company; the server decides what they may open.
+  const canView = filesOnly || permissions.can('documents.view');
+  const canCreate = !filesOnly && permissions.can('documents.create');
 
   const load = React.useCallback(async () => {
     if (!resolvedCompanyId || !entityId || !canView) {
@@ -74,7 +78,7 @@ export function RecordSupportPanel({
     try {
       const [attachmentData, timelineData] = await Promise.all([
         getRecordAttachments(resolvedCompanyId, entityType, entityId),
-        getRecordTimeline(resolvedCompanyId, entityType, entityId, { limit: compact ? 8 : 25 }),
+        filesOnly ? Promise.resolve([] as RecordTimelineItem[]) : getRecordTimeline(resolvedCompanyId, entityType, entityId, { limit: compact ? 8 : 25 }),
       ]);
       setAttachments(attachmentData);
       setTimeline(timelineData);
@@ -87,7 +91,7 @@ export function RecordSupportPanel({
     } finally {
       setLoading(false);
     }
-  }, [canView, compact, entityId, entityType, resolvedCompanyId, toast]);
+  }, [canView, compact, entityId, entityType, filesOnly, resolvedCompanyId, toast]);
 
   React.useEffect(() => {
     load();
@@ -299,7 +303,7 @@ export function RecordSupportPanel({
           )}
         </div>
 
-        <div className="space-y-2">
+        {!filesOnly && <div className="space-y-2">
           <h4 className="text-sm font-semibold">{tr('Timeline', 'السجل الزمني')}</h4>
           {timeline.length === 0 ? (
             <div className="rounded-md border border-dashed p-3 text-sm text-muted-foreground">
@@ -319,7 +323,7 @@ export function RecordSupportPanel({
               </div>
             ))
           )}
-        </div>
+        </div>}
       </CardContent>
     </Card>
   );

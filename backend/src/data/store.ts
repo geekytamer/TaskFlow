@@ -23699,6 +23699,13 @@ export class DataStore {
     );
     const created: Notification[] = [];
 
+    // A guest assignee can't open the project page: their link opens the task itself.
+    const guestTask = input.entityType === 'task' && input.entityId ? this.getTaskById(input.entityId) : undefined;
+    const linkFor = (userId: string) => {
+      if (!guestTask) return input.link;
+      const user = this.getUserById(userId);
+      return user && this.isGuestAssignee(user, guestTask) ? `/tasks?task=${guestTask.id}` : input.link;
+    };
     for (const userId of recipients) {
       const prefs = this.getNotificationPrefs(userId)[meta.category];
       if (!prefs.inApp && !prefs.email && !prefs.push) continue; // category fully muted
@@ -23722,7 +23729,7 @@ export class DataStore {
         priority: meta.priority,
         title: input.title,
         body: input.body,
-        link: input.link,
+        link: linkFor(userId),
         entityType: input.entityType,
         entityId: input.entityId,
         data: input.data,
@@ -26065,6 +26072,40 @@ export class DataStore {
   private mirrorOf<T>(table: 'invoices' | 'purchase_orders', column: 'mirrorBillId' | 'mirrorSalesOrderId', id: string, get: (id: string) => T | undefined): T | undefined {
     const linked = (this.db.prepare(`SELECT ${column} AS id FROM ${table} WHERE id = ?`).get(id) as { id?: string | null } | undefined)?.id;
     return linked ? get(linked) : undefined;
+  }
+
+  /** The companies of this one's group, practice companies aside. */
+  private groupCompanyIds(companyId: string): string[] {
+    const nodes = this.companyTreeNodes();
+    return subtreeIds(nodes, topOf(nodes, companyId)).filter((id) => !this.isTrainingCompany(id));
+  }
+
+  /** People of the same group who are not in this company. */
+  groupPeople(companyId: string): SanitizedUser[] {
+    const own = new Set(this.getUsersByCompany(companyId).map((u) => u.id));
+    const people = new Map<string, SanitizedUser>();
+    for (const id of this.groupCompanyIds(companyId)) {
+      if (id === companyId) continue;
+      for (const u of this.getUsersByCompany(id)) if (!own.has(u.id)) people.set(u.id, u);
+    }
+    return [...people.values()];
+  }
+
+  /** Assigned to a task of a company they are not in, while in its group. */
+  isGuestAssignee(user: { id: string; companyIds?: string[] }, task: { companyId: string; assignedUserIds?: string[] }): boolean {
+    const mine = user.companyIds ?? [];
+    if (mine.includes(task.companyId) || !task.assignedUserIds?.includes(user.id)) return false;
+    if (!this.isModuleEnabled(task.companyId, 'tasks')) return false;
+    return this.groupCompanyIds(task.companyId).some((id) => mine.includes(id));
+  }
+
+  /** Tasks this person holds as a guest. */
+  listGuestTasks(user: { id: string; companyIds?: string[] }): Task[] {
+    const rows = this.db.prepare(
+      `SELECT t.*, (SELECT COALESCE(SUM(te.minutes), 0) FROM time_entries te WHERE te.taskId = t.id) AS loggedMinutes
+       FROM tasks t WHERE EXISTS (SELECT 1 FROM json_each(COALESCE(t.assignedUserIds, '[]')) WHERE json_each.value = ?)`,
+    ).all(user.id) as any[];
+    return rows.map((r) => this.decodeTask(r)).filter((t) => this.isGuestAssignee(user, t));
   }
 
   /** The sister company a client or supplier record stands for, if any. */

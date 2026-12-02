@@ -652,13 +652,13 @@ export function TaskList({ projectId }: { projectId?: string }) {
       <TaskRow
         key={task.id}
         task={task}
-        projectName={project ? displayName(project, language) : undefined}
+        projectName={project ? displayName(project, language) : task.projectName ?? undefined}
         projectColor={project?.color}
         clientName={client ? displayName(client, language) : undefined}
         assignees={assignees}
         overdue={overdue}
         showProject={!projectId}
-        companyName={showCompany ? companyNameOf(task.companyId) : undefined}
+        companyName={showCompany || task.guest ? task.companyName ?? companyNameOf(task.companyId) : undefined}
         onOpen={() => setSelectedTask(task)}
         onStatusChange={(next) => handleStatusChange(task, next, ownPart)}
         viewStatus={status}
