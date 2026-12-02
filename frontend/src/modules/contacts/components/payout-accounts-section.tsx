@@ -170,33 +170,7 @@ export function PayoutAccountsSection({
             )}
           </p>
         ) : (
-          <div className="grid gap-3 md:grid-cols-2">
-            {accounts.map((a) => (
-              <div key={a.id} className="space-y-1.5 rounded-md border p-3 text-sm">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-medium">{methodLabel(a.method)}</span>
-                  {a.isDefault && accounts.length > 1 && (
-                    <Badge variant="outline" className="gap-1 text-[11px]">
-                      <Star className="h-3 w-3" />
-                      {tr('Default', 'الافتراضي')}
-                    </Badge>
-                  )}
-                  {a.currency && <Badge variant="secondary" className="text-[11px]">{a.currency}</Badge>}
-                </div>
-                {a.accountHolder && <Line label={tr('Account holder', 'اسم صاحب الحساب')} value={a.accountHolder} />}
-                {a.bankName && <Line label={tr('Bank', 'البنك')} value={a.bankName} />}
-                {a.iban && <Line label="IBAN" value={grouped(a.iban)} copy={a.iban} mono copyLabel={tr('Copy IBAN', 'نسخ الآيبان')} />}
-                {a.accountNumber && (
-                  <Line label={tr('Account number', 'رقم الحساب')} value={a.accountNumber} copy={a.accountNumber} mono copyLabel={tr('Copy account number', 'نسخ رقم الحساب')} />
-                )}
-                {a.swift && <Line label="SWIFT" value={a.swift} mono />}
-                {a.walletNumber && (
-                  <Line label={tr('Wallet number', 'رقم المحفظة')} value={a.walletNumber} copy={a.walletNumber} mono copyLabel={tr('Copy wallet number', 'نسخ رقم المحفظة')} />
-                )}
-                {a.notes && <p className="whitespace-pre-wrap pt-1 text-xs text-muted-foreground">{a.notes}</p>}
-              </div>
-            ))}
-          </div>
+          <PayoutAccountsList accounts={accounts} />
         )}
       </CardContent>
 
@@ -304,6 +278,41 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
     <div className="space-y-1">
       <Label className="text-xs">{label}</Label>
       {children}
+    </div>
+  );
+}
+
+/** Read-only list of a contact's payment accounts, with copy buttons (contact page, bill payment). */
+export function PayoutAccountsList({ accounts, columns = 2 }: { accounts: PayoutAccount[]; columns?: 1 | 2 }) {
+  const { language } = useI18n();
+  const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
+  return (
+    <div className={`grid gap-3 ${columns === 2 ? 'md:grid-cols-2' : ''}`}>
+      {accounts.map((a) => (
+        <div key={a.id} className="space-y-1.5 rounded-md border p-3 text-sm">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-medium">{tr(...METHOD_LABELS[a.method])}</span>
+            {a.isDefault && accounts.length > 1 && (
+              <Badge variant="outline" className="gap-1 text-[11px]">
+                <Star className="h-3 w-3" />
+                {tr('Default', 'الافتراضي')}
+              </Badge>
+            )}
+            {a.currency && <Badge variant="secondary" className="text-[11px]">{a.currency}</Badge>}
+          </div>
+          {a.accountHolder && <Line label={tr('Account holder', 'اسم صاحب الحساب')} value={a.accountHolder} />}
+          {a.bankName && <Line label={tr('Bank', 'البنك')} value={a.bankName} />}
+          {a.iban && <Line label="IBAN" value={grouped(a.iban)} copy={a.iban} mono copyLabel={tr('Copy IBAN', 'نسخ الآيبان')} />}
+          {a.accountNumber && (
+            <Line label={tr('Account number', 'رقم الحساب')} value={a.accountNumber} copy={a.accountNumber} mono copyLabel={tr('Copy account number', 'نسخ رقم الحساب')} />
+          )}
+          {a.swift && <Line label="SWIFT" value={a.swift} mono />}
+          {a.walletNumber && (
+            <Line label={tr('Wallet number', 'رقم المحفظة')} value={a.walletNumber} copy={a.walletNumber} mono copyLabel={tr('Copy wallet number', 'نسخ رقم المحفظة')} />
+          )}
+          {a.notes && <p className="whitespace-pre-wrap pt-1 text-xs text-muted-foreground">{a.notes}</p>}
+        </div>
+      ))}
     </div>
   );
 }

@@ -8346,6 +8346,23 @@ export function createServer(options: CreateServerOptions = {}) {
   );
 
   app.get(
+    '/vendor-bills/:id/payee',
+    authMiddleware,
+    handler((req, res) => {
+      // Who the bill pays and where to send it: shown while recording a payment.
+      const bill = store.getVendorBillById(req.params.id);
+      if (!bill) throw new HttpError(404, 'Vendor bill not found.');
+      requireCompanyRoles(req, bill.companyId, companyManagementRoles);
+      const contact = store.findVendorBillPayee(bill.id);
+      if (!contact) { res.json({ contact: null }); return; }
+      // No saved details = an empty list (not a missing field), so the window can
+      // tell "nothing saved" apart from "hidden from you" after masking.
+      const masked = maskFor(req, contact.companyId, 'contact', { ...contact, payoutAccounts: contact.payoutAccounts ?? [] });
+      res.json({ contact: { id: masked.id, name: masked.name, payoutAccounts: masked.payoutAccounts } });
+    }),
+  );
+
+  app.get(
     '/vendor-bills/:id/payments',
     authMiddleware,
     handler((req, res) => {

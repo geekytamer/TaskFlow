@@ -72,6 +72,7 @@ import { ArrowUpRight, CircleDollarSign, Download, Eye, FilePlus, ListChecks, Pe
 import { downloadCsv } from '@/modules/finance/lib/csv';
 import Link from 'next/link';
 import { RecordSupportPanel } from '@/modules/shared/components/record-support-panel';
+import { VendorBillPayeeCard } from './vendor-bill-payee';
 import { VendorBillDocument } from './vendor-bill-document';
 import type { VendorBillDocumentPayload } from '@/services/financeService';
 import { SectionToolbar } from '@/modules/operations/components/section-toolbar';
@@ -1238,6 +1239,7 @@ export function VendorBillTable() {
                   setPaymentForm((prev) => (prev.amount === String(selectedBill.outstandingAmount || 0) ? { ...prev, amount: String(Number(left.toFixed(3))) } : prev));
                 }}
               />
+              <VendorBillPayeeCard billId={selectedBill.id} vendorName={selectedBill.vendorName} />
               <div className="grid gap-3 sm:grid-cols-3">
                 <div className="rounded-md border p-3 text-sm">
                   <div className="text-muted-foreground">{t('vendorBills.billAmount')}</div>

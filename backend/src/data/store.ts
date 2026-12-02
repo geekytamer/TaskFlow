@@ -10124,6 +10124,38 @@ export class DataStore {
     return this.getVendorBillById(id)!;
   }
 
+  /**
+   * The contact a vendor bill pays, so the payment window can show their
+   * payment details. Tried in order: the bill's supplier link (a contact id,
+   * or a contact carrying that supplier id), the campaign deliverable the bill
+   * was made from, then a contact with exactly the vendor's name. No guess
+   * when two contacts share the name.
+   */
+  findVendorBillPayee(billId: string): Contact | undefined {
+    const bill = this.getVendorBillById(billId);
+    if (!bill) return undefined;
+    const own = (c?: Contact) => (c && c.companyId === bill.companyId ? c : undefined);
+    if (bill.supplierId) {
+      const direct = own(this.getContactById(bill.supplierId));
+      if (direct) return direct;
+      const row = this.db.prepare('SELECT id FROM contacts WHERE companyId = ? AND supplierId = ? LIMIT 2').all(bill.companyId, bill.supplierId) as Array<{ id: string }>;
+      if (row.length === 1) return own(this.getContactById(row[0].id));
+    }
+    const viaDeliverable = this.db
+      .prepare('SELECT vendorContactId AS id FROM campaign_deliverables WHERE vendorBillId = ? AND vendorContactId IS NOT NULL LIMIT 1')
+      .get(billId) as { id: string } | undefined;
+    if (viaDeliverable) {
+      const c = own(this.getContactById(viaDeliverable.id));
+      if (c) return c;
+    }
+    const name = (bill.vendorName ?? '').trim();
+    if (!name) return undefined;
+    const byName = this.db
+      .prepare('SELECT id FROM contacts WHERE companyId = ? AND lower(trim(name)) = lower(?) LIMIT 2')
+      .all(bill.companyId, name) as Array<{ id: string }>;
+    return byName.length === 1 ? own(this.getContactById(byName[0].id)) : undefined;
+  }
+
   deleteVendorBill(id: string): void {
     // Its approval request goes with it, so nobody is asked to decide a document that is gone.
     this.forgetApproval('vendor_bill', id);
