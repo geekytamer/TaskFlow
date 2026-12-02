@@ -21,6 +21,7 @@ import {
 } from '@/services/hrService';
 import { MyLeaveCard } from './my-leave-card';
 import { MyPermissionsCard } from './my-permissions-card';
+import { MyFilesCard } from './employee-files';
 import { DayRows } from './attendance-days';
 import { hm } from '../lib/attendance-month';
 
@@ -70,6 +71,7 @@ export function MyHrPage() {
 
       <MyLeaveCard onChanged={() => setVersion((v) => v + 1)} />
       <MyPermissionsCard onChanged={() => setVersion((v) => v + 1)} />
+      <MyFilesCard />
 
       {!unlinked && (
         <Card>

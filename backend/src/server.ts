@@ -892,6 +892,7 @@ export function createServer(options: CreateServerOptions = {}) {
         const lowStock = store.sweepLowStockNotifications();
         const expiring = store.sweepExpiryNotifications();
         store.sweepPaperExpiry();
+        store.employeeFiles.sweepExpiry();
         sweepOverdueReadings(store);
         sweepShipments(store);
         void sweepClientReminders(store)
@@ -974,7 +975,9 @@ export function createServer(options: CreateServerOptions = {}) {
       || /^\/companies\/[^/]+\/contacts\/[^/]+\/files$/.test(req.path)
       || /^\/portal-api\/influencer\/workspace\/deals\/[^/]+\/files$/.test(req.path)
       // A fingerprint device's month report (.xls).
-      || /^\/companies\/[^/]+\/attendance\/import$/.test(req.path))
+      || /^\/companies\/[^/]+\/attendance\/import$/.test(req.path)
+      // A person's file on their employee record (10 MB at most).
+      || /^\/employees\/[^/]+\/files$/.test(req.path) || req.path === '/me/employee-files')
       ? portalFileJson(req, res, next)
       : next()
   ));

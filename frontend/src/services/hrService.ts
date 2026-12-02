@@ -84,6 +84,11 @@ export interface Payslip {
   allowances: number;
   deductions: number;
   net: number;
+  /** What attendance suggests taking off; not in net until applied. */
+  attendanceSuggested?: number;
+  /** The attendance deduction applied: part of deductions and net. */
+  attendanceApplied?: number;
+  attendanceDetail?: { absentDays: number; lateMinutes: number; earlyMinutes: number; dayPay: number; minutePay: number };
 }
 
 export interface PayrollRun {
@@ -383,6 +388,13 @@ export interface AttendanceRules {
   lateFrom: 'start' | 'grace';
   earlyGraceMinutes: number;
   holidays: Array<{ date: string; name: string }>;
+  /** Weekdays with other hours (a short Thursday): "0"…"6" → start and end. */
+  dayHours?: Record<string, { start: string; end: string }>;
+  /** Payroll: suggest taking absent days, and late and early minutes, off pay. */
+  deductAbsence?: boolean;
+  deductLateEarly?: boolean;
+  payBasis?: 'basic' | 'gross';
+  dayDivisor?: 'thirty' | 'workdays';
 }
 export const getAttendanceRules = (companyId: string) => apiFetch<AttendanceRules>(`/companies/${companyId}/attendance-settings`);
 export const saveAttendanceRules = (companyId: string, rules: Partial<AttendanceRules>) =>
@@ -477,3 +489,88 @@ export const getMyPermissions = () => apiFetch<{ records: MyPermissionsRecord[] 
 export const requestMyPermission = (input: { employeeId: string; date: string; kind: PermissionKind; time: string; reason?: string }) =>
   apiFetch<AttendancePermission>('/me/attendance-permissions', { method: 'POST', body: JSON.stringify(input) });
 export const cancelMyPermission = (id: string) => apiFetch<AttendancePermission>(`/me/attendance-permissions/${id}/cancel`, { method: 'POST' });
+
+// Attendance deductions on a draft payroll run.
+export const refreshAttendancePay = (runId: string) => apiFetch<PayrollRun>(`/payroll-runs/${runId}/attendance-refresh`, { method: 'POST' });
+export const applyAttendancePay = (runId: string, input: { all: 'suggested' | null } | { payslips: Array<{ payslipId: string; amount: number | null | 'suggested' }> }) =>
+  apiFetch<PayrollRun>(`/payroll-runs/${runId}/attendance-deductions`, { method: 'PUT', body: JSON.stringify(input) });
+
+// ─── Employee files: contract, passport, ID… ─────────────────────────────────
+export const EMPLOYEE_FILE_TYPES = ['contract', 'cv', 'passport', 'id_card', 'visa', 'certificate', 'other'] as const;
+export type EmployeeFileType = (typeof EMPLOYEE_FILE_TYPES)[number];
+export interface EmployeeFile {
+  id: string;
+  companyId: string;
+  employeeId: string;
+  fileType: EmployeeFileType;
+  number?: string;
+  issuedOn?: string;
+  expiresOn?: string;
+  note?: string;
+  fileName: string;
+  mimeType?: string;
+  sizeBytes: number;
+  status: 'pending' | 'approved' | 'rejected';
+  sentBySelf: boolean;
+  createdByName?: string;
+  reviewedByName?: string;
+  reviewedAt?: string;
+  reviewNote?: string;
+  createdAt: string;
+  current: boolean;
+}
+export interface PersonFiles {
+  employeeId: string;
+  name: string;
+  missing: EmployeeFileType[];
+  expiring: Array<{ id: string; fileType: EmployeeFileType; expiresOn: string; days: number }>;
+  pending: number;
+  files: number;
+}
+export interface EmployeeFileUpload {
+  fileType: EmployeeFileType;
+  fileName: string;
+  mimeType?: string;
+  contentBase64: string;
+  number?: string;
+  issuedOn?: string;
+  expiresOn?: string;
+  note?: string;
+}
+export const getEmployeeFilesOverview = (companyId: string) => apiFetch<PersonFiles[]>(`/companies/${companyId}/employee-files`);
+export const getEmployeeFiles = (employeeId: string) => apiFetch<EmployeeFile[]>(`/employees/${employeeId}/files`);
+export const addEmployeeFile = (employeeId: string, input: EmployeeFileUpload) =>
+  apiFetch<EmployeeFile>(`/employees/${employeeId}/files`, { method: 'POST', body: JSON.stringify(input) });
+export const reviewEmployeeFile = (id: string, status: 'approved' | 'rejected', note?: string) =>
+  apiFetch<EmployeeFile>(`/employee-files/${id}/review`, { method: 'PUT', body: JSON.stringify({ status, note }) });
+export const deleteEmployeeFile = (id: string) => apiFetch<void>(`/employee-files/${id}`, { method: 'DELETE' });
+export interface MyFilesRecord extends MyRecordHead { files: EmployeeFile[] }
+export const getMyFiles = () => apiFetch<{ records: MyFilesRecord[] }>('/me/employee-files').then((r) => r.records ?? []);
+export const sendMyFile = (input: EmployeeFileUpload & { employeeId: string }) =>
+  apiFetch<EmployeeFile>('/me/employee-files', { method: 'POST', body: JSON.stringify(input) });
+export const takeBackMyFile = (id: string) => apiFetch<void>(`/me/employee-files/${id}`, { method: 'DELETE' });
+
+/** Open (or save) an employee file: the bytes come through the API with the login. */
+export async function openEmployeeFile(file: Pick<EmployeeFile, 'id' | 'fileName'>, options: { mine?: boolean; download?: boolean } = {}): Promise<void> {
+  const token = getStoredToken();
+  const base = options.mine ? `/me/employee-files/${file.id}/content` : `/employee-files/${file.id}/content`;
+  const res = await fetch(`${API_BASE}${base}${options.download ? '?download=1' : ''}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  if (!res.ok) {
+    let message = 'Could not open the file.';
+    try { const data = await res.json(); if (data?.message) message = data.message; } catch { /* keep the default */ }
+    throw new Error(message);
+  }
+  const url = URL.createObjectURL(await res.blob());
+  if (options.download) {
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = file.fileName || 'file';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  } else {
+    window.open(url, '_blank', 'noopener,noreferrer');
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  }
+}

@@ -115,6 +115,38 @@ export function AttendanceSettings() {
             </div>
             {minutesField('breakMinutes', tr('Break (minutes)', 'الاستراحة (دقيقة)'), tr('Taken off a day longer than 5 hours.', 'تُخصم من اليوم الأطول من 5 ساعات.'))}
           </section>
+          <section className="space-y-2">
+            <h3 className="font-semibold">{tr('Days with other hours', 'أيام بساعات مختلفة')}</h3>
+            <p className="text-xs text-muted-foreground">{tr('A shorter day, such as Thursday. People with their own hours keep theirs.', 'يوم أقصر مثل الخميس. من له ساعات خاصة تبقى ساعاته.')}</p>
+            <div className="space-y-2">
+              {rules.workDays.map((d) => {
+                const other = rules.dayHours?.[String(d)];
+                const setDay = (next: { start: string; end: string } | null) => {
+                  const all = { ...(rules.dayHours ?? {}) };
+                  if (next) all[String(d)] = next; else delete all[String(d)];
+                  set('dayHours', all);
+                };
+                return (
+                  <div key={d} className="flex flex-wrap items-center gap-3 text-sm">
+                    <label htmlFor={`rules-other-${d}`} className="flex w-36 items-center gap-1.5">
+                      <Checkbox id={`rules-other-${d}`} checked={!!other} disabled={!editable}
+                        onCheckedChange={(on) => setDay(on ? { start: rules.start, end: rules.end } : null)} />
+                      {tr(...WEEKDAYS[d])}
+                    </label>
+                    {other && (
+                      <>
+                        <Input type="time" className="w-32" disabled={!editable} aria-label={tr(`${WEEKDAYS[d][0]} starts`, `بداية ${WEEKDAYS[d][1]}`)}
+                          value={other.start} onChange={(e) => setDay({ ...other, start: e.target.value })} />
+                        <span className="text-muted-foreground">–</span>
+                        <Input type="time" className="w-32" disabled={!editable} aria-label={tr(`${WEEKDAYS[d][0]} ends`, `نهاية ${WEEKDAYS[d][1]}`)}
+                          value={other.end} onChange={(e) => setDay({ ...other, end: e.target.value })} />
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
           <section className="grid gap-4 sm:grid-cols-3">
             {minutesField('lateGraceMinutes', tr('Late allowed (minutes)', 'التأخير المسموح (دقيقة)'), tr('Arriving this late or less is not late.', 'من يحضر خلال هذه المدة لا يُحسب متأخرًا.'))}
             <div className="space-y-1">
@@ -160,6 +192,43 @@ export function AttendanceSettings() {
                 }}><Plus className="me-2 h-4 w-4" />{tr('Add', 'إضافة')}</Button>
               </div>
             )}
+          </section>
+          <section className="space-y-3">
+            <h3 className="font-semibold">{tr('Taking it off pay', 'الخصم من الراتب')}</h3>
+            <p className="text-xs text-muted-foreground">{tr(
+              'Payroll gets a suggested deduction per person when a run is made; nothing is taken until payroll applies it. Leave, approved permissions and holidays cost nothing.',
+              'يظهر في المسيّر خصم مقترح لكل موظف عند إنشائه، ولا يُخصم شيء حتى يطبّقه المحاسب. الإجازات والاستئذانات المعتمدة والعطل لا تُخصم.')}</p>
+            <label htmlFor="rules-deduct-absence" className="flex items-center gap-2 text-sm">
+              <Checkbox id="rules-deduct-absence" checked={!!rules.deductAbsence} disabled={!editable} onCheckedChange={(on) => set('deductAbsence', on === true)} />
+              {tr('Absent days: a day\'s pay each', 'أيام الغياب: أجر يوم عن كل يوم')}
+            </label>
+            <label htmlFor="rules-deduct-late" className="flex items-center gap-2 text-sm">
+              <Checkbox id="rules-deduct-late" checked={!!rules.deductLateEarly} disabled={!editable} onCheckedChange={(on) => set('deductLateEarly', on === true)} />
+              {tr('Late and early minutes: by the minute', 'دقائق التأخير والانصراف المبكر: بالدقيقة')}
+            </label>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-1">
+                <Label>{tr('A day\'s pay is worked out from', 'أجر اليوم يُحسب من')}</Label>
+                <Select value={rules.payBasis ?? 'basic'} disabled={!editable} onValueChange={(v) => set('payBasis', v as 'basic' | 'gross')}>
+                  <SelectTrigger className="w-64" aria-label={tr('Pay basis', 'أساس الأجر')}><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="basic">{tr('The basic salary', 'الراتب الأساسي')}</SelectItem>
+                    <SelectItem value="gross">{tr('Basic plus allowances', 'الأساسي مع البدلات')}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label>{tr('Divided by', 'مقسومًا على')}</Label>
+                <Select value={rules.dayDivisor ?? 'thirty'} disabled={!editable} onValueChange={(v) => set('dayDivisor', v as 'thirty' | 'workdays')}>
+                  <SelectTrigger className="w-64" aria-label={tr('Divided by', 'مقسومًا على')}><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="thirty">{tr('30 days', '30 يومًا')}</SelectItem>
+                    <SelectItem value="workdays">{tr('The month\'s working days', 'أيام العمل في الشهر')}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <p className="text-xs text-muted-foreground">{tr('A minute\'s pay is a day\'s pay over the person\'s working minutes in a day.', 'أجر الدقيقة = أجر اليوم ÷ دقائق عمل الموظف في اليوم.')}</p>
           </section>
           {editable && (
             <div className="flex justify-end">

@@ -4,8 +4,8 @@ import type { DataStore } from '../data/store';
 import { HttpError } from '../http';
 import type { Employee } from '../types';
 import {
-  DEFAULT_RULES, toMinutes, workOutDays, workedMinutes,
-  type AttendanceRules, type DayResult, type PersonSchedule, type Totals,
+  DEFAULT_RULES, payDeduction, toMinutes, workOutDays, workedMinutes,
+  type AttendanceRules, type PayDeduction, type DayResult, type PersonSchedule, type Totals,
 } from './attendance-calc';
 import type { DeviceReport } from './device-report';
 
@@ -93,6 +93,34 @@ export function parseRules(input: Record<string, unknown>, current: AttendanceRu
       const name = typeof h.name === 'string' ? h.name.trim().slice(0, 80) : '';
       return { date: h.date, name };
     }).filter((h) => (seen.has(h.date) ? false : (seen.add(h.date), true))).sort((a, b) => a.date.localeCompare(b.date));
+  }
+  if (input.dayHours !== undefined) {
+    const raw = input.dayHours === null ? {} : input.dayHours;
+    if (typeof raw !== 'object' || Array.isArray(raw)) throw bad('dayHours maps a weekday (0-6) to its start and end.');
+    const out: Record<string, { start: string; end: string }> = {};
+    for (const [key, value] of Object.entries(raw as Record<string, any>)) {
+      if (!/^[0-6]$/.test(key)) throw bad('dayHours maps a weekday (0-6) to its start and end.');
+      if (value === null || value === undefined) continue;
+      const start = parseTime(value.start, `dayHours.${key}.start`);
+      const end = parseTime(value.end, `dayHours.${key}.end`);
+      if ((toMinutes(end) ?? 0) <= (toMinutes(start) ?? 0)) throw bad('A short day ends after it starts.');
+      out[key] = { start, end };
+    }
+    next.dayHours = out;
+  }
+  for (const key of ['deductAbsence', 'deductLateEarly'] as const) {
+    if (input[key] !== undefined) {
+      if (typeof input[key] !== 'boolean') throw bad(`${key} is true or false.`);
+      next[key] = input[key] as boolean;
+    }
+  }
+  if (input.payBasis !== undefined) {
+    if (input.payBasis !== 'basic' && input.payBasis !== 'gross') throw bad('payBasis is "basic" or "gross".');
+    next.payBasis = input.payBasis;
+  }
+  if (input.dayDivisor !== undefined) {
+    if (input.dayDivisor !== 'thirty' && input.dayDivisor !== 'workdays') throw bad('dayDivisor is "thirty" or "workdays".');
+    next.dayDivisor = input.dayDivisor;
   }
   if ((toMinutes(next.end) ?? 0) <= (toMinutes(next.start) ?? 0)) throw bad('The working day ends after it starts.');
   return next;
@@ -245,6 +273,7 @@ export class AttendanceBook {
         const schedule = this.scheduleOf(e, rules);
         const person: PersonSchedule = {
           mode: e.attendanceMode ?? 'biometric', ...schedule,
+          ownHours: Boolean(e.workStart || e.workEnd),
           from: dayOf(e.hireDate), until: e.status === 'Terminated' ? dayOf(e.endDate) : null,
         };
         const leave = this.store.listLeaveRequests(companyId, { status: 'Approved', employeeId: e.id })
@@ -259,5 +288,27 @@ export class AttendanceBook {
         return { employeeId: e.id, name: e.name, jobTitle: e.jobTitle, mode: person.mode, deviceId: e.deviceId, schedule, totals, days };
       });
     return { from, to, rules, people };
+  }
+
+  /**
+   * Per employee, what attendance suggests taking off a payroll month's pay;
+   * none when the company deducts nothing. Pay comes from the employee record.
+   */
+  payDeductions(companyId: string, period: string): Map<string, PayDeduction> {
+    const rules = this.rules(companyId);
+    const out = new Map<string, PayDeduction>();
+    if (!rules.deductAbsence && !rules.deductLateEarly) return out;
+    const [y, m] = period.split('-').map(Number);
+    const to = `${period}-${String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, '0')}`;
+    const employees = new Map(this.store.listEmployees(companyId).map((e) => [e.id, e]));
+    for (const person of this.summary(companyId, `${period}-01`, to).people) {
+      const e = employees.get(person.employeeId);
+      if (!e) continue;
+      const monthPay = Number(e.basicSalary ?? 0) + (rules.payBasis === 'gross' ? Number(e.allowances ?? 0) : 0);
+      const s = person.schedule;
+      const dayMinutes = workedMinutes(toMinutes(s.start) ?? 480, toMinutes(s.end) ?? 1020, s.breakMinutes);
+      out.set(e.id, payDeduction(rules, person.totals, monthPay, dayMinutes));
+    }
+    return out;
   }
 }

@@ -95,6 +95,10 @@ const KNOWN_UNGATED = new Set([
     'GET /me/attendance-permissions',
     'POST /me/attendance-permissions',
     'POST /me/attendance-permissions/:id/cancel',
+    'GET /me/employee-files',
+    'POST /me/employee-files',
+    'GET /me/employee-files/:id/content',
+    'DELETE /me/employee-files/:id',
     // The assistant: each person's own conversations. What it does runs through the gated routes as them.
     'GET /assistant/status',
     'GET /assistant/threads',

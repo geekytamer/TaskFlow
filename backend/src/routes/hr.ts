@@ -3,6 +3,7 @@ import { parseTime, parseWorkDays } from '../hr/attendance-book';
 import { datesBetween } from '../hr/attendance-calc';
 import { readDeviceReport } from '../hr/device-report';
 import { XlsError } from '../hr/xls';
+import { parseEmployeeFile } from '../hr/employee-files';
 import { subtreeIds, topOf } from '../companies/tree';
 import type { Employee, PayrollRun } from '../types';
 import { HttpError, canAccessCompany } from '../http';
@@ -328,6 +329,29 @@ export function registerHrRoutes(app: Express, ctx: RouteContext): void {
     store.deletePayrollRun(req.params.id);
     res.status(204).end();
   }));
+  // Attendance deductions: suggested from the month's attendance, applied by payroll per payslip.
+  app.post('/payroll-runs/:id/attendance-refresh', authMiddleware, handler((req, res) => {
+    loadPayrollRun(req);
+    requireFieldEdit(req, store.getPayrollRunById(req.params.id)!.companyId, 'salary');
+    res.json(runFor(req, withActor(req, () => store.refreshAttendancePay(req.params.id))));
+  }));
+  app.put('/payroll-runs/:id/attendance-deductions', authMiddleware, handler((req, res) => {
+    const run = loadPayrollRun(req);
+    requireFieldEdit(req, run.companyId, 'salary');
+    const body = asRecord(req.body, 'body');
+    let changes: Array<{ payslipId: string; amount: number | null | 'suggested' }>;
+    if (body.all === 'suggested' || body.all === null) {
+      changes = run.payslips.filter((p) => body.all === null || p.attendanceSuggested !== undefined).map((p) => ({ payslipId: p.id, amount: body.all as 'suggested' | null }));
+    } else {
+      if (!Array.isArray(body.payslips) || body.payslips.length > 2000) throw new HttpError(400, 'Send payslips: [{ payslipId, amount }], or all: "suggested".');
+      changes = body.payslips.map((c: any) => {
+        if (!c || typeof c.payslipId !== 'string') throw new HttpError(400, 'Each change names a payslipId.');
+        const amount = c.amount === null || c.amount === 'suggested' ? c.amount : Number(c.amount);
+        return { payslipId: c.payslipId, amount };
+      });
+    }
+    res.json(runFor(req, withActor(req, () => store.applyAttendancePay(run.id, changes))));
+  }));
   app.get('/payroll-runs/:id/wps', authMiddleware, handler((req, res) => {
     const run = loadPayrollRun(req);
     // The bank file pays people: it waits for the run's approval like marking it paid.
@@ -458,6 +482,97 @@ export function registerHrRoutes(app: Express, ctx: RouteContext): void {
     if (!permission || !mine) throw new HttpError(404, 'This is not one of your permissions.');
     if (permission.status !== 'Pending') throw new HttpError(409, 'Only a permission still waiting can be cancelled.');
     res.json(withActor(req, () => store.setAttendancePermissionStatus(permission.id, 'Cancelled', { userId: req.user?.id, name: req.user?.name })));
+  }));
+
+  // ─── Employee files: contract, passport, ID... ─────────────────────────────
+  // HR with the personal IDs field sees and keeps them; the person sees their
+  // own and may send one, which waits for HR. Nobody else sees them.
+  const requireFileReader = (req: AuthedRequest, employee: Employee) => {
+    const self = !!employee.userId && employee.userId === req.user?.id;
+    if (!self && !seesField(req, employee.companyId, 'personal_ids')) throw forbidden(employee.companyId, 'field:personal_ids');
+  };
+  const fileOf = (req: AuthedRequest) => {
+    const file = store.employeeFiles.get(req.params.id);
+    if (!file) throw new HttpError(404, 'File not found.');
+    const employee = store.getEmployeeById(file.employeeId);
+    if (!employee) throw new HttpError(404, 'File not found.');
+    return { file, employee };
+  };
+  const sendFile = (res: any, file: { fileName: string; mimeType?: string; content: Buffer }, download: boolean) => {
+    const safeName = file.fileName.replace(/[^a-zA-Z0-9._ -]+/g, '_') || 'file';
+    res.setHeader('Content-Type', file.mimeType || 'application/octet-stream');
+    res.setHeader('Content-Disposition', `${download ? 'attachment' : 'inline'}; filename="${safeName}"`);
+    res.setHeader('Content-Length', String(file.content.length));
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.send(file.content);
+  };
+  const actorOf = (req: AuthedRequest) => ({ userId: req.user?.id, name: req.user?.name });
+
+  app.get('/companies/:companyId/employee-files', authMiddleware, handler((req, res) => {
+    requireCompanyAccess(req, req.params.companyId);
+    if (!seesField(req, req.params.companyId, 'personal_ids')) throw forbidden(req.params.companyId, 'field:personal_ids');
+    res.json(store.employeeFiles.overview(req.params.companyId));
+  }));
+  app.get('/employees/:id/files', authMiddleware, handler((req, res) => {
+    const employee = store.getEmployeeById(req.params.id);
+    if (!employee) throw new HttpError(404, 'Employee not found.');
+    requireCompanyAccess(req, employee.companyId);
+    requireFileReader(req, employee);
+    res.json(store.employeeFiles.list(employee.id));
+  }));
+  app.post('/employees/:id/files', authMiddleware, handler((req, res) => {
+    const employee = store.getEmployeeById(req.params.id);
+    if (!employee) throw new HttpError(404, 'Employee not found.');
+    requireCompanyRoles(req, employee.companyId, companyManagementRoles);
+    requireFieldEdit(req, employee.companyId, 'personal_ids');
+    const input = parseEmployeeFile(asRecord(req.body, 'body'));
+    res.status(201).json(withActor(req, () => store.employeeFiles.add(employee, input, actorOf(req), false)));
+  }));
+  app.get('/employee-files/:id/content', authMiddleware, handler((req, res) => {
+    const { file, employee } = fileOf(req);
+    requireCompanyAccess(req, employee.companyId);
+    requireFileReader(req, employee);
+    sendFile(res, store.employeeFiles.content(file.id)!, req.query.download !== undefined);
+  }));
+  app.put('/employee-files/:id/review', authMiddleware, handler((req, res) => {
+    const { file } = fileOf(req);
+    requireCompanyRoles(req, file.companyId, companyManagementRoles);
+    requireFieldEdit(req, file.companyId, 'personal_ids');
+    const body = asRecord(req.body, 'body');
+    const decision = enumValue(body.status, 'status', ['approved', 'rejected']) as 'approved' | 'rejected';
+    res.json(withActor(req, () => store.employeeFiles.review(file.id, decision, actorOf(req), optionalString(body.note))));
+  }));
+  app.delete('/employee-files/:id', authMiddleware, handler((req, res) => {
+    const { file } = fileOf(req);
+    requireCompanyRoles(req, file.companyId, companyManagementRoles);
+    requireFieldEdit(req, file.companyId, 'personal_ids');
+    store.employeeFiles.remove(file.id);
+    res.status(204).end();
+  }));
+
+  // My files: what HR keeps for me, and the ones I sent that wait for HR.
+  app.get('/me/employee-files', authMiddleware, handler((req, res) => {
+    res.json({ records: myRecords(req).map((e) => ({ ...recordView(e), files: store.employeeFiles.list(e.id) })) });
+  }));
+  app.post('/me/employee-files', authMiddleware, handler((req, res) => {
+    const body = asRecord(req.body, 'body');
+    const record = myRecord(req, body.employeeId);
+    const input = parseEmployeeFile(body);
+    res.status(201).json(withActor(req, () => store.employeeFiles.add(record, input, actorOf(req), true)));
+  }));
+  const myFile = (req: AuthedRequest) => {
+    const file = store.employeeFiles.get(req.params.id);
+    if (!file || !myRecords(req).some((e) => e.id === file.employeeId)) throw new HttpError(404, 'This is not one of your files.');
+    return file;
+  };
+  app.get('/me/employee-files/:id/content', authMiddleware, handler((req, res) => {
+    sendFile(res, store.employeeFiles.content(myFile(req).id)!, req.query.download !== undefined);
+  }));
+  app.delete('/me/employee-files/:id', authMiddleware, handler((req, res) => {
+    const file = myFile(req);
+    if (file.status !== 'pending') throw new HttpError(409, 'Only a file still waiting for HR can be taken back.');
+    store.employeeFiles.remove(file.id);
+    res.status(204).end();
   }));
 
   app.get('/companies/:companyId/leave-types', authMiddleware, handler((req, res) => {

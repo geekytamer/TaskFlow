@@ -112,6 +112,17 @@ test('own hours replace the company\'s; days before hiring are not counted', () 
   assert.equal(day(r, '2026-11-06').kind, 'absent', 'Friday is a working day for this person');
 });
 
+test('a short weekday: Thursday ends at 14:00, so leaving then is not early; own hours keep theirs', () => {
+  const rules = { ...DEFAULT_RULES, holidays: [], dayHours: { 4: { start: '08:00', end: '14:00' } } };
+  const r = work({ rules, records: [rec('2026-11-05', '08:00', '14:00'), rec('2026-11-04', '08:00', '14:00')] });
+  assert.equal(day(r, '2026-11-05').earlyMinutes, 0, 'Thursday 2026-11-05 ends at 14:00');
+  assert.equal(day(r, '2026-11-04').earlyMinutes, 180, 'Wednesday still ends at 17:00');
+  const field = work({ rules, person: { mode: 'field' } });
+  assert.equal(day(field, '2026-11-05').workedMinutes, 6 * 60 - 60);
+  const own = work({ rules, person: { mode: 'biometric', start: '08:00', end: '17:00', ownHours: true }, records: [rec('2026-11-05', '08:00', '14:00')] });
+  assert.equal(day(own, '2026-11-05').earlyMinutes, 180, 'their own hours have no short day');
+});
+
 // ─── Over HTTP, on every permissions engine ─────────────────────────────────
 
 let seq = 0;

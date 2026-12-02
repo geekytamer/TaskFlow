@@ -98,6 +98,8 @@ export const NOTIFY_KEYS: Readonly<Record<string, { key: string; min: Scope }>> 
   'whatsapp:read': { key: 'whatsapp.view', min: 'own' },
   // An expiring company paper: people who keep the documents.
   'documents:write': { key: 'documents.edit', min: 'own' },
+  // A person's file to review or expiring: people who keep the HR records.
+  'hr:write': { key: 'hr.edit', min: 'own' },
 };
 
 /**

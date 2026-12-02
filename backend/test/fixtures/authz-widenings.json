@@ -151,6 +151,7 @@
   "hr:delete": [
     "DELETE /attendance-permissions/:id",
     "DELETE /departments/:id",
+    "DELETE /employee-files/:id",
     "DELETE /employees/:id",
     "DELETE /leave-requests/:id",
     "DELETE /leave-types/:id"
@@ -162,9 +163,16 @@
     "GET /companies/:companyId/attendance/imports",
     "GET /companies/:companyId/attendance/summary"
   ],
+  "hr:read": [
+    "GET /companies/:companyId/employee-files",
+    "GET /employee-files/:id/content",
+    "GET /employees/:id/files"
+  ],
   "hr:write": [
+    "POST /employees/:id/files",
     "PUT /attendance-permissions/:id/status",
-    "PUT /companies/:companyId/attendance-settings"
+    "PUT /companies/:companyId/attendance-settings",
+    "PUT /employee-files/:id/review"
   ],
   "inventory:create": [
     "PATCH /deliveries/:id/status",
@@ -229,6 +237,10 @@
     "POST /companies/:companyId/invoice-templates",
     "POST /companies/:companyId/invoices/bulk-status",
     "POST /invoices/:id/intercompany-bill"
+  ],
+  "payroll:write": [
+    "POST /payroll-runs/:id/attendance-refresh",
+    "PUT /payroll-runs/:id/attendance-deductions"
   ],
   "projects:create": [
     "DELETE /project-templates/:id",
