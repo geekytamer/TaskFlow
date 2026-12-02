@@ -8180,6 +8180,28 @@ export function createServer(options: CreateServerOptions = {}) {
     }),
   );
 
+  // Payables filter "payment details saved": per bill, saved / none. Hidden
+  // entirely from whoever may not see payout details.
+  app.get(
+    '/companies/:companyId/finance/vendor-bills/payee-details',
+    authMiddleware,
+    handler((req, res) => {
+      requireCompanyRoles(req, req.params.companyId, companyManagementRoles);
+      if (!seesField(req, req.params.companyId, 'payout_details')) { res.json({ hidden: true, bills: {} }); return; }
+      res.json({ hidden: false, bills: store.vendorBillPayeeDetails(req.params.companyId) });
+    }),
+  );
+
+  // Receivables filter "sent to client": when each invoice was last emailed or sent by WhatsApp.
+  app.get(
+    '/companies/:companyId/invoices/sent',
+    authMiddleware,
+    handler((req, res) => {
+      requireCompanyRoles(req, req.params.companyId, companyManagementRoles);
+      res.json(store.invoiceSendTimes(req.params.companyId));
+    }),
+  );
+
   app.get(
     '/companies/:companyId/finance/vendor-bills',
     authMiddleware,

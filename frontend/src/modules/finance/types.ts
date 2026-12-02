@@ -535,6 +535,8 @@ export interface VendorBill {
   vendorName: string;
   supplierId?: string;
   purchaseOrderId?: string;
+  /** The campaign it was billed for (campaign deliverable bills). */
+  campaignId?: string;
   billNumber: string;
   referenceInvoiceNumber?: string;
   issueDate: Date;
