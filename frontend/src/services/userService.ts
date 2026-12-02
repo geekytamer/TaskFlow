@@ -103,3 +103,11 @@ export async function updateUser(
 export async function deleteUser(userId: string): Promise<void> {
   await apiFetch(`/users/${userId}`, { method: 'DELETE' });
 }
+
+/** Where a person works: one company, a whole group with one role, or not set (null). Super admin only. */
+export async function setWorkScope(
+  userId: string,
+  scope: { kind: 'company'; companyId: string } | { kind: 'group'; groupId: string; role: string } | null,
+): Promise<User> {
+  return apiFetch<User>(`/users/${encodeURIComponent(userId)}/work-scope`, { method: 'PUT', body: JSON.stringify({ scope }) });
+}

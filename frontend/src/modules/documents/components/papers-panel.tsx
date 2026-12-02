@@ -29,7 +29,7 @@ import { cellsOf, matchesPaper, PAPER_TYPES, paperState, type Paper } from '../l
 const MAX_BYTES = 20 * 1024 * 1024;
 
 export function PapersPanel() {
-  const { selectedCompany } = useCompany();
+  const { selectedCompany, companies } = useCompany();
   const { inTree, companyIds, companyName } = useCompanyScope();
   const { language } = useI18n();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
@@ -38,7 +38,9 @@ export function PapersPanel() {
   const skipOff = useModuleSkip();
   const skip = React.useMemo(() => skipOff('documents'), [skipOff]);
   const creatable = new Set(useCreateChoices(inTree ? 'documents.create' : ''));
-  const mayAdd = (id: string) => (inTree ? creatable.has(id) : can('documents.create'));
+  // A group with no register of its own has no papers: they belong to its companies.
+  const umbrella = (id: string) => Boolean(companies.find((c) => c.id === id)?.isUmbrella);
+  const mayAdd = (id: string) => !umbrella(id) && (inTree ? creatable.has(id) : can('documents.create'));
   const scopeKey = inTree ? companyIds.join(',') : selectedCompany?.id ?? '';
 
   const [papers, setPapers] = React.useState<Paper[] | null>(null);

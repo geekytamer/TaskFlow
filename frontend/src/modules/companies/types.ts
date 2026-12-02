@@ -20,6 +20,8 @@ export interface Company {
   disabledModules?: string[];
   /** A TaskFlow Academy practice company (only its trainee sees it). */
   isTraining?: boolean;
+  /** A group that only gathers its companies' registers: nothing legal is made in it. */
+  isUmbrella?: boolean;
   trainingOwnerUserId?: string;
   /** The company's own look in the app; absent = TaskFlow's. */
   branding?: CompanyBranding;

@@ -21,12 +21,16 @@ import { matchesSearch } from '@/lib/search-normalize';
 import { createEmployee, getEmployees, updateEmployee } from '@/services/hrService';
 import { getGroupPeople, removeFromGroup, setGroupAccess, type GroupPeople, type GroupPerson } from '@/services/groupPeopleService';
 import { employerAction } from '@/modules/groups/lib/employer';
+import { setWorkScope } from '@/services/userService';
+import { scopeFromValue, scopeLabel, scopeValue } from '@/lib/work-scope';
 
 const ROLES = ['Admin', 'Manager', 'Accountant', 'Employee'] as const;
 const ROLE_AR: Record<string, string> = { Admin: 'مدير النظام', Manager: 'مدير', Accountant: 'محاسب', Employee: 'موظف' };
 
 export function GroupPeoplePanel() {
-  const { selectedCompany } = useCompany();
+  const { selectedCompany, currentUser } = useCompany();
+  const superAdmin = Boolean(currentUser?.isSuperAdmin);
+  const [unsetOnly, setUnsetOnly] = React.useState(false);
   const { language } = useI18n();
   const ar = language === 'ar';
   const tr = (en: string, a: string) => (ar ? a : en);
@@ -72,7 +76,8 @@ export function GroupPeoplePanel() {
     return <div className="flex justify-center py-12"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" aria-label={tr('Loading', 'جارٍ التحميل')} /></div>;
   }
 
-  const people = data.people.filter((p) => matchesSearch(query, allNames(p), p.email));
+  const unset = data.people.filter((p) => !p.workScope).length;
+  const people = data.people.filter((p) => matchesSearch(query, allNames(p), p.email) && (!unsetOnly || !p.workScope));
 
   return (
     <div className="space-y-4">
@@ -83,9 +88,16 @@ export function GroupPeoplePanel() {
             `${data.people.length} شخصًا في ${data.companies.length} شركات. يظهر كل شخص مرة واحدة مع كل شركة يعمل فيها.`,
           )}
         </p>
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+        {superAdmin && (
+          <Button size="sm" variant={unsetOnly ? 'secondary' : 'outline'} aria-pressed={unsetOnly} onClick={() => setUnsetOnly((v) => !v)}>
+            {tr(`Where they work not set (${unset})`, `مكان العمل غير محدد (${unset})`)}
+          </Button>
+        )}
         <div className="relative sm:w-72">
           <Search className="absolute start-2.5 top-2.5 h-4 w-4 text-muted-foreground" aria-hidden="true" />
           <Input className="ps-8" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={tr('Find a person', 'ابحث عن شخص')} aria-label={tr('Find a person', 'ابحث عن شخص')} />
+        </div>
         </div>
       </div>
 
@@ -110,6 +122,27 @@ export function GroupPeoplePanel() {
                     ? tr(`Works for ${name(p.employer.companyId)}`, `يعمل لدى ${name(p.employer.companyId)}`)
                     : tr('No employer set — set one', 'لا جهة عمل — حدّدها')}
                 </button>
+                {superAdmin ? (
+                  <Select
+                    value={scopeValue(p.workScope)}
+                    onValueChange={(value) => act(`${p.id}:scope`, () => setWorkScope(p.id, scopeFromValue(value, groupId)), tr('Saved where they work', 'تم حفظ مكان العمل'))}
+                    disabled={busy !== null}
+                  >
+                    <SelectTrigger className="mt-1 h-7 w-full text-xs" aria-label={tr(`Where ${p.name} works`, `أين يعمل ${p.name}`)}>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="none">{tr('Not set yet (chooses the company)', 'غير محدد (يختار الشركة)')}</SelectItem>
+                      {ROLES.map((r) => <SelectItem key={r} value={`group:${r}`}>{tr(`Whole group · ${roleName(r)}`, `المجموعة كاملة · ${roleName(r)}`)}</SelectItem>)}
+                      {p.memberships.map((m) => <SelectItem key={m.companyId} value={`company:${m.companyId}`}>{tr(`${name(m.companyId)} only`, `${name(m.companyId)} فقط`)}</SelectItem>)}
+                      {p.workScope?.kind === 'company' && !p.memberships.some((m) => m.companyId === (p.workScope as { companyId: string }).companyId) && (
+                        <SelectItem value={scopeValue(p.workScope)}>{scopeLabel(p.workScope, name, tr, roleName)}</SelectItem>
+                      )}
+                    </SelectContent>
+                  </Select>
+                ) : p.workScope ? (
+                  <div className="mt-1 text-xs text-muted-foreground">{scopeLabel(p.workScope, name, tr, roleName)}</div>
+                ) : null}
               </div>
               <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
                 {p.memberships.map((m) => (

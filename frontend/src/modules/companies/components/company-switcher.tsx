@@ -22,6 +22,7 @@ import { useCompany } from '@/context/company-context';
 import { useI18n } from '@/context/i18n-context';
 import { useCompanyScope } from '@/context/company-scope-context';
 import { isGroupCompany, treeOrder } from '@/lib/company-tree';
+import { canOpen } from '@/lib/work-scope';
 import { CompanyMark } from './company-mark';
 
 /**
@@ -31,13 +32,15 @@ import { CompanyMark } from './company-mark';
  */
 export function CompanySwitcher() {
   const [open, setOpen] = useState(false);
-  const { companies, selectedCompany, setSelectedCompany } = useCompany();
+  const { companies: reachable, selectedCompany, setSelectedCompany, lockedCompanyId } = useCompany();
+  // Staff the super admin fixed to a company or the group don't switch (the practice company aside).
+  const companies = reachable.filter((c) => canOpen(lockedCompanyId, c));
   const { t, language } = useI18n();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
   const router = useRouter();
   const { isGroup } = useCompanyScope();
 
-  if (!selectedCompany) {
+  if (!selectedCompany || (lockedCompanyId && companies.length <= 1)) {
     return null;
   }
 

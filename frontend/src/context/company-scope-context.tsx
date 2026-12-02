@@ -20,6 +20,8 @@ const SCOPE_KEY = 'taskflow_scope_';
 const FILTER_KEY = 'taskflow_scope_filter_';
 
 interface CompanyScopeContextType {
+  /** Scope fixed by the super admin: no "whole group / this company" choice. */
+  locked: boolean;
   /** The selected company has companies under it. */
   isGroup: boolean;
   /** A group, shown whole: what group-aware pages check. */
@@ -65,7 +67,7 @@ const stored = (id: string, section: string): { scope: CompanyScope; filter: str
 };
 
 export function CompanyScopeProvider({ children }: { children: React.ReactNode }) {
-  const { companies, selectedCompany } = useCompany();
+  const { companies, selectedCompany, lockedCompanyId } = useCompany();
   const selectedId = selectedCompany?.id ?? null;
   // Each company's choice, read from storage the first time it is needed: a
   // switch never renders once with the previous company's scope or filter.
@@ -73,7 +75,9 @@ export function CompanyScopeProvider({ children }: { children: React.ReactNode }
   const section = sectionOf(usePathname() ?? '/');
   const key = selectedId ? `${selectedId}:${section}` : null;
   const current = selectedId && key ? chosen[key] ?? stored(selectedId, section) : { scope: 'tree' as CompanyScope, filter: [] as string[] };
-  const { scope, filter } = current;
+  // Staff fixed to the group always see the whole group: the choice is the super admin's.
+  const scope: CompanyScope = lockedCompanyId ? 'tree' : current.scope;
+  const { filter } = current;
   const choose = React.useCallback((k: string, patch: Partial<{ scope: CompanyScope; filter: string[] }>, base: { scope: CompanyScope; filter: string[] }) => {
     setChosen((prev) => ({ ...prev, [k]: { ...(prev[k] ?? base), ...patch } }));
   }, []);
@@ -85,6 +89,7 @@ export function CompanyScopeProvider({ children }: { children: React.ReactNode }
     // A remembered company that left the tree, or that I lost, is forgotten.
     const liveFilter = filter.filter((id) => treeCompanyIds.includes(id));
     return {
+      locked: Boolean(lockedCompanyId),
       isGroup,
       inTree: isGroup && scope === 'tree',
       section,
@@ -106,7 +111,7 @@ export function CompanyScopeProvider({ children }: { children: React.ReactNode }
       companyName: (id) => names.get(id) ?? id,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [companies, selectedId, key, scope, filter.join(','), choose]);
+  }, [companies, selectedId, key, scope, filter.join(','), choose, lockedCompanyId]);
 
   return <CompanyScopeContext.Provider value={value}>{children}</CompanyScopeContext.Provider>;
 }
@@ -116,7 +121,7 @@ export function useCompanyScope(): CompanyScopeContextType {
   if (!context) {
     // Above the provider (the login screen): one company, no scope.
     return {
-      isGroup: false, inTree: false, section: 'home', scope: 'self', setScope: () => {},
+      locked: false, isGroup: false, inTree: false, section: 'home', scope: 'self', setScope: () => {},
       companyIds: [], requestIds: [], treeCompanyIds: [], filter: [], setFilter: () => {}, companyName: (id) => id,
     };
   }

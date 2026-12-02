@@ -12,6 +12,7 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Switch } from '@/components/ui/switch';
 import { ImageUpload } from '@/components/ui/image-upload';
 import { useToast } from '@/hooks/use-toast';
 import { updateCompany } from '@/services/companyService';
@@ -36,12 +37,16 @@ export function EditCompanyDialog({
     name: '', website: '', address: '', logoUrl: undefined as string | undefined,
     legalName: '', taxNumber: '', registrationNumber: '', phone: '', email: '', city: '', country: '', taxDetails: '',
     disabledModules: [] as string[],
+    isUmbrella: false,
   });
   const [saving, setSaving] = React.useState(false);
   const { toast } = useToast();
-  const { t } = useI18n();
-  const { currentUser } = useCompany();
+  const { t, language } = useI18n();
+  const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
+  const { currentUser, companies } = useCompany();
   const isSuperAdmin = Boolean(currentUser?.isSuperAdmin);
+  // Only a group at the top can be a name over its companies' registers.
+  const topGroup = Boolean(company && !company.parentCompanyId && companies.some((c) => c.parentCompanyId === company.id));
 
   React.useEffect(() => {
     if (company) {
@@ -59,6 +64,7 @@ export function EditCompanyDialog({
         country: company.country || '',
         taxDetails: company.taxDetails || '',
         disabledModules: company.disabledModules ?? [],
+        isUmbrella: Boolean(company.isUmbrella),
       });
     }
   }, [company]);
@@ -82,6 +88,7 @@ export function EditCompanyDialog({
         taxDetails: form.taxDetails.trim(),
         // Only the platform administrator may send this; the server refuses anyone else.
         ...(isSuperAdmin ? { disabledModules: form.disabledModules } : {}),
+        ...(isSuperAdmin && (topGroup || company.isUmbrella) ? { isUmbrella: form.isUmbrella } : {}),
       });
       onSaved(updated);
       onOpenChange(false);
@@ -118,6 +125,20 @@ export function EditCompanyDialog({
             <div className="space-y-1"><Label>{t('companyEdit.country', 'Country')}</Label><Input value={form.country} onChange={(e) => setForm((c) => ({ ...c, country: e.target.value }))} /></div>
           </div>
           <div className="space-y-1"><Label>{t('companyEdit.taxDetails', 'Tax details')}</Label><Input value={form.taxDetails} onChange={(e) => setForm((c) => ({ ...c, taxDetails: e.target.value }))} /></div>
+          {isSuperAdmin && (topGroup || company?.isUmbrella) && (
+            <div className="flex items-start justify-between gap-4 rounded-md border p-3">
+              <div className="space-y-1">
+                <Label htmlFor="company-umbrella">{tr('Group with no register of its own', 'مجموعة بلا سجل تجاري خاص')}</Label>
+                <p className="text-xs text-muted-foreground">
+                  {tr(
+                    'It only gathers its companies. Quotes, invoices, contacts, stock and papers are made in one of its companies, never in the group.',
+                    'تجمع شركاتها فقط. عروض الأسعار والفواتير وجهات الاتصال والمخزون والأوراق تُسجَّل في إحدى شركاتها، لا في المجموعة.',
+                  )}
+                </p>
+              </div>
+              <Switch id="company-umbrella" checked={form.isUmbrella} onCheckedChange={(isUmbrella) => setForm((c) => ({ ...c, isUmbrella }))} />
+            </div>
+          )}
           {isSuperAdmin && (
             <CompanyModulesField
               value={form.disabledModules}
