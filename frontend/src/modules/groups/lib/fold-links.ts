@@ -50,3 +50,8 @@ export const dismissKey = <T extends { records: Array<{ id: string }> }>(s: T): 
 export function visibleSuggestions<T extends { records: Array<{ id: string }> }>(suggestions: T[], dismissed: ReadonlySet<string>): T[] {
   return suggestions.filter((s) => !dismissed.has(dismissKey(s)));
 }
+
+/** A catalogue row's lines: each company's copy with its own price and, for a stocked product, its own stock. */
+export function catalogueLines<T extends LinkedRow & { salePrice?: number | null; onHand?: number; tracksInventory?: boolean }>(folded: Folded<T>): Array<{ id: string; companyId: string; price: number | null; onHand: number | null }> {
+  return rowsOf(folded).map((r) => ({ id: r.id, companyId: r.companyId, price: r.salePrice ?? null, onHand: r.tracksInventory ? r.onHand ?? 0 : null }));
+}

@@ -13,9 +13,11 @@ test('pages that merge a whole group, settings and single records are not framed
 });
 
 test('every other page is shown once per company of the group', () => {
-  for (const path of ['/inventory', '/hr/employees', '/crm/pipeline', '/purchases/rfq']) {
+  for (const path of ['/inventory/counts', '/hr/employees', '/crm/pipeline', '/purchases/rfq']) {
     assert.equal(framePerCompany(path), true, path);
   }
+  // Inventory renders its own sections under one group catalogue.
+  assert.equal(framePerCompany('/inventory'), false);
 });
 
 test('the group with no register of its own gets no section on pages of legal records', () => {
