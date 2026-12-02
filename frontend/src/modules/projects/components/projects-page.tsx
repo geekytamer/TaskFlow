@@ -11,6 +11,8 @@ import { useI18n } from '@/context/i18n-context';
 import { usePermissions } from '@/context/permissions-context';
 import { ScopeBar } from '@/modules/groups/components/scope-bar';
 import { useCompanyScope } from '@/context/company-scope-context';
+import { CreateInCompany } from '@/modules/groups/components/company-picker';
+import { ClosedCompanies } from './closed-companies';
 
 export function ProjectsPage() {
   const { user } = useAuthGuard();
@@ -20,23 +22,28 @@ export function ProjectsPage() {
 
   return (
     <div className="flex h-full flex-col gap-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-3xl font-bold font-headline">{t('projects.title')}</h1>
           <p className="text-muted-foreground">
             {t('projects.subtitle')}
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <ScopeBar />
-          {user && canCreateProjects && !inTree && (
-            <div className="flex items-center gap-2" data-tutorial="projects-create-btn">
-              <ProjectFromTemplateSheet />
-              <CreateProjectSheet />
+        <div className="flex max-w-full flex-wrap items-center gap-2">
+          <ScopeBar className="max-w-full flex-wrap" />
+          {/* A whole group: asks which company the project goes to, among those that allow it. */}
+          {user && (inTree || canCreateProjects) && (
+            <div className="flex flex-wrap items-center gap-2" data-tutorial="projects-create-btn">
+              <CreateInCompany permission="projects.create">
+                <ProjectFromTemplateSheet />
+                <CreateProjectSheet />
+              </CreateInCompany>
             </div>
           )}
         </div>
       </div>
+
+      <ClosedCompanies path="/projects" />
 
       <div data-tutorial="projects-list"><ProjectList /></div>
 

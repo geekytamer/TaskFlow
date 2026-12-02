@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { dayKey, monthGrid, tasksByDay, weekStart, workload } from './task-planning';
+import { dayKey, mergeWeekReports, monthGrid, tasksByDay, weekStart, workload, type TaskWeekReport } from './task-planning';
 
 const task = (id: string, extra: Record<string, unknown> = {}) => ({
   id, title: id, status: 'To Do', assignedUserIds: ['u1'], estimateMinutes: null, loggedMinutes: 0, ...extra,
@@ -47,5 +47,34 @@ describe('task planning', () => {
     assert.equal(u1.weeks[0].unestimated, 1);
     assert.equal(u1.weeks[1].minutes, 120, 'half of a shared estimate');
     assert.equal(rows.find((r) => r.userId === 'u2')!.weeks[1].minutes, 120);
+  });
+
+  it('week report of a whole group: one line per person over every company, each task tagged with its company', () => {
+    const ref = (id: string) => ({ id, title: id, projectId: '' });
+    const report = (people: TaskWeekReport['people'], unassignedOpen = 0): TaskWeekReport => ({
+      weekStart: '2026-11-30T00:00:00.000Z', weekEnd: '2026-12-07T00:00:00.000Z', people,
+      totals: { done: 0, dueOpen: 0, overdue: 0, loggedMinutes: 0, unassignedOpen },
+    });
+    const merged = mergeWeekReports([
+      { companyId: 'A', report: report([
+        { userId: 'u1', name: 'Sara', done: [ref('a1')], dueOpen: [], overdue: [ref('a2')], loggedMinutes: 60 },
+        { userId: 'u2', name: 'Ali', done: [], dueOpen: [ref('a3')], overdue: [], loggedMinutes: 0 },
+      ], 1) },
+      { companyId: 'B', report: report([
+        { userId: 'u1', name: 'Sara', done: [ref('b1')], dueOpen: [ref('b2')], overdue: [], loggedMinutes: 30 },
+      ], 2) },
+    ]);
+    assert.deepEqual(merged.people.map((p) => p.name), ['Ali', 'Sara'], 'by name, as the server sorts');
+    const sara = merged.people.find((p) => p.userId === 'u1')!;
+    assert.deepEqual(sara.done.map((t) => [t.id, t.companyId]), [['a1', 'A'], ['b1', 'B']]);
+    assert.equal(sara.loggedMinutes, 90);
+    assert.deepEqual(merged.totals, { done: 2, dueOpen: 2, overdue: 1, loggedMinutes: 90, unassignedOpen: 3 });
+    assert.equal(merged.weekStart, '2026-11-30T00:00:00.000Z');
+  });
+
+  it('week report of nothing is an empty week, not a crash', () => {
+    const merged = mergeWeekReports([]);
+    assert.deepEqual(merged.people, []);
+    assert.equal(merged.totals.done, 0);
   });
 });
