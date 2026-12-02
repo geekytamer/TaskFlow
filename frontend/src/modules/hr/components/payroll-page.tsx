@@ -34,6 +34,7 @@ import { issuingCompanies } from '@/lib/umbrella';
 import { CompanyLabel } from '@/modules/groups/components/company-cell';
 import { MissingCompanies } from '@/modules/groups/components/missing-companies';
 import { useCompanyAccess } from '@/modules/groups/hooks/use-company-access';
+import { mergeMissing, openCompanies } from '../lib/open-companies';
 import { companiesToRun } from '../lib/my-hr';
 import { useApprovalStatuses } from '@/modules/approvals/hooks/use-approval-statuses';
 
@@ -170,7 +171,7 @@ export function PayrollPage() {
   const { toast } = useToast();
   const confirm = useConfirm();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
-  const { accessOf } = useCompanyAccess();
+  const { accessOf, answered, loading: accessLoading } = useCompanyAccess();
   const own = usePermissions();
   const canIn = React.useCallback(
     (companyId: string, key: string) => (inTree ? accessOf(companyId).can(key) : own.can(key)),
@@ -178,10 +179,17 @@ export function PayrollPage() {
   );
   // The group with no register of its own pays no one: never read or offered.
   const scopeKey = companyIds.join(',');
-  const payIds = React.useMemo(
+  const scopedIds = React.useMemo(
     () => issuingCompanies(inTree ? scopeKey.split(',').filter(Boolean) : selectedCompany ? [selectedCompany.id] : [], companies, 'payroll.view'),
     [inTree, scopeKey, selectedCompany, companies],
   );
+  // A company the person cannot open (a super admin outside it, a refusal, the module off) is named, never read, offered or counted.
+  const { open: payIds, closed } = React.useMemo(
+    () => (inTree ? openCompanies(scopedIds, '/hr/payroll', answered, accessOf) : { open: scopedIds, closed: [] as MissingCompany[] }),
+    [inTree, scopedIds, answered, accessOf],
+  );
+  // On a group, read once every company has answered, so no closed company is asked first.
+  const accessWait = inTree && accessLoading;
   const payKey = payIds.join(',');
   const createIds = payIds.filter((id) => canIn(id, 'payroll.create'));
 
@@ -194,6 +202,7 @@ export function PayrollPage() {
   const ticket = React.useRef(latest()).current;
 
   const load = React.useCallback(async () => {
+    if (accessWait) return;
     const ids = payKey.split(',').filter(Boolean);
     const mine = ticket.next();
     setLoading(true);
@@ -205,7 +214,7 @@ export function PayrollPage() {
     } finally {
       if (ticket.isCurrent(mine)) setLoading(false);
     }
-  }, [payKey, ticket, companyName]);
+  }, [accessWait, payKey, ticket, companyName]);
 
   React.useEffect(() => { void load(); }, [load]);
 
@@ -266,7 +275,7 @@ export function PayrollPage() {
         </p>
       </div>
 
-      {inTree && <MissingCompanies missing={missing} />}
+      {inTree && <MissingCompanies missing={mergeMissing(closed, missing)} />}
 
       <div className="flex flex-wrap items-end gap-3 rounded-lg border bg-card p-4">
         <div className="grid gap-1.5">

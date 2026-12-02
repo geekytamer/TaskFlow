@@ -39,6 +39,7 @@ import { issuingCompanies } from '@/lib/umbrella';
 import { CompanyLabel } from '@/modules/groups/components/company-cell';
 import { MissingCompanies } from '@/modules/groups/components/missing-companies';
 import { useCompanyAccess } from '@/modules/groups/hooks/use-company-access';
+import { mergeMissing, openCompanies } from '../lib/open-companies';
 
 const EMPLOYMENT_TYPES: EmploymentType[] = ['Full-time', 'Part-time', 'Contractor', 'Intern'];
 const STATUSES: EmployeeStatus[] = ['Active', 'On Leave', 'Terminated'];
@@ -77,16 +78,23 @@ export function EmployeesPage() {
   const [editingDept, setEditingDept] = React.useState<Department | null>(null);
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
   const own = usePermissions();
-  const { accessOf } = useCompanyAccess();
+  const { accessOf, answered, loading: accessLoading } = useCompanyAccess();
   // On one company its own permissions answer; on a group, each company's.
   const accessIn = (companyId: string) => (inTree ? accessOf(companyId) : own);
   const canIn = (companyId: string, key: string) => accessIn(companyId).can(key);
   // The group with no register of its own has no staff: never read or offered.
   const scopeKey = companyIds.join(',');
-  const hrIds = React.useMemo(
+  const scopedIds = React.useMemo(
     () => issuingCompanies(inTree ? scopeKey.split(',').filter(Boolean) : selectedCompany ? [selectedCompany.id] : [], companies, 'hr.view'),
     [inTree, scopeKey, selectedCompany, companies],
   );
+  // A company the person cannot open (a super admin outside it, a refusal, the module off) is named, never read, offered or counted.
+  const { open: hrIds, closed } = React.useMemo(
+    () => (inTree ? openCompanies(scopedIds, '/hr/employees', answered, accessOf) : { open: scopedIds, closed: [] as MissingCompany[] }),
+    [inTree, scopedIds, answered, accessOf],
+  );
+  // On a group, read once every company has answered, so no closed company is asked first.
+  const accessWait = inTree && accessLoading;
   const hrKey = hrIds.join(',');
   const [missing, setMissing] = React.useState<MissingCompany[]>([]);
   const readable = hrIds.filter((id) => !missing.some((m) => m.companyId === id));
@@ -112,6 +120,7 @@ export function EmployeesPage() {
   const [saving, setSaving] = React.useState(false);
 
   const load = React.useCallback(async () => {
+    if (accessWait) return;
     const ids = hrKey.split(',').filter(Boolean);
     const mine = ticket.next();
     setLoading(true);
@@ -129,7 +138,7 @@ export function EmployeesPage() {
     } finally {
       if (ticket.isCurrent(mine)) setLoading(false);
     }
-  }, [hrKey, ticket]);
+  }, [accessWait, hrKey, ticket]);
 
   React.useEffect(() => { void load(); }, [load]);
 
@@ -284,7 +293,7 @@ export function EmployeesPage() {
         )}
       </div>
 
-      {inTree && <MissingCompanies missing={missing} />}
+      {inTree && <MissingCompanies missing={mergeMissing(closed, missing)} />}
 
       {canManage && (
         <Card>
