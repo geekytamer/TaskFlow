@@ -15,7 +15,7 @@ const { makeTmpDir } = require('./helpers/tmp');
 
 const quiet = { info() {}, warn() {}, error() {} };
 const PASSWORD = 'correct horse battery';
-const POISON_STRINGS = ['OPP-NOTE-POISON', 'PROPOSAL-NOTE-POISON', '987654', 'probability', 'expectedRevenue', 'ownerUserId', 'rateCard', '4321'];
+const POISON_STRINGS = ['OPP-NOTE-POISON', 'PROPOSAL-NOTE-POISON', '987654', 'probability', 'expectedRevenue', 'ownerUserId', 'rateCard', '7654321'];
 
 const build = ({ ownerless = false } = {}) => {
   const dbPath = path.join(makeTmpDir('taskflow-portal-requests-'), 'taskflow.db');
@@ -34,7 +34,7 @@ const build = ({ ownerless = false } = {}) => {
   });
   const rival = store.createContact({ companyId: company.id, kind: 'Organization', name: 'Sidr Honey', roles: ['Client'], ownerUserId: manager.id });
   const lina = store.createContact({
-    companyId: company.id, kind: 'Person', name: 'Lina Haddad', roles: ['Influencer'], rateCardAmount: 4321,
+    companyId: company.id, kind: 'Person', name: 'Lina Haddad', roles: ['Influencer'], rateCardAmount: 7654321,
     influencerAccounts: [{ id: 'a', platform: 'Instagram', handle: '@lina.eats', followers: 184000 }],
   });
   const unlisted = store.createContact({ companyId: company.id, kind: 'Person', name: 'Unlisted One', roles: ['Influencer'] });
@@ -101,7 +101,7 @@ test('a submitted request becomes an opportunity for the account owner, with a f
   assert.match(opportunity.notes, /Khalas box/);
   assert.match(opportunity.notes, /Lina Haddad/);
   assert.match(opportunity.notes, /Omar Al Noor/, 'staff can see who asked');
-  assert.equal(opportunity.notes.includes('4321'), false, 'the brief never carries a rate');
+  assert.equal(opportunity.notes.includes('7654321'), false, 'the brief never carries a rate');
 
   const followups = ctx.store.listFollowupEntities(ctx.company.id, { entityType: 'opportunity', entityId: opportunity.id });
   assert.equal(followups.length, 1);
