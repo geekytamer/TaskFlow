@@ -16739,6 +16739,77 @@ export class DataStore {
     return copy;
   }
 
+  /**
+   * A quote copied into another company of the group (wave 3): a Draft there,
+   * with that company's number, its default template and the caller as
+   * salesperson. The client and each item become that company's linked copy;
+   * an item the caller may not add there keeps its text and price only.
+   * Permissions are decided by the caller and checked before any write.
+   */
+  copyQuotationTo(id: string, companyId: string, opts: {
+    mayCopyContact: boolean;
+    mayCopyItem: (item: InventoryItem) => boolean;
+    exchangeRate?: number;
+  }): { quote: Quotation; linesKeptAsText: number } {
+    const source = this.getQuotationById(id);
+    if (!source) throw new HttpError(404, 'Quotation not found.');
+    this.assertCopyTarget(source.companyId, companyId);
+    const target = this.getCompanyById(companyId)!;
+    const clientContact = (this.db.prepare('SELECT id FROM contacts WHERE clientId = ? OR id = ? ORDER BY clientId IS NULL LIMIT 1').get(source.clientId, source.clientId) as { id: string } | undefined)?.id;
+    if (!clientContact) throw new HttpError(400, 'This quote’s client can’t be added to another company.');
+    const linkedClient = this.linkedCopies('contact', clientContact).find((c) => c.companyId === companyId);
+    if (!linkedClient && !opts.mayCopyContact) throw new HttpError(403, `You can’t add the client to ${target.name}.`);
+
+    // Money: the quote's currency stays; a currency foreign to the target needs a rate to its base.
+    const sourceBase = this.getCompanyFinanceSettings(source.companyId).currencyCode;
+    const targetBase = this.getCompanyFinanceSettings(companyId).currencyCode;
+    const exchangeRate = source.currency === targetBase ? 1
+      : opts.exchangeRate ?? (sourceBase === targetBase ? source.exchangeRate : undefined);
+    if (exchangeRate === undefined) {
+      throw new HttpError(400, `This quote is in ${source.currency}: give the exchange rate to ${targetBase} for ${target.name}.`);
+    }
+
+    const trx = this.db.transaction(() => {
+      const contact = this.copyContactTo(clientContact, companyId);
+      if (!contact.roles?.includes('Client')) this.addContactRole(contact.id, companyId, 'Client', 'Quotation');
+      const clientId = this.ensureClientRowForContact(contact.id);
+      let linesKeptAsText = 0;
+      const items = source.items.map((line) => {
+        if (!line.inventoryItemId) return { ...line };
+        const item = this.getInventoryItemById(line.inventoryItemId);
+        const existing = item ? this.linkedCopies('item', item.id).find((c) => c.companyId === companyId) : undefined;
+        const copy = existing ? this.getInventoryItemById(existing.id)
+          : item && !item.archivedAt && opts.mayCopyItem(item) ? this.copyItemTo(item.id, companyId) : undefined;
+        if (copy) return { ...line, inventoryItemId: copy.id, sku: copy.sku };
+        linesKeptAsText += 1;
+        const { inventoryItemId: _item, sku: _sku, ...rest } = line;
+        return rest;
+      });
+      const issueDate = new Date();
+      const quote = this.createQuotation({
+        companyId, clientId, contactId: source.contactId === clientContact ? contact.id : undefined,
+        issueDate, validUntil: new Date(issueDate.getTime() + 30 * 86400000), items, taxRate: source.taxRate,
+        currency: source.currency, exchangeRate, notes: source.notes, language: source.language ?? null,
+        ownerUserId: this.currentActor?.userId,
+      });
+      const content = this.getDocumentContent('quote', source.id);
+      if (Object.keys(content).length) this.setDocumentContent(companyId, 'quote', quote.id, content);
+      const actor = this.currentActor;
+      this.createActivityEvent({
+        companyId: source.companyId, actorUserId: actor?.userId, actorName: actor?.name, entityType: 'quotation', entityId: source.id,
+        action: 'copied_to_company', summary: `Quotation ${source.quoteNumber} copied to ${target.name} as ${quote.quoteNumber}.`,
+        metadata: { companyId, quotationId: quote.id },
+      });
+      this.createActivityEvent({
+        companyId, actorUserId: actor?.userId, actorName: actor?.name, entityType: 'quotation', entityId: quote.id,
+        action: 'copied_from_company', summary: `Copied from ${this.getCompanyById(source.companyId)?.name ?? 'another group company'} quotation ${source.quoteNumber}.`,
+        metadata: { companyId: source.companyId, quotationId: source.id },
+      });
+      return { quote, linesKeptAsText };
+    });
+    return trx();
+  }
+
   deleteQuotation(id: string): void {
     // Its approval request goes with it, so nobody is asked to decide a document that is gone.
     this.forgetApproval('quotation', id);

@@ -81,7 +81,7 @@ const parseDocContent = (value: unknown): Record<string, unknown | null> | undef
 };
 
 export function registerQuotationRoutes(app: Express, ctx: RouteContext): void {
-  const { store, authMiddleware, requireCompanyRoles, withActor, ensureClientBelongsToCompany, parseSalesOrderItems, ensureSalesItemsBelongToCompany } = ctx;
+  const { store, authMiddleware, requireCompanyRoles, withActor, ensureClientBelongsToCompany, parseSalesOrderItems, ensureSalesItemsBelongToCompany, allowsKey, accessibleCompanyIds } = ctx;
 
   const quotationStatuses: QuotationStatus[] = ['Draft', 'Sent', 'Accepted', 'Declined', 'Expired'];
 
@@ -380,6 +380,20 @@ export function registerQuotationRoutes(app: Express, ctx: RouteContext): void {
     authMiddleware,
     handler((req, res) => {
       const quote = loadQuotation(req);
+      const body = req.body && typeof req.body === 'object' ? asRecord(req.body, 'body') : {};
+      const companyId = optionalString(body.companyId);
+      if (companyId && companyId !== quote.companyId) {
+        // Another company of the group (wave 3): create there, with that company's own client and items.
+        requireCompanyRoles(req, companyId, companyManagementRoles, 'sales.create');
+        const reach = accessibleCompanyIds(req.user!).includes(companyId) || Boolean(req.user?.isSuperAdmin);
+        const result = withActor(req, () => store.copyQuotationTo(quote.id, companyId, {
+          mayCopyContact: reach && allowsKey(req, companyId, 'contacts.create', companyManagementRoles),
+          mayCopyItem: (item) => reach && allowsKey(req, companyId, item.tracksInventory ? 'inventory.create' : 'sales.create', companyManagementRoles),
+          exchangeRate: optionalNumber(body.exchangeRate),
+        }));
+        res.status(201).json({ ...withContent(result.quote), linesKeptAsText: result.linesKeptAsText });
+        return;
+      }
       ensureSalesItemsBelongToCompany(quote.items.filter((i) => i.lineType !== 'section'), quote.companyId);
       const copy = asBadRequest(() => withActor(req, () => store.copyQuotation(quote.id)));
       res.status(201).json(withContent(copy));
