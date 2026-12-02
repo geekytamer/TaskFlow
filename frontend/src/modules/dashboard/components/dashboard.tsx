@@ -338,12 +338,13 @@ export function Dashboard() {
   // The period figures load on their own, so switching the period does not reload the page.
   React.useEffect(() => {
     const ticket = ++insightsRequest.current;
-    if (!selectedCompany) { setInsights(null); return; }
+    // A whole group shows GroupOverview: the group company's own figures are not asked for.
+    if (!selectedCompany || inTree) { setInsights(null); return; }
     setInsights((current) => (current && current.companyId === selectedCompany.id ? current : null));
     getDashboardInsights(selectedCompany.id, days)
       .then((data) => { if (ticket === insightsRequest.current) setInsights(data); })
       .catch(() => { if (ticket === insightsRequest.current) setInsights(null); });
-  }, [selectedCompany, days]);
+  }, [selectedCompany, days, inTree]);
 
   // The figures follow the company's changes, quietly (no spinner, last figures kept on a failed refresh).
   useLiveRefresh('*', async () => {
