@@ -43,6 +43,8 @@ const NO_MODULES: string[] = [];
 
 export interface TreeAccess {
   accessOf: (companyId: string) => Access;
+  /** The company has answered (its rights, or a refusal). */
+  answered: (companyId: string) => boolean;
   /** Some company has not answered yet (and may still). */
   loading: boolean;
   /** Some company could not be asked, and no more tries are coming. */
@@ -111,7 +113,8 @@ export function useTreeAccess(enabled: boolean): TreeAccess {
     };
   }, [known, companies]);
   const loading = key !== '' && !gaveUp && unanswered(known, key.split(',')).length > 0;
-  return { accessOf, loading, failed: key !== '' && gaveUp };
+  const answered = React.useCallback((id: string) => id in known, [known]);
+  return { accessOf, answered, loading, failed: key !== '' && gaveUp };
 }
 
 /** The same on any page: one company open answers from the permissions context, with no extra requests. */
@@ -120,5 +123,6 @@ export function useCompanyAccess(): TreeAccess {
   const own = usePermissions();
   const tree = useTreeAccess(inTree);
   const ownOf = React.useCallback(() => own as Access, [own]);
-  return inTree ? tree : { accessOf: ownOf, loading: own.loading, failed: own.error };
+  const ownAnswered = React.useCallback(() => own.ready, [own.ready]);
+  return inTree ? tree : { accessOf: ownOf, answered: ownAnswered, loading: own.loading, failed: own.error };
 }
