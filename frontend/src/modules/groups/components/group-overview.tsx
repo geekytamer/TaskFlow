@@ -20,7 +20,8 @@ import { useCompanyScope } from '@/context/company-scope-context';
 import { useI18n } from '@/context/i18n-context';
 import { CurrencyAmount } from '@/lib/currency';
 import { cn } from '@/lib/utils';
-import { getGroupDashboardPayload, type GroupDashboard } from '@/services/dashboardService';
+import type { GroupDashboard, GroupMyWork } from '@/services/dashboardService';
+import { MyWorkStrip } from './my-work-strip';
 import { ScopeBar } from './scope-bar';
 
 /** The columns a group is read by, in the order an owner asks about them. */
@@ -32,8 +33,14 @@ const COLUMNS: Array<{ metricId: string; en: string; ar: string; money?: boolean
   { metricId: 'low-stock-items', en: 'Low stock', ar: 'مخزون منخفض', bad: true },
 ];
 
-export function GroupOverview() {
-  const { inTree, companyIds, requestIds, companyName } = useCompanyScope();
+export function GroupOverview({ data, loading, myWork }: {
+  /** The group's dashboard, loaded by the page (dashboard.tsx). */
+  data: GroupDashboard | null;
+  loading: boolean;
+  /** The reader's own work across the same companies, shown on top. */
+  myWork: GroupMyWork | null;
+}) {
+  const { inTree, companyIds, companyName } = useCompanyScope();
   const { companies, selectedCompany, setSelectedCompany, lockedCompanyId: lockedId } = useCompany();
   // Staff fixed to this group stay in it.
   const lockedCompanyId = lockedId && lockedId === selectedCompany?.id ? lockedId : undefined;
@@ -41,32 +48,7 @@ export function GroupOverview() {
   const { language } = useI18n();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
   const router = useRouter();
-  const [data, setData] = React.useState<GroupDashboard | null>(null);
-  const [loading, setLoading] = React.useState(true);
   const [sortBy, setSortBy] = React.useState<string | null>(null);
-
-  const groupId = group?.id ?? null;
-  const filterKey = requestIds.join(',');
-
-  React.useEffect(() => {
-    if (!groupId) return;
-    let active = true;
-    setLoading(true);
-    getGroupDashboardPayload(groupId, requestIds)
-      .then((rolled) => {
-        if (active) setData(rolled);
-      })
-      .catch(() => {
-        if (active) setData(null);
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [groupId, filterKey]);
 
   if (!group) return null;
 
@@ -142,6 +124,8 @@ export function GroupOverview() {
         </div>
         <ScopeBar />
       </div>
+
+      {myWork && myWork.companies.length > 0 && <MyWorkStrip myWork={myWork} />}
 
       {loading && !data && (
         <div className="space-y-3" aria-busy="true" aria-label={tr('Loading', 'جارٍ التحميل')}>

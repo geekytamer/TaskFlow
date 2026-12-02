@@ -26,7 +26,7 @@ const METRIC_ROUTES: Record<string, string> = {
 import { useCompany } from '@/context/company-context';
 import { useI18n } from '@/context/i18n-context';
 import { displayName } from '@/lib/display-name';
-import { getDashboardInsights, getDashboardPayload, type DashboardInsights, type InsightPeriod } from '@/services/dashboardService';
+import { getDashboardInsights, getDashboardPayload, getGroupDashboardPayload, groupDashboardMode, type DashboardInsights, type GroupDashboard, type InsightPeriod } from '@/services/dashboardService';
 import { useCompanyScope } from '@/context/company-scope-context';
 import { ScopeBar } from '@/modules/groups/components/scope-bar';
 import { GroupOverview } from '@/modules/groups/components/group-overview';
@@ -188,6 +188,48 @@ function localizeDashboardText(text: string, language: 'en' | 'ar'): string {
   return text;
 }
 
+/** The payload with the server's English labels in the reader's language. */
+function localizePayload(payload: DashboardPayload | null, language: 'en' | 'ar'): DashboardPayload | null {
+  if (!payload || language !== 'ar') return payload;
+  return {
+    ...payload,
+    metrics: payload.metrics.map((metric) => ({
+      ...metric,
+      label: localizeDashboardText(metric.label, language),
+      detail: metric.detail ? localizeDashboardText(metric.detail, language) : metric.detail,
+    })),
+    charts: payload.charts.map((chart) => ({
+      ...chart,
+      title: localizeDashboardText(chart.title, language),
+      description: chart.description
+        ? localizeDashboardText(chart.description, language)
+        : chart.description,
+      series: chart.series.map((series) => ({
+        ...series,
+        label: localizeDashboardText(series.label, language),
+      })),
+      data: chart.data.map((data) => ({
+        ...data,
+        label: localizeDashboardText(data.label, language),
+      })),
+    })),
+    alerts: payload.alerts.map((alert) => ({
+      ...alert,
+      title: localizeDashboardText(alert.title, language),
+      detail: localizeDashboardText(alert.detail, language),
+    })),
+    quickActions: payload.quickActions.map((action) => ({
+      ...action,
+      label: localizeDashboardText(action.label, language),
+    })),
+    activity: payload.activity.map((item) => ({
+      ...item,
+      title: localizeDashboardText(item.title, language),
+      detail: localizeDashboardText(item.detail, language),
+    })),
+  };
+}
+
 function localizeRole(role: string, language: 'en' | 'ar') {
   if (language !== 'ar') return role;
   const map: Record<string, string> = {
@@ -294,14 +336,13 @@ function ChartRenderer({ chart, tr }: { chart: DashboardChart; tr: (en: string, 
 }
 
 export function Dashboard() {
-  const { selectedCompany, currentUser } = useCompany();
+  const { selectedCompany } = useCompany();
   const { language } = useI18n();
   const [days, setDays] = React.useState<InsightPeriod>(30);
   const [insights, setInsights] = React.useState<DashboardInsights | null>(null);
   const [pulse, setPulse] = React.useState(0);
   // Only the latest request for the current company and period may land.
   const insightsRequest = React.useRef(0);
-  const { currencyCode } = useCompanyCurrency();
   const { inTree } = useCompanyScope();
   const [payload, setPayload] = React.useState<DashboardPayload | null>(null);
   const [loading, setLoading] = React.useState(true);
@@ -359,46 +400,7 @@ export function Dashboard() {
     if (data || fresh) setPulse((n) => n + 1);
   });
 
-  const localizedPayload = React.useMemo(() => {
-    if (!payload || language !== 'ar') return payload;
-    return {
-      ...payload,
-      metrics: payload.metrics.map((metric) => ({
-        ...metric,
-        label: localizeDashboardText(metric.label, language),
-        detail: metric.detail ? localizeDashboardText(metric.detail, language) : metric.detail,
-      })),
-      charts: payload.charts.map((chart) => ({
-        ...chart,
-        title: localizeDashboardText(chart.title, language),
-        description: chart.description
-          ? localizeDashboardText(chart.description, language)
-          : chart.description,
-        series: chart.series.map((series) => ({
-          ...series,
-          label: localizeDashboardText(series.label, language),
-        })),
-        data: chart.data.map((data) => ({
-          ...data,
-          label: localizeDashboardText(data.label, language),
-        })),
-      })),
-      alerts: payload.alerts.map((alert) => ({
-        ...alert,
-        title: localizeDashboardText(alert.title, language),
-        detail: localizeDashboardText(alert.detail, language),
-      })),
-      quickActions: payload.quickActions.map((action) => ({
-        ...action,
-        label: localizeDashboardText(action.label, language),
-      })),
-      activity: payload.activity.map((item) => ({
-        ...item,
-        title: localizeDashboardText(item.title, language),
-        detail: localizeDashboardText(item.detail, language),
-      })),
-    };
-  }, [payload, language]);
+  const localizedPayload = React.useMemo(() => localizePayload(payload, language), [payload, language]);
 
   if (!selectedCompany) {
     return (
@@ -408,7 +410,7 @@ export function Dashboard() {
     );
   }
 
-  if (inGroup) return <GroupOverview />;
+  if (inGroup) return <GroupDashboardScreen />;
 
   if (loading) {
     return (
@@ -429,7 +431,108 @@ export function Dashboard() {
     );
   }
 
-  const { role, scope, metrics, charts, alerts, activity, quickActions } = localizedPayload;
+  return (
+    <DashboardView
+      payload={localizedPayload}
+      insights={insights && insights.companyId === selectedCompany.id ? insights : null}
+      days={days}
+      onDays={setDays}
+      pulse={pulse}
+    />
+  );
+}
+
+/**
+ * A whole group's dashboard. Someone with a company-wide view in some of its
+ * companies gets the group overview, with their own work on top; someone with
+ * none (a group employee) gets their own work, merged across the companies.
+ */
+function GroupDashboardScreen() {
+  const { selectedCompany } = useCompany();
+  const { inTree, requestIds } = useCompanyScope();
+  const { language } = useI18n();
+  const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
+  const [days, setDays] = React.useState<InsightPeriod>(30);
+  const [data, setData] = React.useState<GroupDashboard | null>(null);
+  const [loading, setLoading] = React.useState(true);
+  const [pulse, setPulse] = React.useState(0);
+  // Only the newest answer lands: a slow one for the previous filter or period is dropped.
+  const request = React.useRef(0);
+  const groupId = inTree ? selectedCompany?.id ?? null : null;
+  const filterKey = requestIds.join(',');
+
+  const load = React.useCallback(async (quiet: boolean) => {
+    if (!groupId) return;
+    const ticket = ++request.current;
+    if (!quiet) setLoading(true);
+    try {
+      const rolled = await getGroupDashboardPayload(groupId, filterKey ? filterKey.split(',') : [], days);
+      if (ticket !== request.current) return;
+      setData(rolled);
+      if (quiet) setPulse((n) => n + 1);
+    } catch {
+      // A failed quiet refresh keeps the last figures.
+      if (ticket === request.current && !quiet) setData(null);
+    } finally {
+      if (ticket === request.current) setLoading(false);
+    }
+  }, [groupId, filterKey, days]);
+
+  React.useEffect(() => { void load(false); }, [load]);
+  useLiveRefresh('*', () => load(true));
+
+  const mine = React.useMemo(() => localizePayload(data?.mine?.payload ?? null, language), [data, language]);
+
+  if (groupDashboardMode(data) === 'my-work' && data?.mine && mine) {
+    const { companies, missing } = data.mine;
+    return (
+      <DashboardView
+        payload={mine}
+        insights={data.mine.insights}
+        days={days}
+        onDays={setDays}
+        pulse={pulse}
+        group={
+          <p className="flex flex-wrap items-center gap-x-1 text-sm text-muted-foreground">
+            <span>
+              {tr(
+                `Your tasks from ${companies.length} ${companies.length === 1 ? 'company' : 'companies'} of the group, together.`,
+                `مهامك من ${companies.length} ${companies.length === 1 ? 'شركة' : 'شركات'} في المجموعة، مجتمعة.`,
+              )}
+            </span>
+            {missing.length > 0 && (
+              <span>
+                {tr(
+                  `Not counted: ${missing.map((c) => c.name).join(', ')} — you can't open it.`,
+                  `غير محتسب: ${missing.map((c) => c.name).join('، ')} — لا يمكنك فتحها.`,
+                )}
+              </span>
+            )}
+          </p>
+        }
+      />
+    );
+  }
+  return <GroupOverview data={data} loading={loading} myWork={data?.mine ?? null} />;
+}
+
+/**
+ * The dashboard itself, from a payload: a company's, or one person's own work
+ * merged across a group (`group` then carries the note on what it covers).
+ */
+function DashboardView({ payload, insights, days, onDays, pulse, group }: {
+  payload: DashboardPayload;
+  insights: DashboardInsights | null;
+  days: InsightPeriod;
+  onDays: (days: InsightPeriod) => void;
+  pulse: number;
+  group?: React.ReactNode;
+}) {
+  const { currentUser } = useCompany();
+  const { language } = useI18n();
+  const { currencyCode } = useCompanyCurrency();
+  const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
+  const { role, scope, metrics, charts, alerts, activity, quickActions } = payload;
   const hour = new Date().getHours();
   const firstName = displayName(currentUser, language).split(' ')[0] ?? '';
   const greeting = hour < 12 ? tr('Good morning', 'صباح الخير') : hour < 18 ? tr('Good afternoon', 'مساء الخير') : tr('Good evening', 'مساء النور');
@@ -463,7 +566,7 @@ export function Dashboard() {
           </p>
         </div>
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-          <Tabs value={String(days)} onValueChange={(v) => setDays(Number(v) as InsightPeriod)}>
+          <Tabs value={String(days)} onValueChange={(v) => onDays(Number(v) as InsightPeriod)}>
             <TabsList>
               <TabsTrigger value="30">{tr('30 days', '30 يوم')}</TabsTrigger>
               <TabsTrigger value="90">{tr('90 days', '90 يوم')}</TabsTrigger>
@@ -498,9 +601,12 @@ export function Dashboard() {
         </div>
       )}
 
-      <OnboardingChecklist />
+      {/* Setting a company up is done in a company, not across a group. */}
+      {!group && <OnboardingChecklist />}
 
-      {insights && insights.companyId === selectedCompany.id && <DashboardInsightsView data={insights} tr={tr} language={language} />}
+      {group}
+
+      {insights && <DashboardInsightsView data={insights} tr={tr} language={language} />}
 
       {metrics.length > 0 && (
         <section className="tf-rise space-y-2" style={{ animationDelay: '320ms' }} data-tutorial="dash-primary-metric">
