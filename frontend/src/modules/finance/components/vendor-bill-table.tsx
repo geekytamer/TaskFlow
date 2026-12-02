@@ -52,6 +52,7 @@ import {
   getPurchaseOrderPayables,
   getVendorBillPayments,
   getVendorBills,
+  getVendorBillPayeeDetails,
   getVendorBillDocument,
   setVendorBillTemplate,
   downloadVendorBillPdf,
@@ -73,6 +74,11 @@ import { downloadCsv } from '@/modules/finance/lib/csv';
 import Link from 'next/link';
 import { RecordSupportPanel } from '@/modules/shared/components/record-support-panel';
 import { VendorBillPayeeCard } from './vendor-bill-payee';
+import { BASE_FILTERS, DocFilterBar, FilterSelect, useUrlFilters } from './doc-filter-bar';
+import { inPeriod, isOpenDoc, isPartlyPaid, matchesDue, periodRange, type DueFilter, type PeriodFilter } from '../lib/doc-filters';
+import { getCampaigns, type CrmCampaign } from '@/services/crmService';
+
+const AP_FILTERS = { ...BASE_FILTERS, status: 'all', source: 'all', payout: 'all' };
 import { VendorBillDocument } from './vendor-bill-document';
 import type { VendorBillDocumentPayload } from '@/services/financeService';
 import { SectionToolbar } from '@/modules/operations/components/section-toolbar';
@@ -133,7 +139,7 @@ function BillSourceCell({ bill }: { bill: VendorBill }) {
 export function VendorBillTable() {
   const { selectedCompany, companies } = useCompany();
   const { companyName } = useCompanyScope();
-  const { key: scopeKey, inTree, only, read } = useAcross();
+  const { key: scopeKey, ids: scopeIds, inTree, only, read } = useAcross();
   const { accessOf } = useCompanyAccess();
   const { currencyOf, amount, money, baseCurrency } = useRowMoney();
   const skipOff = useModuleSkip();
@@ -198,7 +204,13 @@ export function VendorBillTable() {
   const [purchasePayables, setPurchasePayables] = React.useState<AcrossRow<PurchaseOrderPayableSummary>[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [search, setSearch] = React.useState('');
-  const [statusFilter, setStatusFilter] = React.useState<'all' | VendorBillStatus>('all');
+  const filters = useUrlFilters('ap_', AP_FILTERS);
+  const fv = filters.values;
+  const statusFilter = fv.status as 'all' | VendorBillStatus;
+  const setStatusFilter = (value: 'all' | VendorBillStatus) => filters.set('status', value);
+  /** Per bill: its payee has payment details saved or not (absent: no payee found). */
+  const [payeeDetails, setPayeeDetails] = React.useState<{ hidden: boolean; bills: Record<string, 'saved' | 'none'> }>({ hidden: true, bills: {} });
+  const [campaigns, setCampaigns] = React.useState<CrmCampaign[]>([]);
   const [openCreate, setOpenCreate] = React.useState(false);
   /** The draft bill being edited in the create dialog; null when creating. */
   const [editingBill, setEditingBill] = React.useState<VendorBill | null>(null);
@@ -289,6 +301,28 @@ export function VendorBillTable() {
     load();
   }, [load]);
 
+  // Filter data, following the list. A company that can't be read adds nothing;
+  // payment details are hidden only when no company in view shows them.
+  React.useEffect(() => {
+    let live = true;
+    Promise.allSettled(scopeIds.map((id) => getVendorBillPayeeDetails(id))).then((results) => {
+      if (!live) return;
+      const ok = results.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []));
+      setPayeeDetails({
+        hidden: ok.every((r) => r.hidden),
+        bills: Object.assign({}, ...ok.map((r) => r.bills)),
+      });
+    });
+    return () => { live = false; };
+  }, [scopeIds, bills]);
+  React.useEffect(() => {
+    let live = true;
+    read((id) => getCampaigns(id, true), skipOff('campaigns'))
+      .then((data) => { if (live) setCampaigns(data.rows); })
+      .catch(() => { if (live) setCampaigns([]); });
+    return () => { live = false; };
+  }, [read, skipOff]);
+
   const accountNameMap = React.useMemo(() => {
     const map = new Map<string, string>();
     accounts.forEach((account) => map.set(account.id, `${account.code} - ${account.name}`));
@@ -315,11 +349,21 @@ export function VendorBillTable() {
 
   const filteredBills = React.useMemo(() => {
     const query = search.trim().toLowerCase();
+    const range = periodRange(fv.period as PeriodFilter, fv.from, fv.to);
 
     return bills.filter((bill) => {
       if (statusFilter !== 'all' && bill.status !== statusFilter) {
         return false;
       }
+      const open = isOpenDoc(bill.status, bill.outstandingAmount);
+      if (!matchesDue(fv.due as DueFilter, bill.dueDate, open)) return false;
+      if (!inPeriod(range, bill.issueDate)) return false;
+      if (fv.party && (bill.vendorName ?? '').trim().toLowerCase() !== fv.party) return false;
+      if (fv.campaign && bill.campaignId !== fv.campaign) return false;
+      if (fv.partial === '1' && !isPartlyPaid(bill.paidAmount, bill.outstandingAmount)) return false;
+      if (fv.source !== 'all' && (bill.source?.type ?? 'manual') !== fv.source) return false;
+      if (fv.payout === 'saved' && payeeDetails.bills[bill.id] !== 'saved') return false;
+      if (fv.payout === 'none' && payeeDetails.bills[bill.id] === 'saved') return false;
 
       if (!query) {
         return true;
@@ -334,7 +378,21 @@ export function VendorBillTable() {
         inTree ? companyName(bill.companyId) : '',
       ].some((value) => value.toLowerCase().includes(query));
     });
-  }, [bills, purchaseOrderMap, search, statusFilter, inTree, companyName]);
+  }, [bills, purchaseOrderMap, search, statusFilter, fv, payeeDetails, inTree, companyName]);
+
+  // Choices for the filters: only what the list has.
+  const partyOptions = React.useMemo(() => {
+    const seen = new Map<string, string>();
+    for (const bill of bills) {
+      const name = (bill.vendorName ?? '').trim();
+      if (name) seen.set(name.toLowerCase(), name);
+    }
+    return [...seen].map(([value, label]) => ({ value, label })).sort((a, b) => a.label.localeCompare(b.label));
+  }, [bills]);
+  const campaignOptions = React.useMemo(() => {
+    const used = new Set(bills.map((b) => b.campaignId).filter(Boolean));
+    return campaigns.filter((c) => used.has(c.id)).map((c) => ({ value: c.id, label: c.name })).sort((a, b) => a.label.localeCompare(b.label));
+  }, [bills, campaigns]);
 
   // A draft is not owed yet.
   const outstanding = React.useMemo(
@@ -359,7 +417,7 @@ export function VendorBillTable() {
       void openPreview({ id } as VendorBill);
       return;
     }
-    setStatusFilter('all');
+    filters.reset();
     setSearch(bill.billNumber);
     void openPreview(bill);
   }, [bills, loading]);
@@ -917,6 +975,41 @@ export function VendorBillTable() {
           </>
         )}
       />
+      <div className="flex flex-wrap items-center gap-2">
+      <DocFilterBar
+        filters={filters}
+        partyLabel={tr('Vendor / influencer', 'المورد / المؤثر')}
+        partyOptions={partyOptions}
+        campaignOptions={campaignOptions}
+        extra={(
+          <>
+            <FilterSelect
+              label={tr('Source', 'المصدر')}
+              value={fv.source}
+              onChange={(v) => filters.set('source', v)}
+              options={[
+                { value: 'all', label: tr('Any source', 'كل المصادر') },
+                { value: 'campaign_deliverable', label: tr('From a campaign', 'من حملة') },
+                { value: 'purchase_order', label: tr('From a purchase order', 'من أمر شراء') },
+                { value: 'manual', label: tr('Entered by hand', 'يدوية') },
+              ]}
+            />
+            {!payeeDetails.hidden && (
+              <FilterSelect
+                label={tr('Payment details', 'بيانات الدفع')}
+                value={fv.payout}
+                onChange={(v) => filters.set('payout', v)}
+                options={[
+                  { value: 'all', label: tr('Either', 'الكل') },
+                  { value: 'saved', label: tr('Bank details saved', 'بياناته البنكية محفوظة') },
+                  { value: 'none', label: tr('No bank details', 'بدون بيانات بنكية') },
+                ]}
+              />
+            )}
+          </>
+        )}
+      />
+      </div>
 
       <div className="rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50 dark:bg-blue-500/10 px-3 py-2 text-sm text-blue-900 dark:text-blue-300">
         {t('vendorBills.helperText')} <span className="font-medium">{t('vendorBills.helperRecordPayment')}</span>{t('vendorBills.helperTextSuffix')}

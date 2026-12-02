@@ -45,6 +45,7 @@ import {
   downloadInvoicePdf,
   createCreditNote,
   getInvoices,
+  getInvoiceSendTimes,
   getInvoiceTemplates,
   getPayments,
   updateInvoiceStatus,
@@ -73,6 +74,10 @@ import { SendDocumentDialog } from '@/modules/whatsapp/components/send-document-
 import { useLiveRefresh } from '@/lib/live';
 import { ApprovalChip } from '@/modules/approvals/components/approval-chip';
 import { useApprovalStatuses } from '@/modules/approvals/hooks/use-approval-statuses';
+import { BASE_FILTERS, DocFilterBar, FilterSelect, useUrlFilters } from './doc-filter-bar';
+import { inPeriod, isOpenDoc, isPartlyPaid, matchesDue, periodRange, type DueFilter, type PeriodFilter } from '../lib/doc-filters';
+
+const AR_FILTERS = { ...BASE_FILTERS, status: 'all', currency: '', sent: 'all' };
 
 /**
  * A company's invoices; with a whole group open, every company's in one list.
@@ -81,7 +86,7 @@ import { useApprovalStatuses } from '@/modules/approvals/hooks/use-approval-stat
 export function InvoiceTable() {
   const { selectedCompany, companies } = useCompany();
   const { companyName } = useCompanyScope();
-  const { key: scopeKey, inTree, only, read } = useAcross();
+  const { key: scopeKey, ids: scopeIds, inTree, only, read } = useAcross();
   const { accessOf } = useCompanyAccess();
   const { currencyOf, amountIn, money, baseCurrency } = useRowMoney();
   const skipOff = useModuleSkip();
@@ -99,7 +104,12 @@ export function InvoiceTable() {
   const [editingInvoice, setEditingInvoice] = React.useState<Invoice | null>(null);
   const [isEditSheetOpen, setIsEditSheetOpen] = React.useState(false);
   const [search, setSearch] = React.useState('');
-  const [statusFilter, setStatusFilter] = React.useState<'all' | InvoiceStatus>('all');
+  const filters = useUrlFilters('ar_', AR_FILTERS);
+  const fv = filters.values;
+  const statusFilter = fv.status as 'all' | InvoiceStatus;
+  const setStatusFilter = (value: 'all' | InvoiceStatus) => filters.set('status', value);
+  /** When each invoice last went to the client (email / WhatsApp), for the "sent" filter. */
+  const [sentTimes, setSentTimes] = React.useState<Record<string, { at: string; via: 'email' | 'whatsapp' }>>({});
   const [paymentDialog, setPaymentDialog] = React.useState<{ open: boolean; invoice?: Invoice }>({ open: false });
   const [previewInvoice, setPreviewInvoice] = React.useState<Invoice | null>(null);
   const [pdfPending, setPdfPending] = React.useState(false);
@@ -175,6 +185,17 @@ export function InvoiceTable() {
     fetchData();
   }, [fetchData]);
 
+  // Follows the list: a send just made shows once the list reloads. A company
+  // that can't be read just has no sends listed.
+  React.useEffect(() => {
+    let live = true;
+    Promise.allSettled(scopeIds.map((id) => getInvoiceSendTimes(id))).then((results) => {
+      if (!live) return;
+      setSentTimes(Object.assign({}, ...results.map((r) => (r.status === 'fulfilled' ? r.value : {}))));
+    });
+    return () => { live = false; };
+  }, [scopeIds, invoices]);
+
   const getClientName = (clientId: string, contactId?: string) => {
     return clients.find(c => c.id === clientId || c.id === contactId)?.name || tr('N/A', 'غير متاح');
   };
@@ -249,11 +270,21 @@ export function InvoiceTable() {
 
   const filteredInvoices = React.useMemo(() => {
     const query = search.trim().toLowerCase();
+    const range = periodRange(fv.period as PeriodFilter, fv.from, fv.to);
 
     return invoices.filter((invoice) => {
       if (statusFilter !== 'all' && invoice.status !== statusFilter) {
         return false;
       }
+      const open = isOpenDoc(invoice.status, invoice.outstandingAmount);
+      if (!matchesDue(fv.due as DueFilter, invoice.dueDate, open)) return false;
+      if (!inPeriod(range, invoice.issueDate)) return false;
+      if (fv.party && getClientName(invoice.clientId, invoice.contactId).trim().toLowerCase() !== fv.party) return false;
+      if (fv.campaign && invoice.campaignId !== fv.campaign) return false;
+      if (fv.partial === '1' && !isPartlyPaid(invoice.paidAmount, invoice.outstandingAmount)) return false;
+      if (fv.currency && (invoice.currency || currencyOf(invoice.companyId) || '') !== fv.currency) return false;
+      if (fv.sent === 'sent' && !sentTimes[invoice.id]) return false;
+      if (fv.sent === 'not-sent' && (invoice.status === 'Draft' || sentTimes[invoice.id])) return false;
 
       if (!query) {
         return true;
@@ -271,7 +302,25 @@ export function InvoiceTable() {
         inTree ? companyName(invoice.companyId) : '',
       ].some((value) => value.toLowerCase().includes(query));
     });
-  }, [invoices, search, statusFilter, tasks, clients, campaigns, inTree, companyName]);
+  }, [invoices, search, statusFilter, fv, sentTimes, currencyOf, tasks, clients, campaigns, inTree, companyName]);
+
+  // Choices for the filters: only what the list has.
+  const partyOptions = React.useMemo(() => {
+    const seen = new Map<string, string>();
+    for (const invoice of invoices) {
+      const name = getClientName(invoice.clientId, invoice.contactId).trim();
+      if (name) seen.set(name.toLowerCase(), name);
+    }
+    return [...seen].map(([value, label]) => ({ value, label })).sort((a, b) => a.label.localeCompare(b.label));
+  }, [invoices, clients]);
+  const campaignOptions = React.useMemo(() => {
+    const used = new Set(invoices.map((i) => i.campaignId).filter(Boolean));
+    return campaigns.filter((c) => used.has(c.id)).map((c) => ({ value: c.id, label: c.name })).sort((a, b) => a.label.localeCompare(b.label));
+  }, [invoices, campaigns]);
+  const currencyOptions = React.useMemo(
+    () => [...new Set(invoices.map((i) => i.currency || currencyOf(i.companyId) || '').filter(Boolean))].sort(),
+    [invoices, currencyOf],
+  );
 
   // In each company's currency: a foreign invoice counts at its own rate; a draft is not owed yet.
   const filteredOutstanding = React.useMemo(
@@ -492,6 +541,36 @@ export function InvoiceTable() {
           </div>
         )}
       />
+      <div className="my-3 flex flex-wrap items-center gap-2">
+      <DocFilterBar
+        filters={filters}
+        partyLabel={tr('Client', 'العميل')}
+        partyOptions={partyOptions}
+        campaignOptions={campaignOptions}
+        extra={(
+          <>
+            <FilterSelect
+              label={tr('Sent to the client', 'أُرسلت للعميل')}
+              value={fv.sent}
+              onChange={(v) => filters.set('sent', v)}
+              options={[
+                { value: 'all', label: tr('Either', 'الكل') },
+                { value: 'sent', label: tr('Sent by email or WhatsApp', 'أُرسلت بالبريد أو واتساب') },
+                { value: 'not-sent', label: tr('Issued, not sent yet', 'صادرة ولم تُرسل بعد') },
+              ]}
+            />
+            {currencyOptions.length > 1 && (
+              <FilterSelect
+                label={tr('Currency', 'العملة')}
+                value={fv.currency || 'any'}
+                onChange={(v) => filters.set('currency', v === 'any' ? '' : v)}
+                options={[{ value: 'any', label: tr('Any currency', 'كل العملات') }, ...currencyOptions.map((c) => ({ value: c, label: c }))]}
+              />
+            )}
+          </>
+        )}
+      />
+      </div>
       <div className="overflow-x-auto rounded-lg border" data-tutorial="invoice-table">
         <Table>
           <TableHeader>

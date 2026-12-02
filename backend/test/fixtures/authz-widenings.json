@@ -205,7 +205,8 @@
     "POST /companies/:companyId/intercompany/match-receipt"
   ],
   "invoices:read": [
-    "GET /companies/:companyId/approval-holds"
+    "GET /companies/:companyId/approval-holds",
+    "GET /companies/:companyId/invoices/sent"
   ],
   "invoices:write": [
     "POST /companies/:companyId/invoice-templates",
@@ -337,6 +338,7 @@
     "DELETE /vendor-bills/:id"
   ],
   "vendor-bills:pay": [
+    "GET /companies/:companyId/finance/vendor-bills/payee-details",
     "GET /vendor-bills/:id/payee",
     "POST /companies/:companyId/intercompany/match-payment"
   ],

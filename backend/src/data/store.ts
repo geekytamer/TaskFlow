@@ -10156,6 +10156,33 @@ export class DataStore {
     return byName.length === 1 ? own(this.getContactById(byName[0].id)) : undefined;
   }
 
+  /**
+   * For the payables filter: per bill, whether its payee (findVendorBillPayee)
+   * has payment details saved. Bills with no payee found are left out.
+   */
+  vendorBillPayeeDetails(companyId: string): Record<string, 'saved' | 'none'> {
+    const out: Record<string, 'saved' | 'none'> = {};
+    const ids = this.db.prepare('SELECT id FROM vendor_bills WHERE companyId = ?').all(companyId) as Array<{ id: string }>;
+    for (const { id } of ids) {
+      const payee = this.findVendorBillPayee(id);
+      if (!payee) continue;
+      out[id] = (payee.payoutAccounts ?? []).length > 0 ? 'saved' : 'none';
+    }
+    return out;
+  }
+
+  /** For the receivables filter: when each invoice last went to the client (email or WhatsApp). */
+  invoiceSendTimes(companyId: string): Record<string, { at: string; via: 'email' | 'whatsapp' }> {
+    const rows = this.db
+      .prepare(`SELECT entityId, action, MAX(createdAt) AS at FROM activity_events
+                WHERE companyId = ? AND entityType = 'invoice' AND action IN ('emailed', 'sent_whatsapp')
+                GROUP BY entityId`)
+      .all(companyId) as Array<{ entityId: string; action: string; at: string }>;
+    const out: Record<string, { at: string; via: 'email' | 'whatsapp' }> = {};
+    for (const r of rows) out[r.entityId] = { at: r.at, via: r.action === 'emailed' ? 'email' : 'whatsapp' };
+    return out;
+  }
+
   deleteVendorBill(id: string): void {
     // Its approval request goes with it, so nobody is asked to decide a document that is gone.
     this.forgetApproval('vendor_bill', id);

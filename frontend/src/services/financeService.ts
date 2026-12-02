@@ -1112,6 +1112,18 @@ export async function billPendingPayable(
   return mapVendorBill(bill);
 }
 
+/** Payables filter: per bill, whether its payee has payment details saved. */
+export async function getVendorBillPayeeDetails(companyId: string): Promise<{ hidden: boolean; bills: Record<string, 'saved' | 'none'> }> {
+  if (!companyId) return { hidden: false, bills: {} };
+  return apiFetch(`/companies/${companyId}/finance/vendor-bills/payee-details`);
+}
+
+/** Receivables filter: when each invoice last went to the client, by email or WhatsApp. */
+export async function getInvoiceSendTimes(companyId: string): Promise<Record<string, { at: string; via: 'email' | 'whatsapp' }>> {
+  if (!companyId) return {};
+  return apiFetch(`/companies/${companyId}/invoices/sent`);
+}
+
 export async function getVendorBills(companyId: string): Promise<VendorBill[]> {
   if (!companyId) return [];
   const bills = await apiFetch<VendorBill[]>(`/companies/${companyId}/finance/vendor-bills`);
