@@ -26307,6 +26307,20 @@ export class DataStore {
     if (!result.changes) throw new HttpError(404, kind === 'contact' ? 'Contact not found.' : 'Item not found.');
   }
 
+  /**
+   * Records of one company that may be offered for linking: public, not a
+   * sister's own record, not archived. Kept small: what a suggestion shows.
+   */
+  linkCandidates(kind: LinkKind, companyId: string): Array<{ id: string; companyId: string; name: string; nameAr?: string; nameEn?: string; taxNumber?: string; phone?: string; groupLinkId: string | null; tracksInventory?: boolean }> {
+    if (kind === 'contact') {
+      return this.listContacts(companyId)
+        .filter((c) => c.visibility !== 'Private' && !this.isPartnerContact(c))
+        .map((c) => ({ id: c.id, companyId: c.companyId, name: c.name, nameAr: c.nameAr, nameEn: c.nameEn, taxNumber: c.taxNumber, phone: c.phone, groupLinkId: c.groupLinkId ?? null }));
+    }
+    return this.listInventoryItems(companyId)
+      .map((i) => ({ id: i.id, companyId: i.companyId, name: i.name, nameAr: i.nameAr, nameEn: i.nameEn, groupLinkId: i.groupLinkId ?? null, tracksInventory: i.tracksInventory }));
+  }
+
   /** The copy target: a real company of the source's tree, not the source's own. */
   private assertCopyTarget(sourceCompanyId: string, companyId: string) {
     if (!this.getCompanyById(companyId)) throw new HttpError(404, 'Company not found.');

@@ -180,6 +180,7 @@ import { UMBRELLA_REFUSAL, writesLegalRecord } from './companies/umbrella';
 import { DocumentTextIndex } from './documents/text-index';
 import { registerApprovalRoutes } from './routes/approvals';
 import { registerIntercompanyRoutes } from './routes/intercompany';
+import { registerGroupLinkRoutes } from './routes/group-links';
 import { registerAssistantRoutes, type AssistantOptions } from './routes/assistant';
 import { registerNameSuggestionRoutes } from './routes/name-suggestion';
 import { registerShipmentRoutes } from './routes/shipments';
@@ -7593,6 +7594,7 @@ export function createServer(options: CreateServerOptions = {}) {
   registerServiceRoutes(app, routeContext);
   registerApprovalRoutes(app, routeContext, { docSummary, decideDocument });
   registerIntercompanyRoutes(app, routeContext);
+  registerGroupLinkRoutes(app, routeContext);
   registerAssistantRoutes(app, routeContext, options.assistant);
   registerNameSuggestionRoutes(app, routeContext, { chat: options.assistant?.chat });
   registerShipmentRoutes(app, routeContext);

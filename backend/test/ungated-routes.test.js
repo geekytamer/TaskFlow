@@ -54,6 +54,9 @@ const KNOWN_UNGATED = new Set([
     'PUT /me/approval-delegation',
     'PUT /companies/:id/parent', // super admin only (requireSuperAdmin), like POST /companies
     'PUT /users/:id/work-scope', // super admin only (requireSuperAdmin)
+    // Group links: edit permission in each linked record's own company (requireLinkEdit, routes/group-links.ts).
+    'POST /group-links',
+    'DELETE /group-links/:kind/:id',
     'POST /users',
     'PUT /users/:id',
     'POST /users/:id/password-reset', // like PUT /users/:id: USERS_WRITE in every company the person works in

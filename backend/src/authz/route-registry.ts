@@ -261,6 +261,12 @@ export const ROUTES: readonly RouteDecl[] = [
   { method: 'PATCH', path: '/invoices/:id/status', permission: 'invoices.edit', legacyRoles: MGMT },
   { method: 'POST', path: '/invoices/:id/intercompany-bill', permission: 'invoices.edit', legacyRoles: MGMT },
   { method: 'GET', path: '/companies/:companyId/intercompany', permission: 'finance.view', legacyRoles: MGMT },
+  // Group wave 3: linked copies. Each checks inside the handler, per company (routes/group-links.ts).
+  { method: 'POST', path: '/contacts/:id/copy-to', permission: 'per_record', note: 'contacts.view_details and seeing the contact in its company; contacts.create in the target company' },
+  { method: 'POST', path: '/inventory-items/:id/copy-to', permission: 'per_record', note: 'sales.view (service) or inventory.view (product) in the source; sales.create or inventory.create in the target' },
+  { method: 'POST', path: '/group-links', permission: 'per_record', note: 'contacts.manage, sales.edit or inventory.manage_items in the company of every record linked' },
+  { method: 'DELETE', path: '/group-links/:kind/:id', permission: 'per_record', note: 'contacts.manage, sales.edit or inventory.manage_items in the record\'s company' },
+  { method: 'GET', path: '/companies/:companyId/group-links/suggestions', permission: 'per_record', note: 'contacts.view_details (contacts) or sales.view/inventory.view (items) here; reads only the group companies where the same holds and names the others' },
   { method: 'POST', path: '/companies/:companyId/intercompany/partners', permission: 'contacts.manage', legacyRoles: MGMT },
   { method: 'POST', path: '/companies/:companyId/intercompany/match-receipt', permission: 'invoices.pay', legacyRoles: MGMT },
   { method: 'POST', path: '/companies/:companyId/intercompany/match-payment', permission: 'vendor-bills.pay', legacyRoles: MGMT },
