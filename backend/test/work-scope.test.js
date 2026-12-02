@@ -154,5 +154,18 @@ for (const engine of ['legacy', 'shadow', 'v2']) {
     store.setCompanyUmbrella(group.id, true);
     assert.equal((await call(root, 'put', `/companies/${group.id}/parent`, { parentCompanyId: c.id })).status, 400);
   });
-}
 
+  test(`adding or removing a company on the Groups screen follows the scope too (${engine})`, async () => {
+    const { store, group, a, c, mk, call, root } = setup(engine);
+    const p = mk([]);
+    await call(root, 'put', `/users/${p.id}/work-scope`, { scope: { kind: 'group', groupId: group.id, role: 'Accountant' } });
+    const holding = store.authz.holdingGroupForCompany(group.id);
+    assert.ok(holding, 'the group has a holding group');
+    const added = await call(root, 'post', `/holding-groups/${holding}/companies`, { companyId: c.id });
+    assert.equal(added.status, 200, JSON.stringify(added.body));
+    assert.equal(rolesOf(store, p)[c.id], 'Accountant');
+    const removed = await call(root, 'delete', `/holding-groups/${holding}/companies/${a.id}`);
+    assert.equal(removed.status, 200, JSON.stringify(removed.body));
+    assert.equal(rolesOf(store, p)[a.id], undefined);
+  });
+}

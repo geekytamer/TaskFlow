@@ -2777,7 +2777,7 @@ export function createServer(options: CreateServerOptions = {}) {
 
   registerAdminRoutes(app, routeContext, { followTreeMove: (req, ids) => followTreeMove(req, ids), topOf: (id) => topOf(store.companyTreeNodes(), id) });
 
-  registerHoldingRoutes(app, routeContext);
+  registerHoldingRoutes(app, routeContext, { followTreeMove: (req, ids) => followTreeMove(req, ids) });
   // A wrapper: updateUserFromRequest is declared further down and only called per request.
   registerGroupPeopleRoutes(app, routeContext, { updateUser: (req, userId, body) => updateUserFromRequest(req, userId, body) });
   registerAuthzRoutes(app, routeContext, {
