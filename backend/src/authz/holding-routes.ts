@@ -24,6 +24,7 @@
  */
 import type { Express } from 'express';
 import { HttpError } from '../http';
+import { topOf } from '../companies/tree';
 import type { RouteContext } from '../routes/context';
 import { handler, type AuthedRequest } from '../routes/shared';
 import type { TemplateField, TemplateGrant } from './templates';
@@ -66,7 +67,12 @@ const stringList = (value: unknown, name: string): string[] => {
   return value as string[];
 };
 
-export function registerHoldingRoutes(app: Express, ctx: RouteContext): void {
+export interface HoldingRouteDeps {
+  /** People on a group scope follow a company moving in or out of the group (routes/admin.ts). */
+  followTreeMove: (req: AuthedRequest, groupIds: string[]) => Promise<Array<{ userId: string; message: string }>>;
+}
+
+export function registerHoldingRoutes(app: Express, ctx: RouteContext, deps: HoldingRouteDeps): void {
   const { store, authMiddleware, requireSuperAdmin, viewerOf, permissionsEngine, allowsRule } = ctx;
   const guards = roleGuards(store, permissionsEngine);
 
@@ -207,7 +213,7 @@ export function registerHoldingRoutes(app: Express, ctx: RouteContext): void {
     }, req.user!.id)));
   }));
 
-  app.post('/holding-groups/:id/companies', authMiddleware, handler((req, res) => {
+  app.post('/holding-groups/:id/companies', authMiddleware, handler(async (req, res) => {
     requireSuperAdmin(req);
     const group = loadGroup(req.params.id);
     const companyId = body(req).companyId;
@@ -217,17 +223,20 @@ export function registerHoldingRoutes(app: Express, ctx: RouteContext): void {
     if (store.authz.holdingGroups().some((g) => g.id !== group.id && g.companyIds.includes(companyId))) {
       throw new HttpError(409, 'That company already belongs to another group.');
     }
-    run(() => store.setCompanyParent(companyId, group.companyId, req.user!.id));
-    res.json(detail(req.params.id, req));
+    const oldTop = store.getCompanyById(companyId) ? topOf(store.companyTreeNodes(), companyId) : null;
+    run(() => store.setCompanyParent(companyId, group.companyId!, req.user!.id));
+    const notFollowed = await deps.followTreeMove(req, [oldTop, group.companyId, companyId].filter((x): x is string => Boolean(x)));
+    res.json(notFollowed.length ? { ...detail(req.params.id, req), notFollowed } : detail(req.params.id, req));
   }));
 
-  app.delete('/holding-groups/:id/companies/:companyId', authMiddleware, handler((req, res) => {
+  app.delete('/holding-groups/:id/companies/:companyId', authMiddleware, handler(async (req, res) => {
     requireSuperAdmin(req);
     const group = loadGroup(req.params.id);
     if (!group.companyIds.includes(req.params.companyId)) throw new HttpError(404, 'That company is not in this group.');
     if (req.params.companyId === group.companyId) throw new HttpError(400, 'This is the group\'s own company; it stays with the group.');
     run(() => store.setCompanyParent(req.params.companyId, null, req.user!.id));
-    res.json(detail(req.params.id, req));
+    const notFollowed = await deps.followTreeMove(req, [group.companyId, req.params.companyId].filter((x): x is string => Boolean(x)));
+    res.json(notFollowed.length ? { ...detail(req.params.id, req), notFollowed } : detail(req.params.id, req));
   }));
 
   app.get('/holding-groups/:id', authMiddleware, handler((req, res) => {
