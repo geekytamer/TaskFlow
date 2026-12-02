@@ -109,3 +109,42 @@ for (const engine of ['legacy', 'shadow', 'v2']) {
     assert.equal(store.listContacts(a.id).length + store.listContacts(b.id).length, before);
   });
 }
+
+for (const engine of ['legacy', 'shadow', 'v2']) {
+  test(`shared fields follow an edit to the copies the editor may edit; money and notes stay (${engine})`, async () => {
+    const { store, b, both, onlyA, as, client, contact, service } = setup(engine);
+    const copy = store.copyContactTo(contact.id, b.id);
+    const renamed = await as(both).put(`/clients/${client.id}`, { name: 'Harbour Traders Group', creditLimit: 900, notes: 'Pays late' });
+    assert.equal(renamed.status, 200, JSON.stringify(renamed.body));
+    assert.deepEqual(renamed.body.linkedSkipped, []);
+    const bCopy = store.getContactById(copy.id);
+    assert.equal(bCopy.name, 'Harbour Traders Group');
+    assert.equal(bCopy.notes, undefined, 'notes stay home');
+    assert.equal(store.getClientById(bCopy.clientId).creditLimit, undefined, 'credit stays home');
+    assert.equal(store.getClientById(bCopy.clientId).name, 'Harbour Traders Group');
+
+    const narrow = await as(onlyA).put(`/contacts/${contact.id}`, { name: 'Harbour Two', phone: '+968 2400 0000' });
+    assert.equal(narrow.status, 200, JSON.stringify(narrow.body));
+    assert.deepEqual(narrow.body.linkedSkipped, [{ companyId: b.id, companyName: 'Beta' }]);
+    assert.equal(store.getContactById(copy.id).name, 'Harbour Traders Group');
+
+    const bService = store.copyItemTo(service.id, b.id);
+    const priced = await as(both).put(`/services/${service.id}`, { name: 'Design hour (senior)', salePrice: 40 });
+    assert.equal(priced.status, 200, JSON.stringify(priced.body));
+    assert.equal(store.getInventoryItemById(bService.id).name, 'Design hour (senior)');
+    assert.equal(store.getInventoryItemById(bService.id).salePrice, 25, 'each company keeps its price');
+
+    // A copy whose company left the group is not touched.
+    store.setCompanyParent(b.id, null, null);
+    await as(both).put(`/contacts/${contact.id}`, { name: 'Harbour Three' });
+    assert.equal(store.getContactById(copy.id).name, 'Harbour Traders Group');
+  });
+
+  test(`a linked contact made private leaves its link (${engine})`, async () => {
+    const { store, b, contact } = setup(engine);
+    const copy = store.copyContactTo(contact.id, b.id);
+    store.updateContact(contact.id, { visibility: 'Private' });
+    assert.equal(store.getContactById(contact.id).groupLinkId, null);
+    assert.ok(store.getContactById(copy.id).groupLinkId);
+  });
+}

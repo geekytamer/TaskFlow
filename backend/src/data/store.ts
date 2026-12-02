@@ -9725,6 +9725,8 @@ export class DataStore {
 	        : (updates.visibility ?? existing.visibility ?? 'Public'),
 	      now,
     });
+    // A private contact is never shared with other companies: it leaves its link.
+    this.db.prepare("UPDATE contacts SET groupLinkId = NULL WHERE id = ? AND visibility = 'Private' AND groupLinkId IS NOT NULL").run(id);
     const newOwner = updates.ownerUserId;
     if (newOwner !== undefined && newOwner && newOwner !== existing.ownerUserId) {
       this.notify({
@@ -26319,6 +26321,21 @@ export class DataStore {
     }
     return this.listInventoryItems(companyId)
       .map((i) => ({ id: i.id, companyId: i.companyId, name: i.name, nameAr: i.nameAr, nameEn: i.nameEn, groupLinkId: i.groupLinkId ?? null, tracksInventory: i.tracksInventory }));
+  }
+
+  /**
+   * Shared fields edited on one record, applied to one linked copy. A copy that
+   * is a client also gets its clients row renamed, so old screens agree.
+   */
+  applySharedToCopy(kind: LinkKind, copyId: string, shared: Record<string, unknown>): void {
+    if (!Object.keys(shared).length) return;
+    if (kind === 'item') { this.updateInventoryItem(copyId, shared as any); return; }
+    const updated = this.updateContact(copyId, shared as UpdateContactInput);
+    if (updated.clientId) {
+      this.db.prepare(
+        `UPDATE clients SET name = ?, nameAr = ?, nameEn = ?, email = ?, address = ?, contactName = ?, phone = ?, vatNumber = ? WHERE id = ?`,
+      ).run(updated.name, updated.nameAr ?? null, updated.nameEn ?? null, updated.email ?? '', updated.address ?? '', updated.contactPerson ?? null, updated.phone ?? null, updated.taxNumber ?? null, updated.clientId);
+    }
   }
 
   /** The copy target: a real company of the source's tree, not the source's own. */

@@ -180,7 +180,7 @@ import { UMBRELLA_REFUSAL, writesLegalRecord } from './companies/umbrella';
 import { DocumentTextIndex } from './documents/text-index';
 import { registerApprovalRoutes } from './routes/approvals';
 import { registerIntercompanyRoutes } from './routes/intercompany';
-import { registerGroupLinkRoutes } from './routes/group-links';
+import { followLinks, registerGroupLinkRoutes } from './routes/group-links';
 import { registerAssistantRoutes, type AssistantOptions } from './routes/assistant';
 import { registerNameSuggestionRoutes } from './routes/name-suggestion';
 import { registerShipmentRoutes } from './routes/shipments';
@@ -4351,7 +4351,9 @@ export function createServer(options: CreateServerOptions = {}) {
       if (contact.roles?.includes('Influencer') && (body.influencerAccounts !== undefined || body.influencerHandle !== undefined)) {
         fetchNewInfluencers(existing.companyId);
       }
-      res.json(maskFor(req, existing.companyId, 'contact', contact));
+      // Shared fields follow to the same contact in other group companies the editor may edit.
+      const linkedSkipped = followLinks(routeContext, req, 'contact', contact, Object.keys(body));
+      res.json({ ...maskFor(req, existing.companyId, 'contact', contact), linkedSkipped });
     }),
   );
 
@@ -6180,8 +6182,9 @@ export function createServer(options: CreateServerOptions = {}) {
 	      const contactRow = (store as any).db
 	        .prepare(`SELECT id FROM contacts WHERE clientId = ? OR id = ? LIMIT 1`)
 	        .get(req.params.id, req.params.id) as any;
+	      let linkedSkipped: Array<{ companyId: string; companyName: string }> = [];
 	      if (contactRow) {
-	        store.updateContact(contactRow.id, {
+	        const contact = store.updateContact(contactRow.id, {
 	          name: updated.name,
 	          email: updated.email,
 	          address: updated.address,
@@ -6190,8 +6193,11 @@ export function createServer(options: CreateServerOptions = {}) {
 	          taxNumber: updated.vatNumber,
 	          notes: updated.notes,
 	        });
+	        // Shared fields follow to the same client in other group companies the editor may edit.
+	        const asContact: Record<string, string> = { contactName: 'contactPerson', vatNumber: 'taxNumber' };
+	        linkedSkipped = followLinks(routeContext, req, 'contact', contact, Object.keys(body).map((k) => asContact[k] ?? k));
 	      }
-	      res.json(maskFor(req, existing.companyId, 'client', updated));
+	      res.json({ ...maskFor(req, existing.companyId, 'client', updated), linkedSkipped });
 	    }),
 	  );
 
@@ -9093,7 +9099,7 @@ export function createServer(options: CreateServerOptions = {}) {
       if (location) ensureActiveWarehouse(existing.companyId, location, 'location');
       const nullable = (value: unknown) => (value === undefined ? undefined : optionalString(value) ?? null);
       try {
-        res.json(maskFor(req, existing.companyId, 'item', withActor(req, () => store.updateInventoryItem(existing.id, {
+        const updated = withActor(req, () => store.updateInventoryItem(existing.id, {
           sku: body.sku !== undefined ? requiredString(body.sku, 'sku', { min: 1 }) : undefined,
           barcode: nullable(body.barcode),
           name: body.name !== undefined ? requiredString(body.name, 'name', { min: 2 }) : undefined,
@@ -9109,7 +9115,10 @@ export function createServer(options: CreateServerOptions = {}) {
           preferredSupplierId,
           location,
           customFields: body.customFields !== undefined ? optionalCustomFields(body.customFields) : undefined,
-        }))));
+        }));
+        // Shared fields follow to the same item in other group companies the editor may edit.
+        const linkedSkipped = updated ? followLinks(routeContext, req, 'item', updated, Object.keys(body)) : [];
+        res.json({ ...maskFor(req, existing.companyId, 'item', updated), linkedSkipped });
       } catch (error) {
         if (error instanceof HttpError) throw error;
         throw new HttpError(400, error instanceof Error ? error.message : 'Could not update inventory item.');

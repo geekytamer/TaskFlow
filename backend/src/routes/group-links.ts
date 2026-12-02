@@ -1,7 +1,7 @@
 import type { Express } from 'express';
 import { HttpError } from '../http';
-import { isLinkKind, matchKeys, suggestMatches, type LinkKind } from '../groups/links';
-import type { InventoryItem, UserRole } from '../types';
+import { SHARED_CONTACT_FIELDS, SHARED_ITEM_FIELDS, isLinkKind, matchKeys, sharedPart, suggestMatches, type LinkKind } from '../groups/links';
+import type { Contact, InventoryItem, UserRole } from '../types';
 import { asRecord, requiredString } from '../validation';
 import type { RouteContext } from './context';
 import { type AuthedRequest, companyManagementRoles, handler } from './shared';
@@ -13,6 +13,7 @@ import { type AuthedRequest, companyManagementRoles, handler } from './shared';
  */
 const MGMT = companyManagementRoles;
 const AM: UserRole[] = ['Admin', 'Manager'];
+const NAME_FIELDS: readonly string[] = ['name', 'nameAr', 'nameEn'];
 
 export function registerGroupLinkRoutes(app: Express, ctx: RouteContext): void {
   const { store, authMiddleware, requireCompanyRoles, allowsKey, canSee, maskFor, withActor, accessibleCompanyIds } = ctx;
@@ -116,4 +117,42 @@ export function registerGroupLinkRoutes(app: Express, ctx: RouteContext): void {
       }));
     res.json({ suggestions, missing });
   }));
+}
+
+/**
+ * After an edit of a linked record: the shared fields the edit touched go to
+ * each linked copy whose company the editor may edit there. The others are
+ * named, so the page can say which companies kept the old values.
+ * `touched`: field names of the edit, in the record's own terms.
+ */
+export function followLinks(
+  ctx: Pick<RouteContext, 'store' | 'allowsKey' | 'withActor' | 'accessibleCompanyIds'>,
+  req: AuthedRequest,
+  kind: LinkKind,
+  record: Contact | InventoryItem,
+  touched: string[],
+): Array<{ companyId: string; companyName: string }> {
+  const { store, allowsKey, withActor, accessibleCompanyIds } = ctx;
+  const fields = kind === 'contact' ? SHARED_CONTACT_FIELDS : SHARED_ITEM_FIELDS;
+  const values: Record<string, unknown> = {};
+  for (const f of fields) {
+    // A two-language name travels as a whole: any side touched sends all three.
+    const asked = touched.includes(f) || (NAME_FIELDS.includes(f) && touched.some((t) => NAME_FIELDS.includes(t)));
+    if (asked) values[f] = (record as unknown as Record<string, unknown>)[f] ?? null;
+  }
+  const shared = sharedPart(fields, values) as Record<string, unknown>;
+  if (!Object.keys(shared).length) return [];
+  const skipped: Array<{ companyId: string; companyName: string }> = [];
+  const item = kind === 'item' ? (record as InventoryItem) : null;
+  const key = kind === 'contact' ? 'contacts.manage' : item!.tracksInventory ? 'inventory.manage_items' : 'sales.edit';
+  const roles = kind === 'item' && item!.tracksInventory ? AM : MGMT;
+  for (const copy of store.linkedCopies(kind, record.id)) {
+    const reach = accessibleCompanyIds(req.user!).includes(copy.companyId) || Boolean(req.user?.isSuperAdmin);
+    if (!reach || !allowsKey(req, copy.companyId, key, roles)) {
+      skipped.push({ companyId: copy.companyId, companyName: store.getCompanyById(copy.companyId)?.name ?? '' });
+      continue;
+    }
+    withActor(req, () => store.applySharedToCopy(kind, copy.id, shared));
+  }
+  return skipped;
 }
