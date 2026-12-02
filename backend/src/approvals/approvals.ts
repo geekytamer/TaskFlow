@@ -17,10 +17,10 @@ import { v4 as uuid } from 'uuid';
 
 export type ApprovalDocType =
   | 'purchase_order' | 'expense' | 'vendor_bill' | 'vendor_payment' | 'invoice' | 'credit_note'
-  | 'quotation' | 'payroll_run' | 'document' | 'purchase_requisition' | 'leave_request';
+  | 'quotation' | 'payroll_run' | 'document' | 'purchase_requisition' | 'leave_request' | 'attendance_permission';
 export const APPROVAL_DOC_TYPES: ApprovalDocType[] = [
   'purchase_order', 'expense', 'vendor_bill', 'vendor_payment', 'invoice', 'credit_note',
-  'quotation', 'payroll_run', 'document', 'purchase_requisition', 'leave_request',
+  'quotation', 'payroll_run', 'document', 'purchase_requisition', 'leave_request', 'attendance_permission',
 ];
 /** A role approver. An Admin may act for any role step (as before 2026-11-03). */
 export type ApproverRole = 'Manager' | 'Admin' | 'Accountant';
@@ -45,7 +45,7 @@ export const TEXT_FIELDS: ConditionField[] = ['category', 'department'];
 export const CONDITION_FIELDS: Record<ApprovalDocType, ConditionField[]> = {
   purchase_order: ['supplier'], vendor_bill: ['supplier'], vendor_payment: ['supplier'],
   expense: ['category', 'project'], invoice: ['client'], quotation: ['client'], credit_note: ['client'],
-  purchase_requisition: ['department', 'supplier'], leave_request: ['leaveType'], document: ['template'], payroll_run: [],
+  purchase_requisition: ['department', 'supplier'], leave_request: ['leaveType'], document: ['template'], payroll_run: [], attendance_permission: [],
 };
 
 const norm = (field: ConditionField, v: string) => (TEXT_FIELDS.includes(field) ? v.trim().toLowerCase() : v);

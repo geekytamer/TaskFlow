@@ -41,10 +41,20 @@ export interface Employee {
   bankCode?: string;
   idType?: 'civil_id' | 'passport';
   idNumber?: string;
+  /** Fingerprint (default) or field staff, present on every working day. */
+  attendanceMode?: AttendanceMode;
+  /** The person's number on the fingerprint device. */
+  deviceId?: string;
+  /** Own hours; empty means the company's. Weekdays 0 = Sunday. */
+  workDays?: number[];
+  workStart?: string;
+  workEnd?: string;
+  breakMinutes?: number;
   createdAt: Date;
   updatedAt: Date;
 }
 
+export type AttendanceMode = 'biometric' | 'field';
 export type AttendanceStatus = 'present' | 'absent' | 'leave' | 'holiday';
 
 export interface AttendanceRecord {
@@ -55,6 +65,10 @@ export interface AttendanceRecord {
   status: AttendanceStatus;
   hours: number;
   note?: string;
+  firstIn?: string;
+  lastOut?: string;
+  punchCount?: number;
+  source?: 'device' | 'manual';
   createdAt: string;
 }
 
@@ -358,3 +372,108 @@ export async function downloadWps(runId: string, period: string): Promise<void> 
   a.remove();
   URL.revokeObjectURL(url);
 }
+
+// ── Fingerprint attendance: the company's rules, device reports, the month worked out ──
+export interface AttendanceRules {
+  workDays: number[];
+  start: string;
+  end: string;
+  breakMinutes: number;
+  lateGraceMinutes: number;
+  lateFrom: 'start' | 'grace';
+  earlyGraceMinutes: number;
+  holidays: Array<{ date: string; name: string }>;
+}
+export const getAttendanceRules = (companyId: string) => apiFetch<AttendanceRules>(`/companies/${companyId}/attendance-settings`);
+export const saveAttendanceRules = (companyId: string, rules: Partial<AttendanceRules>) =>
+  apiFetch<AttendanceRules>(`/companies/${companyId}/attendance-settings`, { method: 'PUT', body: JSON.stringify(rules) });
+
+export interface DeviceImportPreview {
+  from: string;
+  to: string;
+  matched: Array<{ deviceId: string; deviceName: string; employeeId: string; employeeName: string; days: number }>;
+  unmatched: Array<{ deviceId: string; name: string; department: string; days: number }>;
+  unlinkedEmployees: Array<{ id: string; name: string }>;
+  daysWritten: number;
+  keptManual: number;
+  dryRun: boolean;
+}
+/** A device report (.xls, base64) into one company: a preview unless dryRun is false. */
+export const importDeviceReport = (companyId: string, input: { file: string; fileName?: string; dryRun: boolean; link?: Record<string, string> }) =>
+  apiFetch<DeviceImportPreview>(`/companies/${companyId}/attendance/import`, { method: 'POST', body: JSON.stringify(input) });
+export interface AttendanceImport { id: string; from: string; to: string; fileName?: string; people: number; days: number; createdByName?: string; createdAt: string }
+export const getAttendanceImports = (companyId: string) => apiFetch<AttendanceImport[]>(`/companies/${companyId}/attendance/imports`);
+
+export type DayKind = 'present' | 'absent' | 'leave' | 'holiday' | 'off' | 'nodata' | 'not_employed';
+export interface AttendanceDay {
+  date: string;
+  kind: DayKind;
+  firstIn?: string;
+  lastOut?: string;
+  workedMinutes: number;
+  lateMinutes: number;
+  earlyMinutes: number;
+  excused: boolean;
+  needsReview: boolean;
+  extraDay: boolean;
+  holiday?: string;
+  note?: string;
+}
+export interface AttendanceTotals {
+  workDays: number; present: number; absent: number; leave: number; holidays: number;
+  lateDays: number; lateMinutes: number; earlyDays: number; earlyMinutes: number; excusedDays: number;
+  workedMinutes: number; needsReview: number; extraDays: number; noData: number;
+}
+export interface PersonMonth {
+  employeeId: string;
+  name: string;
+  jobTitle?: string;
+  mode: AttendanceMode;
+  deviceId?: string;
+  schedule: { workDays: number[]; start: string; end: string; breakMinutes: number };
+  totals: AttendanceTotals;
+  days: AttendanceDay[];
+}
+export const getAttendanceSummary = (companyId: string, month: string, employeeId?: string) =>
+  apiFetch<{ from: string; to: string; rules: AttendanceRules; people: PersonMonth[] }>(
+    `/companies/${companyId}/attendance/summary?month=${encodeURIComponent(month)}${employeeId ? `&employeeId=${encodeURIComponent(employeeId)}` : ''}`,
+  );
+
+export type PermissionKind = 'late' | 'early';
+export interface AttendancePermission {
+  id: string;
+  companyId: string;
+  employeeId: string;
+  date: string;
+  kind: PermissionKind;
+  time: string;
+  reason?: string;
+  status: LeaveRequestStatus;
+  reviewedByName?: string;
+  reviewNote?: string;
+  createdAt: string;
+}
+export const getAttendancePermissions = (companyId: string, filters: { status?: string; from?: string; to?: string } = {}) => {
+  const q = new URLSearchParams(Object.entries(filters).filter(([, v]) => v) as Array<[string, string]>).toString();
+  return apiFetch<AttendancePermission[]>(`/companies/${companyId}/attendance-permissions${q ? `?${q}` : ''}`);
+};
+export const createAttendancePermission = (companyId: string, input: { employeeId: string; date: string; kind: PermissionKind; time: string; reason?: string }) =>
+  apiFetch<AttendancePermission>(`/companies/${companyId}/attendance-permissions`, { method: 'POST', body: JSON.stringify(input) });
+export const setAttendancePermissionStatus = (id: string, status: LeaveRequestStatus, reviewNote?: string) =>
+  apiFetch<AttendancePermission>(`/attendance-permissions/${id}/status`, { method: 'PUT', body: JSON.stringify({ status, reviewNote }) });
+export const deleteAttendancePermission = (id: string) => apiFetch<void>(`/attendance-permissions/${id}`, { method: 'DELETE' });
+
+// Mine: my month worked out, my permissions.
+export interface MyMonthRecord extends MyRecordHead {
+  mode: AttendanceMode;
+  schedule?: PersonMonth['schedule'];
+  totals?: AttendanceTotals;
+  days: AttendanceDay[];
+}
+export const getMyAttendanceSummary = (month: string) =>
+  apiFetch<{ from: string; to: string; records: MyMonthRecord[] }>(`/me/attendance-summary?month=${encodeURIComponent(month)}`);
+export interface MyPermissionsRecord extends MyRecordHead { permissions: AttendancePermission[] }
+export const getMyPermissions = () => apiFetch<{ records: MyPermissionsRecord[] }>('/me/attendance-permissions').then((r) => r.records ?? []);
+export const requestMyPermission = (input: { employeeId: string; date: string; kind: PermissionKind; time: string; reason?: string }) =>
+  apiFetch<AttendancePermission>('/me/attendance-permissions', { method: 'POST', body: JSON.stringify(input) });
+export const cancelMyPermission = (id: string) => apiFetch<AttendancePermission>(`/me/attendance-permissions/${id}/cancel`, { method: 'POST' });

@@ -30,6 +30,7 @@ import { invoiceVat, VAT_TREATMENTS, vatBreakdown } from '../finance/vat';
 import { BankReconciliationStore } from '../finance/bank-reconciliation';
 import { FixedAssetStore } from '../finance/fixed-assets';
 import { buildWpsFile } from '../hr/wps';
+import { AttendanceBook, ATTENDANCE_BOOK_SCHEMA } from '../hr/attendance-book';
 import { QualityStore } from '../inventory/quality';
 import { ColdChainStore } from '../inventory/cold-chain';
 import { ShipmentStore } from '../logistics/shipments';
@@ -241,6 +242,7 @@ import {
   VatReturnStatus,
   AttendanceRecord,
   AttendanceStatus,
+  AttendancePermission,
   PayrollRun,
   PayrollRunStatus,
   Payslip,
@@ -744,6 +746,7 @@ const APPROVAL_LABEL: Record<ApprovalDocType, string> = {
   purchase_order: 'purchase order', expense: 'expense', vendor_bill: 'vendor bill', vendor_payment: 'payment',
   invoice: 'invoice', credit_note: 'credit note', quotation: 'quotation', payroll_run: 'payroll run',
   document: 'document', purchase_requisition: 'purchase requisition', leave_request: 'leave request',
+  attendance_permission: 'permission (late / early)',
 };
 
 export class DataStore {
@@ -771,6 +774,7 @@ export class DataStore {
   readonly assets: FixedAssetStore;
   readonly flexi: FlexiStore;
   readonly quality: QualityStore;
+  readonly attendanceBook: AttendanceBook;
   readonly coldChain: ColdChainStore;
   readonly shipments: ShipmentStore;
   readonly approvals: ApprovalStore;
@@ -844,6 +848,7 @@ export class DataStore {
       userName: (userId) => this.getUserById(userId)?.name,
     });
     this.quality = new QualityStore(this.db);
+    this.attendanceBook = new AttendanceBook(this.db, this);
     this.coldChain = new ColdChainStore(this.db);
     this.shipments = new ShipmentStore(this.db);
     this.approvals = new ApprovalStore(this.db);
@@ -6247,6 +6252,23 @@ export class DataStore {
           }
         },
       },
+      {
+        // Fingerprint attendance: device numbers, own hours, punches, the company's rules, permissions to be late or leave early.
+        id: '182_attendance_device',
+        run: () => {
+          const columnsOf = (table: string) => (this.db.prepare(`PRAGMA table_info(${table})`).all() as any[]).map((c) => c.name);
+          const employees = columnsOf('employees');
+          for (const [col, type] of [['attendanceMode', 'TEXT'], ['deviceId', 'TEXT'], ['workDays', 'TEXT'], ['workStart', 'TEXT'], ['workEnd', 'TEXT'], ['breakMinutes', 'INTEGER']]) {
+            if (!employees.includes(col)) this.db.exec(`ALTER TABLE employees ADD COLUMN ${col} ${type};`);
+          }
+          this.db.exec('CREATE INDEX IF NOT EXISTS idx_employees_device ON employees (companyId, deviceId) WHERE deviceId IS NOT NULL;');
+          const attendance = columnsOf('attendance');
+          for (const [col, type] of [['firstIn', 'TEXT'], ['lastOut', 'TEXT'], ['punchCount', 'INTEGER'], ['source', 'TEXT']]) {
+            if (!attendance.includes(col)) this.db.exec(`ALTER TABLE attendance ADD COLUMN ${col} ${type};`);
+          }
+          this.db.exec(ATTENDANCE_BOOK_SCHEMA);
+        },
+      },
     ];
 
     migrations.forEach((migration) => {
@@ -10446,6 +10468,12 @@ export class DataStore {
       bankCode: row.bankCode ?? undefined,
       idType: row.idType ?? undefined,
       idNumber: row.idNumber ?? undefined,
+      attendanceMode: row.attendanceMode === 'field' ? 'field' : 'biometric',
+      deviceId: row.deviceId ?? undefined,
+      workDays: this.parseJson<number[]>(row.workDays) ?? undefined,
+      workStart: row.workStart ?? undefined,
+      workEnd: row.workEnd ?? undefined,
+      breakMinutes: row.breakMinutes ?? undefined,
       createdAt: new Date(row.createdAt),
       updatedAt: new Date(row.updatedAt),
     };
@@ -10495,13 +10523,14 @@ export class DataStore {
       bankCode: input.bankCode ?? null,
       idType: input.idType === 'passport' ? 'passport' : input.idType === 'civil_id' ? 'civil_id' : null,
       idNumber: input.idNumber ?? null,
+      ...this.attendanceColumns(input),
       createdAt: now,
       updatedAt: now,
     };
     this.db
       .prepare(
-        `INSERT INTO employees (id, companyId, userId, name, nameAr, nameEn, email, phone, jobTitle, departmentId, managerId, employmentType, status, hireDate, endDate, annualLeaveAllowance, notes, basicSalary, allowances, deductions, bankName, iban, bankCode, idType, idNumber, createdAt, updatedAt)
-         VALUES (@id, @companyId, @userId, @name, @nameAr, @nameEn, @email, @phone, @jobTitle, @departmentId, @managerId, @employmentType, @status, @hireDate, @endDate, @annualLeaveAllowance, @notes, @basicSalary, @allowances, @deductions, @bankName, @iban, @bankCode, @idType, @idNumber, @createdAt, @updatedAt)`,
+        `INSERT INTO employees (id, companyId, userId, name, nameAr, nameEn, email, phone, jobTitle, departmentId, managerId, employmentType, status, hireDate, endDate, annualLeaveAllowance, notes, basicSalary, allowances, deductions, bankName, iban, bankCode, idType, idNumber, attendanceMode, deviceId, workDays, workStart, workEnd, breakMinutes, createdAt, updatedAt)
+         VALUES (@id, @companyId, @userId, @name, @nameAr, @nameEn, @email, @phone, @jobTitle, @departmentId, @managerId, @employmentType, @status, @hireDate, @endDate, @annualLeaveAllowance, @notes, @basicSalary, @allowances, @deductions, @bankName, @iban, @bankCode, @idType, @idNumber, @attendanceMode, @deviceId, @workDays, @workStart, @workEnd, @breakMinutes, @createdAt, @updatedAt)`,
       )
       .run(row);
     return this.getEmployeeById(row.id)!;
@@ -10514,7 +10543,7 @@ export class DataStore {
     const names = this.namesAfter(updates, e);
     this.db
       .prepare(
-        `UPDATE employees SET userId=@userId, name=@name, nameAr=@nameAr, nameEn=@nameEn, email=@email, phone=@phone, jobTitle=@jobTitle, departmentId=@departmentId, managerId=@managerId, employmentType=@employmentType, status=@status, hireDate=@hireDate, endDate=@endDate, annualLeaveAllowance=@annualLeaveAllowance, notes=@notes, basicSalary=@basicSalary, allowances=@allowances, deductions=@deductions, bankName=@bankName, iban=@iban, bankCode=@bankCode, idType=@idType, idNumber=@idNumber, updatedAt=@updatedAt WHERE id=@id`,
+        `UPDATE employees SET userId=@userId, name=@name, nameAr=@nameAr, nameEn=@nameEn, email=@email, phone=@phone, jobTitle=@jobTitle, departmentId=@departmentId, managerId=@managerId, employmentType=@employmentType, status=@status, hireDate=@hireDate, endDate=@endDate, annualLeaveAllowance=@annualLeaveAllowance, notes=@notes, basicSalary=@basicSalary, allowances=@allowances, deductions=@deductions, bankName=@bankName, iban=@iban, bankCode=@bankCode, idType=@idType, idNumber=@idNumber, attendanceMode=@attendanceMode, deviceId=@deviceId, workDays=@workDays, workStart=@workStart, workEnd=@workEnd, breakMinutes=@breakMinutes, updatedAt=@updatedAt WHERE id=@id`,
       )
       .run({
         id,
@@ -10541,9 +10570,22 @@ export class DataStore {
         bankCode: merged.bankCode ?? null,
         idType: merged.idType === 'passport' ? 'passport' : merged.idType === 'civil_id' ? 'civil_id' : null,
         idNumber: merged.idNumber ?? null,
+        ...this.attendanceColumns(merged),
         updatedAt: new Date().toISOString(),
       });
     return this.getEmployeeById(id);
+  }
+
+  /** How a person's attendance is taken, as stored (no own hours: the company's apply). */
+  private attendanceColumns(e: Partial<Employee>) {
+    return {
+      attendanceMode: e.attendanceMode === 'field' ? 'field' : 'biometric',
+      deviceId: e.deviceId?.trim() || null,
+      workDays: e.workDays?.length ? JSON.stringify(e.workDays) : null,
+      workStart: e.workStart || null,
+      workEnd: e.workEnd || null,
+      breakMinutes: e.breakMinutes ?? null,
+    };
   }
 
   /** Delete an employee, cascading their leave requests and detaching direct reports. */
@@ -10556,6 +10598,8 @@ export class DataStore {
     const trx = this.db.transaction(() => {
       this.db.prepare('DELETE FROM leave_requests WHERE employeeId = ?').run(id);
       this.db.prepare('DELETE FROM attendance WHERE employeeId = ?').run(id);
+      for (const p of this.db.prepare('SELECT id FROM attendance_permissions WHERE employeeId = ?').all(id) as Array<{ id: string }>) this.forgetApproval('attendance_permission', p.id);
+      this.db.prepare('DELETE FROM attendance_permissions WHERE employeeId = ?').run(id);
       this.db.prepare('UPDATE employees SET managerId = NULL WHERE managerId = ?').run(id);
       this.db.prepare('DELETE FROM employees WHERE id = ?').run(id);
     });
@@ -10573,6 +10617,10 @@ export class DataStore {
       status: row.status as AttendanceStatus,
       hours: Number(row.hours) || 0,
       note: row.note ?? undefined,
+      firstIn: row.firstIn ?? undefined,
+      lastOut: row.lastOut ?? undefined,
+      punchCount: row.punchCount ?? undefined,
+      source: row.source === 'device' ? 'device' : 'manual',
       createdAt: new Date(row.createdAt),
     };
   }
@@ -10606,11 +10654,11 @@ export class DataStore {
     const id = existing?.id ?? uuid();
     if (existing?.id) {
       this.db
-        .prepare('UPDATE attendance SET status=@status, hours=@hours, note=@note WHERE id=@id')
+        .prepare("UPDATE attendance SET status=@status, hours=@hours, note=@note, source='manual' WHERE id=@id")
         .run({ id, status: input.status, hours: Number(input.hours ?? 0), note: input.note ?? null });
     } else {
       this.db
-        .prepare('INSERT INTO attendance (id, companyId, employeeId, date, status, hours, note, createdAt) VALUES (@id,@companyId,@employeeId,@date,@status,@hours,@note,@createdAt)')
+        .prepare("INSERT INTO attendance (id, companyId, employeeId, date, status, hours, note, createdAt, source) VALUES (@id,@companyId,@employeeId,@date,@status,@hours,@note,@createdAt,'manual')")
         .run({
           id, companyId: input.companyId, employeeId: input.employeeId, date: input.date,
           status: input.status, hours: Number(input.hours ?? 0), note: input.note ?? null,
@@ -10630,6 +10678,112 @@ export class DataStore {
     if (!row) return undefined;
     this.db.prepare('DELETE FROM attendance WHERE id = ?').run(id);
     return this.decodeAttendance(row);
+  }
+
+  // ─── Permissions: to arrive late or leave early on one day ─────────────────
+
+  private decodePermission(row: any): AttendancePermission {
+    return {
+      id: row.id, companyId: row.companyId, employeeId: row.employeeId, date: row.date,
+      kind: row.kind === 'early' ? 'early' : 'late', time: row.time, reason: row.reason ?? undefined,
+      status: row.status, reviewedByUserId: row.reviewedByUserId ?? undefined, reviewedByName: row.reviewedByName ?? undefined,
+      reviewedAt: row.reviewedAt ? new Date(row.reviewedAt) : undefined, reviewNote: row.reviewNote ?? undefined,
+      createdAt: new Date(row.createdAt), updatedAt: new Date(row.updatedAt),
+    };
+  }
+
+  listAttendancePermissions(companyId: string, filters: { employeeId?: string; status?: string; from?: string; to?: string } = {}): AttendancePermission[] {
+    const where = ['companyId = ?'];
+    const params: unknown[] = [companyId];
+    if (filters.employeeId) { where.push('employeeId = ?'); params.push(filters.employeeId); }
+    if (filters.status) { where.push('status = ?'); params.push(filters.status); }
+    if (filters.from) { where.push('date >= ?'); params.push(filters.from); }
+    if (filters.to) { where.push('date <= ?'); params.push(filters.to); }
+    return (this.db.prepare(`SELECT * FROM attendance_permissions WHERE ${where.join(' AND ')} ORDER BY date DESC, createdAt DESC`).all(...params) as any[])
+      .map((r) => this.decodePermission(r));
+  }
+
+  getAttendancePermissionById(id: string): AttendancePermission | undefined {
+    const row = this.db.prepare('SELECT * FROM attendance_permissions WHERE id = ?').get(id) as any;
+    return row ? this.decodePermission(row) : undefined;
+  }
+
+  /**
+   * A permission asked for a day: before it (going to be late / leaving
+   * early) or after (it happened: the time and the reason). Always Pending
+   * first, so it follows the company's approval policy like leave.
+   */
+  createAttendancePermission(input: { companyId: string; employeeId: string; date: string; kind: 'late' | 'early'; time: string; reason?: string | null }): AttendancePermission {
+    const employee = this.getEmployeeById(input.employeeId);
+    if (!employee || employee.companyId !== input.companyId) throw new HttpError(400, 'The permission is for an employee of this company.');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date) || Number.isNaN(Date.parse(input.date))) throw new HttpError(400, 'date is YYYY-MM-DD.');
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(input.time)) throw new HttpError(400, 'time is HH:MM.');
+    if (input.kind !== 'late' && input.kind !== 'early') throw new HttpError(400, 'kind is "late" or "early".');
+    const clash = this.db.prepare("SELECT 1 FROM attendance_permissions WHERE employeeId = ? AND date = ? AND kind = ? AND status IN ('Pending', 'Approved')")
+      .get(input.employeeId, input.date, input.kind);
+    if (clash) throw new HttpError(409, 'There is already a permission of this kind for that day.');
+    const now = new Date().toISOString();
+    const id = uuid();
+    this.db.prepare(`INSERT INTO attendance_permissions (id, companyId, employeeId, date, kind, time, reason, status, createdAt, updatedAt)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'Pending', ?, ?)`)
+      .run(id, input.companyId, input.employeeId, input.date, input.kind, input.time, input.reason?.trim().slice(0, 500) || null, now, now);
+    this.beginPermissionApproval(id);
+    return this.getAttendancePermissionById(id)!;
+  }
+
+  /** As leave: the employee asks when they have a login; their line manager decides a manager step. */
+  private beginPermissionApproval(id: string) {
+    const p = this.getAttendancePermissionById(id);
+    const employee = p ? this.getEmployeeById(p.employeeId) : undefined;
+    if (!p || !employee) return;
+    const own = employee.userId ?? null;
+    const managerUserId = own ? undefined : (() => {
+      const m = employee.managerId ? this.getEmployeeById(employee.managerId) : undefined;
+      return m && m.status !== 'Terminated' && m.userId ? m.userId : '';
+    })();
+    const recorder = this.currentActor?.userId ?? null;
+    const requesterId = own ?? (recorder && recorder === managerUserId ? null : recorder);
+    this.beginApproval(p.companyId, 'attendance_permission', id, 0, { requesterId, managerUserId });
+  }
+
+  /** HR decides by hand only where no approval policy covers permissions; Cancelled always. */
+  setAttendancePermissionStatus(id: string, status: AttendancePermission['status'], reviewer?: { userId?: string; name?: string }, note?: string): AttendancePermission | undefined {
+    const existing = this.getAttendancePermissionById(id);
+    if (!existing) return undefined;
+    const outcome = this.approvals.outcome('attendance_permission', id);
+    if ((status === 'Approved' || status === 'Rejected') && (outcome !== 'not_required' || this.approvalApplies(existing.companyId, 'attendance_permission'))) {
+      if (outcome === 'not_required' && existing.status !== 'Pending') {
+        throw new HttpError(409, 'Permissions need approval in this company: set it back to Pending and it goes for approval.', { code: 'APPROVAL_REQUIRED' });
+      }
+      if (outcome !== 'not_required') {
+        this.requireApproved('attendance_permission', id, status === 'Approved' ? 'approved by hand' : 'rejected by hand');
+        if (status === 'Rejected') throw new HttpError(409, 'This permission was approved through Approvals; cancel it instead.', { code: 'APPROVAL_DECIDED' });
+      }
+    }
+    if (status === 'Cancelled' && outcome === 'pending') this.forgetApproval('attendance_permission', id);
+    const written = this.writePermissionStatus(id, status, reviewer, note);
+    if (status === 'Pending' && existing.status !== 'Pending') this.beginPermissionApproval(id);
+    return written;
+  }
+
+  private settlePermissionApproval(id: string, outcome: 'approved' | 'rejected' | 'changes_requested', by: { id: string; name: string }, note?: string) {
+    const p = this.getAttendancePermissionById(id);
+    if (!p || p.status !== 'Pending') return;
+    this.writePermissionStatus(id, outcome === 'approved' ? 'Approved' : 'Rejected', { userId: by.id, name: by.name }, note?.trim() || undefined);
+  }
+
+  private writePermissionStatus(id: string, status: AttendancePermission['status'], reviewer?: { userId?: string; name?: string }, note?: string) {
+    const existing = this.getAttendancePermissionById(id);
+    if (!existing) return undefined;
+    const now = new Date().toISOString();
+    this.db.prepare('UPDATE attendance_permissions SET status = ?, reviewedByUserId = ?, reviewedByName = ?, reviewedAt = ?, reviewNote = ?, updatedAt = ? WHERE id = ?')
+      .run(status, reviewer?.userId ?? null, reviewer?.name ?? null, now, note ?? existing.reviewNote ?? null, now, id);
+    return this.getAttendancePermissionById(id);
+  }
+
+  deleteAttendancePermission(id: string): void {
+    this.db.prepare('DELETE FROM attendance_permissions WHERE id = ?').run(id);
+    this.forgetApproval('attendance_permission', id);
   }
 
   // ─── Payroll ──────────────────────────────────────────────────────────────
@@ -18961,6 +19115,7 @@ export class DataStore {
       case 'quotation': return { client: this.getQuotationById(docId)?.clientId };
       case 'purchase_requisition': { const d = this.getPurchaseRequisitionById(docId); return { department: d?.department, supplier: d?.preferredSupplierId }; }
       case 'leave_request': return { leaveType: this.getLeaveRequestById(docId)?.leaveTypeId };
+      case 'attendance_permission': return {};
       case 'document': return { template: this.getDocumentById(docId)?.templateId };
       case 'credit_note':
       case 'vendor_payment': {
@@ -19017,7 +19172,7 @@ export class DataStore {
       const groupCurrency = this.getCompanyFinanceSettings(groupId).currencyCode;
       // No amount band (from 0, no ceiling) means nothing to compare: the currency doesn't matter.
       // Leave is counted in days, which mean the same in every currency.
-      const banded = docType !== 'leave_request' && signOff.some((r) => r.minAmount > 0 || r.maxAmount !== null);
+      const banded = docType !== 'leave_request' && docType !== 'attendance_permission' && signOff.some((r) => r.minAmount > 0 || r.maxAmount !== null);
       if (groupCurrency === currency || !banded) return levelsFor(signOff, amount, facts).map((l) => ({ ...l, ownerCompanyId: groupId }));
       const name = this.getCompanyById(groupId)?.name ?? 'The group';
       return levelsFor(signOff.map((r) => ({ ...r, minAmount: 0, maxAmount: null })), 0, facts).map((l) => ({
@@ -19081,6 +19236,7 @@ export class DataStore {
   private settleApproval(docType: ApprovalDocType, docId: string, outcome: 'approved' | 'rejected' | 'changes_requested' | 'not_required', actor: { id: string; name: string }, note?: string) {
     if (outcome === 'not_required') return;
     if (docType === 'leave_request') this.settleLeaveApproval(docId, outcome, actor, note);
+    else if (docType === 'attendance_permission') this.settlePermissionApproval(docId, outcome, actor, note);
     else if (docType === 'purchase_requisition') this.settleRequisitionApproval(docId, outcome, actor, note);
     else if (docType === 'credit_note' || docType === 'vendor_payment') {
       if (outcome === 'approved') this.releaseHold(docId);

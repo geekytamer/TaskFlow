@@ -972,7 +972,9 @@ export function createServer(options: CreateServerOptions = {}) {
   app.use((req, res, next) => (
     req.method === 'POST' && (/^\/portal-api\/(?:client|influencer)\/files$/.test(req.path)
       || /^\/companies\/[^/]+\/contacts\/[^/]+\/files$/.test(req.path)
-      || /^\/portal-api\/influencer\/workspace\/deals\/[^/]+\/files$/.test(req.path))
+      || /^\/portal-api\/influencer\/workspace\/deals\/[^/]+\/files$/.test(req.path)
+      // A fingerprint device's month report (.xls).
+      || /^\/companies\/[^/]+\/attendance\/import$/.test(req.path))
       ? portalFileJson(req, res, next)
       : next()
   ));
@@ -7560,6 +7562,11 @@ export function createServer(options: CreateServerOptions = {}) {
     const day = (d: Date | string) => new Date(d).toISOString().slice(0, 10);
     return l ? { companyId: l.companyId, number: `${day(l.startDate)} → ${day(l.endDate)}`, amount: Number(l.days) || 0, party: e?.name ?? null, date: new Date(l.startDate) } : undefined;
   }, (id) => store.getLeaveRequestById(id));
+  approvalDocs.attendance_permission = followsRequest((id) => {
+    const p = store.getAttendancePermissionById(id);
+    const e = p ? store.getEmployeeById(p.employeeId) : undefined;
+    return p ? { companyId: p.companyId, number: `${p.date} · ${p.kind === 'late' ? 'late until' : 'leave from'} ${p.time}`, amount: 0, party: e?.name ?? null, date: new Date(`${p.date}T00:00:00Z`) } : undefined;
+  }, (id) => store.getAttendancePermissionById(id));
   approvalDocs.purchase_requisition = followsRequest((id) => {
     const r = store.getPurchaseRequisitionById(id);
     const total = r ? r.items.reduce((sum, i) => sum + (Number(i.quantity) || 0) * (Number(i.estimatedUnitCost) || 0), 0) : 0;

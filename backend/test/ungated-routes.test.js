@@ -91,6 +91,10 @@ const KNOWN_UNGATED = new Set([
     // My attendance and payslips: read only, the same linked records.
     'GET /me/attendance',
     'GET /me/payslips',
+    'GET /me/attendance-summary',
+    'GET /me/attendance-permissions',
+    'POST /me/attendance-permissions',
+    'POST /me/attendance-permissions/:id/cancel',
     // The assistant: each person's own conversations. What it does runs through the gated routes as them.
     'GET /assistant/status',
     'GET /assistant/threads',

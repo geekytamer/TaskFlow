@@ -1303,6 +1303,7 @@ test('health endpoint reports status and applied migrations', async () => {
     '179_company_papers',
     '180_one_team',
     '181_group_links',
+    '182_attendance_device',
   ]);
 });
 

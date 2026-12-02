@@ -332,6 +332,7 @@ const seedRecordPerResource = (store, company, userId) => {
   const leaveType = store.createLeaveType({ companyId: company, name: 'Seed leave' });
   const leaveRequest = store.createLeaveRequest({ companyId: company, employeeId: employee.id, leaveTypeId: leaveType.id, startDate: '2026-11-01', endDate: '2026-11-02' });
   const payrollRun = store.createPayrollRun(company, '2026-09');
+  const permission = store.createAttendancePermission({ companyId: company, employeeId: employee.id, date: '2026-11-03', kind: 'late', time: '09:00' });
 
   const customField = store.createCustomFieldDefinition({ companyId: company, entityType: 'contact', label: 'Seed field', fieldType: 'text' });
   const [discoverProfile] = store.discover.addHandles(company, ['seed.handle']);
@@ -348,7 +349,7 @@ const seedRecordPerResource = (store, company, userId) => {
     'fixed-assets': asset.id, 'bank-statements': statement.id, 'sub:lines': statementLine.id, accounts: account.id,
     'journal-entries': journal.id, 'commission-rules': commissionRule.id, commissions: commissionId,
     departments: department.id, employees: employee.id, attendance: attendance.id, 'leave-types': leaveType.id,
-    'leave-requests': leaveRequest.id, 'payroll-runs': payrollRun.id, followups: followup.id, 'sub:assignees': userId,
+    'leave-requests': leaveRequest.id, 'attendance-permissions': permission.id, 'payroll-runs': payrollRun.id, followups: followup.id, 'sub:assignees': userId,
     opportunities: opp.id, proposals: proposal.id, 'vendor-requests': vendorRequest.id, contributions: contribution.id,
     contacts: contact.id, 'sub:roles': 'Client', 'sub:contacts': wsContact.id, campaigns: campaign.id,
     'campaign-deliverables': deliverable.id, 'campaign-assignments': campaignAssignment.id, 'campaign-expenses': campaignExpense.id,

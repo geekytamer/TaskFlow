@@ -1,21 +1,22 @@
 'use client';
 
 import * as React from 'react';
-import { useCompany } from '@/context/company-context';
-import { useCompanyScope } from '@/context/company-scope-context';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useI18n } from '@/context/i18n-context';
-import { usePermissions } from '@/context/permissions-context';
 import { useToast } from '@/hooks/use-toast';
 import {
   getEmployees, getAttendance, upsertAttendance, deleteAttendance,
   type Employee, type AttendanceRecord, type AttendanceStatus,
 } from '@/services/hrService';
 import { fanOut, latest, type MissingCompany } from '@/lib/fan-out';
-import { issuingCompanies } from '@/lib/umbrella';
 import { CompanyLabel } from '@/modules/groups/components/company-cell';
 import { MissingCompanies } from '@/modules/groups/components/missing-companies';
-import { useCompanyAccess } from '@/modules/groups/hooks/use-company-access';
-import { mergeMissing, openCompanies } from '../lib/open-companies';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { mergeMissing } from '../lib/open-companies';
+import { useHrCompanies } from '../hooks/use-hr-companies';
+import { MonthAttendance } from './attendance-month';
+import { AttendancePermissions } from './attendance-permissions';
+import { AttendanceSettings } from './attendance-settings';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Search, X } from 'lucide-react';
@@ -31,34 +32,63 @@ import { attendanceTotals } from '../lib/my-hr';
 
 const STATUSES: AttendanceStatus[] = ['present', 'absent', 'leave', 'holiday'];
 
+const TABS = ['month', 'day', 'permissions', 'settings'] as const;
+type Tab = (typeof TABS)[number];
+
+/**
+ * Attendance: the month worked out from the fingerprint device (and field
+ * staff, leave, permissions), the day as recorded, permissions to be late or
+ * leave early, and the company's working rules.
+ */
+export function AttendancePage() {
+  const { language } = useI18n();
+  const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const fromUrl = searchParams.get('tab') as Tab | null;
+  const tab: Tab = fromUrl && TABS.includes(fromUrl) ? fromUrl : 'month';
+  const setTab = (next: string) => {
+    const q = new URLSearchParams(searchParams.toString());
+    q.set('tab', next);
+    router.replace(`${pathname}?${q.toString()}`, { scroll: false });
+  };
+
+  return (
+    <div className="flex flex-col gap-6">
+      <div>
+        <h1 className="text-3xl font-bold font-headline">{tr('Attendance', 'الحضور')}</h1>
+        <p className="text-muted-foreground mt-1">
+          {tr('The month from the fingerprint device, the day as recorded, and permissions.', 'الشهر من جهاز البصمة، واليوم كما سُجّل، والاستئذانات.')}
+        </p>
+      </div>
+      <Tabs value={tab} onValueChange={setTab}>
+        <TabsList className="flex-wrap h-auto">
+          <TabsTrigger value="month">{tr('Month', 'الشهر')}</TabsTrigger>
+          <TabsTrigger value="day">{tr('Day', 'اليوم')}</TabsTrigger>
+          <TabsTrigger value="permissions">{tr('Permissions', 'الاستئذانات')}</TabsTrigger>
+          <TabsTrigger value="settings">{tr('Working rules', 'قواعد الدوام')}</TabsTrigger>
+        </TabsList>
+        <TabsContent value="month" className="mt-4"><MonthAttendance /></TabsContent>
+        <TabsContent value="day" className="mt-4"><DailyAttendance /></TabsContent>
+        <TabsContent value="permissions" className="mt-4"><AttendancePermissions /></TabsContent>
+        <TabsContent value="settings" className="mt-4"><AttendanceSettings /></TabsContent>
+      </Tabs>
+    </div>
+  );
+}
+
 /**
  * Attendance for one day, for one company or a whole group in one list. Each
  * person is recorded in the company they are registered in (their employee
  * record's), and each row is checked against that company's rights.
  */
-export function AttendancePage() {
-  const { selectedCompany, companies } = useCompany();
-  const { inTree, companyIds } = useCompanyScope();
+function DailyAttendance() {
   const { language } = useI18n();
   const { toast } = useToast();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
-  const { accessOf, answered, loading: accessLoading } = useCompanyAccess();
-  const own = usePermissions();
-  const canIn = (companyId: string, key: string) => (inTree ? accessOf(companyId).can(key) : own.can(key));
-  // The group with no register of its own has no staff: never read.
-  const scopeKey = companyIds.join(',');
-  const scopedIds = React.useMemo(
-    () => issuingCompanies(inTree ? scopeKey.split(',').filter(Boolean) : selectedCompany ? [selectedCompany.id] : [], companies, 'hr.view'),
-    [inTree, scopeKey, selectedCompany, companies],
-  );
   // A company the person cannot open (a super admin outside it, a refusal, the module off) is named, never read, offered or counted.
-  const { open: hrIds, closed } = React.useMemo(
-    () => (inTree ? openCompanies(scopedIds, '/hr/attendance', answered, accessOf) : { open: scopedIds, closed: [] as MissingCompany[] }),
-    [inTree, scopedIds, answered, accessOf],
-  );
-  // On a group, read once every company has answered, so no closed company is asked first.
-  const accessWait = inTree && accessLoading;
-  const hrKey = hrIds.join(',');
+  const { inTree, idsKey: hrKey, closed, wait: accessWait, can: canIn } = useHrCompanies('/hr/attendance');
 
   const [date, setDate] = React.useState(() => new Date().toISOString().slice(0, 10));
   const [query, setQuery] = React.useState('');
@@ -146,14 +176,7 @@ export function AttendancePage() {
   const unrecorded = employees.filter((e) => !records[e.id]).length;
 
   return (
-    <div className="flex flex-col gap-6">
-      <div>
-        <h1 className="text-3xl font-bold font-headline">{tr('Attendance', 'الحضور')}</h1>
-        <p className="text-muted-foreground mt-1">
-          {tr('Record daily attendance for your team.', 'سجّل الحضور اليومي لفريقك.')}
-        </p>
-      </div>
-
+    <div className="flex flex-col gap-4">
       {inTree && <MissingCompanies missing={mergeMissing(closed, missing)} />}
 
       <div className="flex flex-wrap items-end gap-3 rounded-lg border bg-card p-4">

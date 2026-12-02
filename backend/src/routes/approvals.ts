@@ -20,6 +20,7 @@ const READ_KEYS: Record<ApprovalDocType, string> = {
   purchase_order: 'purchasing.view', purchase_requisition: 'purchasing.view', expense: 'finance.view',
   vendor_bill: 'vendor-bills.view', vendor_payment: 'vendor-bills.view', invoice: 'invoices.view', credit_note: 'invoices.view',
   quotation: 'sales.view', payroll_run: 'payroll.view', document: 'documents.view', leave_request: 'hr.view',
+  attendance_permission: 'hr.view',
 };
 
 /** The permission that lets someone decide a step, per kind of document (route-registry HANDLER_CHECKED). */
@@ -329,7 +330,7 @@ export function registerApprovalRoutes(app: Express, ctx: RouteContext, { docSum
   app.get('/companies/:companyId/approvals/status', authMiddleware, handler((req, res) => {
     const docType = enumValue(req.query.docType, 'docType', APPROVAL_DOC_TYPES) as ApprovalDocType;
     // Leave is listed to everyone in the company (as its own list is); other documents to those who run them.
-    if (docType === 'leave_request') requireCompanyAccess(req, req.params.companyId);
+    if (docType === 'leave_request' || docType === 'attendance_permission') requireCompanyAccess(req, req.params.companyId);
     else requireCompanyRoles(req, req.params.companyId, companyManagementRoles, READ_KEYS[docType]);
     res.json(store.approvals.statuses(req.params.companyId, docType));
   }));
