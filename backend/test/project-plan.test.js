@@ -204,16 +204,18 @@ test('priority and archive: a project has a priority; an archived project stops 
 });
 
 test('postpone: the project, its stages and its unfinished tasks move together; finished work stays; people hear', async () => {
+  // Next year: a postponed start must lie ahead whatever today is.
+  const Y = new Date().getFullYear() + 1;
   const { store, as, admin, newProject, newTask } = setup();
-  const p = await newProject({ startDate: new Date(2026, 10, 1, 9).toISOString(), endDate: new Date(2026, 10, 20, 9).toISOString(), status: 'Active' });
-  const stage = (await as(admin.id).post(`/projects/${p.id}/milestones`, { name: 'Filming', dueDate: new Date(2026, 10, 10, 9).toISOString() })).body;
-  const open = await newTask(p.id, { startDate: new Date(2026, 10, 3, 9).toISOString(), dueDate: new Date(2026, 10, 5, 9).toISOString() });
-  const done = await newTask(p.id, { title: 'Brief', dueDate: new Date(2026, 10, 2, 9).toISOString() });
+  const p = await newProject({ startDate: new Date(Y, 10, 1, 9).toISOString(), endDate: new Date(Y, 10, 20, 9).toISOString(), status: 'Active' });
+  const stage = (await as(admin.id).post(`/projects/${p.id}/milestones`, { name: 'Filming', dueDate: new Date(Y, 10, 10, 9).toISOString() })).body;
+  const open = await newTask(p.id, { startDate: new Date(Y, 10, 3, 9).toISOString(), dueDate: new Date(Y, 10, 5, 9).toISOString() });
+  const done = await newTask(p.id, { title: 'Brief', dueDate: new Date(Y, 10, 2, 9).toISOString() });
   await as(admin.id).put(`/tasks/${done.id}`, { status: 'Done' });
 
-  assert.equal((await as('user-3').post(`/projects/${p.id}/postpone`, { startDate: new Date(2026, 11, 1, 9).toISOString() })).status, 403);
+  assert.equal((await as('user-3').post(`/projects/${p.id}/postpone`, { startDate: new Date(Y, 11, 1, 9).toISOString() })).status, 403);
   assert.equal((await as(admin.id).post(`/projects/${p.id}/postpone`, {})).status, 400);
-  const res = await as(admin.id).post(`/projects/${p.id}/postpone`, { startDate: new Date(2026, 11, 1, 9).toISOString() });
+  const res = await as(admin.id).post(`/projects/${p.id}/postpone`, { startDate: new Date(Y, 11, 1, 9).toISOString() });
   assert.equal(res.status, 200, JSON.stringify(res.body));
   assert.equal(res.body.days, 30);
   assert.equal(res.body.project.status, 'Planning', 'a later start is planning again');
@@ -228,10 +230,10 @@ test('postpone: the project, its stages and its unfinished tasks move together; 
   assert.ok(told.includes('user-3'));
 
   // Work that was already late is brought up to the new start (keeping its length), never left overdue.
-  const late = await newProject({ name: 'Behind', startDate: new Date(2026, 6, 1, 9).toISOString() });
-  const old = await newTask(late.id, { startDate: new Date(2026, 5, 25, 9).toISOString(), dueDate: new Date(2026, 5, 27, 9).toISOString() });
-  const lateStage = (await as(admin.id).post(`/projects/${late.id}/milestones`, { name: 'Old', dueDate: new Date(2026, 5, 20, 9).toISOString() })).body;
-  await as(admin.id).post(`/projects/${late.id}/postpone`, { startDate: new Date(2026, 6, 10, 9).toISOString() });
+  const late = await newProject({ name: 'Behind', startDate: new Date(Y, 6, 1, 9).toISOString() });
+  const old = await newTask(late.id, { startDate: new Date(Y, 5, 25, 9).toISOString(), dueDate: new Date(Y, 5, 27, 9).toISOString() });
+  const lateStage = (await as(admin.id).post(`/projects/${late.id}/milestones`, { name: 'Old', dueDate: new Date(Y, 5, 20, 9).toISOString() })).body;
+  await as(admin.id).post(`/projects/${late.id}/postpone`, { startDate: new Date(Y, 6, 10, 9).toISOString() });
   const caught = store.getTaskById(old.id);
   assert.deepEqual([caught.startDate.getMonth(), caught.startDate.getDate(), caught.dueDate.getDate()], [6, 10, 12]);
   const st = new Date(store.projectPlan.milestone(lateStage.id).dueDate);
