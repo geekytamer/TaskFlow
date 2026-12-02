@@ -390,7 +390,7 @@ export function SalesPage() {
           <ServicesPanel />
         </TabsContent>
         <TabsContent value="quotations" className="mt-4">
-          <PerCompany><QuotationsPanel /></PerCompany>
+          <QuotationsPanel />
         </TabsContent>
         <TabsContent value="returns" className="mt-4">
           <PerCompany><ReturnsPanel /></PerCompany>

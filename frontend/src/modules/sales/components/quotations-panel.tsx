@@ -25,7 +25,6 @@ import { useCompany } from '@/context/company-context';
 import { useI18n } from '@/context/i18n-context';
 import { usePermissions } from '@/context/permissions-context';
 import { useToast } from '@/hooks/use-toast';
-import { CurrencyAmount, useCompanyCurrency } from '@/lib/currency';
 import type { InvoiceTemplate, Quotation, QuotationStatus } from '@/modules/finance/types';
 import { chooseTemplateId } from '@/modules/finance/template-selection';
 import { templateSlots, templateFields, fieldLabel } from '@/modules/finance/doc/tokens';
@@ -47,6 +46,17 @@ import {
 } from '@/services/quotationService';
 import { SalesLineItemsEditor, emptyItemRow, formDiscountTotals, formItemsTotal, formOptionalTotal, itemsToForm, prepareItems, type SalesItemForm } from './sales-line-items';
 import { ApprovalChip } from '@/modules/approvals/components/approval-chip';
+import type { MissingCompany } from '@/lib/fan-out';
+import { sumByCurrency } from '@/lib/money-by-currency';
+import { CompanyLabel } from '@/modules/groups/components/company-cell';
+import { CreateTargetSelect, useCreateTarget } from '@/modules/groups/components/company-picker';
+import { CurrencyTotals } from '@/modules/groups/components/currency-totals';
+import { InCompany } from '@/modules/groups/components/in-company';
+import { MissingCompanies } from '@/modules/groups/components/missing-companies';
+import { useAcross } from '@/modules/groups/hooks/use-across';
+import { useCompanyAccess } from '@/modules/groups/hooks/use-company-access';
+import { useModuleSkip } from '@/modules/groups/hooks/use-module-skip';
+import { useRowMoney } from '@/modules/groups/hooks/use-row-money';
 import { useApprovalStatuses } from '@/modules/approvals/hooks/use-approval-statuses';
 
 const statusStyles: Record<QuotationStatus, string> = {
@@ -112,25 +122,39 @@ const blankForm = (): QuoteForm => ({
  * `opportunityId` is given (the client then comes from the opportunity).
  */
 export function QuotationsPanel({ opportunityId, compact = false }: { opportunityId?: string; compact?: boolean }) {
-  const { selectedCompany } = useCompany();
+  const { selectedCompany, companies } = useCompany();
   const { t, language } = useI18n();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
   const { toast } = useToast();
   const confirm = useConfirm();
-  const { money } = useCompanyCurrency();
   const { can, moduleOn } = usePermissions();
-  const canCreate = can('sales.create');
-  const canManage = can('sales.edit');
-  const canAddClient = can('contacts.create');
+  // A group open whole: one list of every company's quotes; each row works in its own company (wave 3).
+  const { inTree, read, key: scopeKey } = useAcross();
+  const multi = inTree && !opportunityId;
+  const { accessOf } = useCompanyAccess();
+  const skipOff = useModuleSkip();
+  const { money: moneyIn, amountIn } = useRowMoney();
+  const createTarget = useCreateTarget('sales.create');
+  const ownId = selectedCompany?.id || '';
+  const canIn = (companyId: string, key: string) => (multi ? accessOf(companyId).can(key) : can(key));
+  const canCreate = multi ? createTarget.choices.length > 0 : can('sales.create');
   const locale = language === 'ar' ? 'ar-u-nu-latn' : 'en-GB';
-  const companyId = selectedCompany?.id || '';
-  // Inventory can be switched off for the company (agencies): its route is refused then, so don't ask.
-  const inventoryOn = isModuleOn(selectedCompany, 'inventory');
+  /** The company of the quote being made or edited: its numbering, template, clients and items. */
+  const [formCompany, setFormCompany] = React.useState('');
+  const companyId = multi ? formCompany : ownId;
+  const canAddClient = canIn(companyId, 'contacts.create');
+  const money = (value: number) => moneyIn(value, companyId);
+  // Inventory can be switched off for a company (agencies): its route is refused then, so don't ask.
+  const inventoryOnIn = (id: string) => isModuleOn(companies.find((c) => c.id === id) ?? null, 'inventory');
 
   const [quotes, setQuotes] = React.useState<Quotation[]>([]);
+  const [missing, setMissing] = React.useState<MissingCompany[]>([]);
+  /** Every company's clients in view: names on the list; the picker shows the quote company's. */
+  const [allClients, setAllClients] = React.useState<Contact[]>([]);
   const approvalStatus = useApprovalStatuses('quotation', quotes);
   const [members, setMembers] = React.useState<Awaited<ReturnType<typeof getCompanyMembers>>>([]);
-  const [clients, setClients] = React.useState<Contact[]>([]);
+  const clients = React.useMemo(() => allClients.filter((c) => !multi || c.companyId === companyId), [allClients, multi, companyId]);
+  const setClients = (update: (prev: Contact[]) => Contact[]) => setAllClients(update);
   const [inventory, setInventory] = React.useState<InventoryItem[]>([]);
   // A typed line being saved to the price list, and the quick new-client form.
   const [serviceLine, setServiceLine] = React.useState<number | null>(null);
@@ -150,31 +174,54 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
   const [ordering, setOrdering] = React.useState<Quotation | null>(null);
   const [taken, setTaken] = React.useState<number[]>([]);
 
+  /** What the form needs from one company: its items, quote templates and people. */
+  const formFor = React.useRef('');
+  const loadFormData = React.useCallback(async (id: string) => {
+    if (!id) return;
+    formFor.current = id;
+    const [itemData, quoteTemplateData, memberData] = await Promise.all([
+      // With inventory off the price list is the company's services (behind sales).
+      inventoryOnIn(id) ? getInventoryItems(id) : getServices(id),
+      getInvoiceTemplates(id, 'quote'),
+      getCompanyMembers(id).catch(() => []),
+    ]);
+    if (formFor.current !== id) return;
+    setInventory(itemData);
+    setQuoteTemplates(quoteTemplateData);
+    setMembers(memberData);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [companies]);
+
   const load = React.useCallback(async () => {
-    if (!companyId) { setLoading(false); return; }
+    if (!ownId || !scopeKey) { setLoading(false); return; }
     setLoading(true);
     try {
-      const [quoteData, clientData, itemData, quoteTemplateData, invoiceTemplateData, memberData] = await Promise.all([
-        getQuotations(companyId, { opportunityId }),
-        opportunityId ? Promise.resolve([] as Contact[]) : getContacts(companyId, 'Client'),
-        // With inventory off the price list is the company's services (behind sales).
-        inventoryOn ? getInventoryItems(companyId) : getServices(companyId),
-        getInvoiceTemplates(companyId, 'quote'),
-        getInvoiceTemplates(companyId, 'invoice'),
-        getCompanyMembers(companyId).catch(() => []),
+      if (multi) {
+        const [quoteData, clientData] = await Promise.all([
+          read((id) => getQuotations(id, { opportunityId }), skipOff('sales')),
+          read((id) => getContacts(id, 'Client'), skipOff('sales')),
+        ]);
+        setQuotes(quoteData.rows);
+        setMissing(quoteData.missing);
+        setAllClients(clientData.rows);
+        return;
+      }
+      const [quoteData, clientData, invoiceTemplateData] = await Promise.all([
+        getQuotations(ownId, { opportunityId }),
+        opportunityId ? Promise.resolve([] as Contact[]) : getContacts(ownId, 'Client'),
+        getInvoiceTemplates(ownId, 'invoice'),
+        loadFormData(ownId),
       ]);
       setQuotes(quoteData);
-      setClients(clientData);
-      setInventory(itemData);
-      setQuoteTemplates(quoteTemplateData);
+      setAllClients(clientData);
       setInvoiceTemplates(invoiceTemplateData);
-      setMembers(memberData);
+      setMissing([]);
     } catch (error: any) {
       toast({ variant: 'destructive', title: t('quotes.unavailable'), description: error?.message });
     } finally {
       setLoading(false);
     }
-  }, [companyId, inventoryOn, opportunityId, toast, t]);
+  }, [ownId, scopeKey, multi, read, skipOff, opportunityId, loadFormData, toast, t]);
 
   React.useEffect(() => { load(); }, [load]);
 
@@ -194,8 +241,10 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
     (quote: Quotation) => clients.find((c) => c.id === quote.contactId || c.id === quote.clientId || c.clientId === quote.clientId)?.phone || undefined,
     [clients],
   );
-  // WhatsApp: needs the company's number connected and the right to send.
-  const canWhatsapp = can('whatsapp.send') && moduleOn('whatsapp');
+  // WhatsApp: needs the company's number connected and the right to send (in the quote's own company).
+  const canWhatsapp = (quote: Quotation) => (multi
+    ? accessOf(quote.companyId).can('whatsapp.send') && accessOf(quote.companyId).moduleOn('whatsapp')
+    : can('whatsapp.send') && moduleOn('whatsapp'));
   const [whatsappQuote, setWhatsappQuote] = React.useState<Quotation | null>(null);
   const inventoryMap = React.useMemo(() => new Map(inventory.map((item) => [item.id, item])), [inventory]);
 
@@ -206,6 +255,11 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
     });
   }, [quotes, search, statusFilter, clientName]);
 
+  // Open quotes (draft or sent), per currency: never added across currencies.
+  const openTotals = React.useMemo(
+    () => sumByCurrency(shown.filter((q) => q.status === 'Draft' || q.status === 'Sent'), (q) => q.currency, (q) => q.totalAmount, selectedCompany?.id ?? ''),
+    [shown, selectedCompany],
+  );
   const dateLabel = (value: Date) => value.toLocaleDateString(locale, { day: 'numeric', month: 'short', year: 'numeric' });
   const statusLabel = (status: QuotationStatus) => t(`quotes.status.${status}`);
 
@@ -220,7 +274,21 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
       setDownloading(null);
     }
   };
-  const openNew = () => { setForm({ ...blankForm(), templateId: chooseTemplateId(quoteTemplates), language: language === 'ar' ? 'ar' : 'en' }); setEditing('new'); };
+  const openNew = async () => {
+    // On a group: the chosen company's numbering, templates, clients and items.
+    let templates = quoteTemplates;
+    if (multi) {
+      if (!createTarget.target) return;
+      setFormCompany(createTarget.target);
+      try { await loadFormData(createTarget.target); } catch (error: any) {
+        toast({ variant: 'destructive', title: t('quotes.unavailable'), description: error?.message });
+        return;
+      }
+      templates = await getInvoiceTemplates(createTarget.target, 'quote').catch(() => []);
+    }
+    setForm({ ...blankForm(), templateId: chooseTemplateId(templates), language: language === 'ar' ? 'ar' : 'en' });
+    setEditing('new');
+  };
   // Documents → New document → Quotation lands here with ?new=1: open the form once loaded, then drop the flag.
   const askedNew = React.useRef(false);
   React.useEffect(() => {
@@ -238,7 +306,10 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
     // The list carries no written text: fetch the whole quote.
     const request = ++editRequest.current;
     let full = quote;
-    try { full = await getQuotation(quote.id); } catch (error: any) {
+    try {
+      if (multi) { setFormCompany(quote.companyId); await loadFormData(quote.companyId); }
+      full = await getQuotation(quote.id);
+    } catch (error: any) {
       if (request !== editRequest.current) return;
       toast({ variant: 'destructive', title: t('quotes.unavailable'), description: error?.message });
       return;
@@ -366,7 +437,15 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
     if (optionalIndexes(quote).length) { setTaken([]); setOrdering(quote); return; }
     return makeOrder(quote);
   };
-  const askInvoice = (quote: Quotation) => { setInvoiceTemplateId(chooseTemplateId(invoiceTemplates)); setTaken([]); setInvoicing(quote); };
+  const askInvoice = async (quote: Quotation) => {
+    // The invoice is made in the quote's own company, with its own templates.
+    let templates = invoiceTemplates;
+    if (multi) {
+      templates = await getInvoiceTemplates(quote.companyId, 'invoice').catch(() => []);
+      setInvoiceTemplates(templates);
+    }
+    setInvoiceTemplateId(chooseTemplateId(templates)); setTaken([]); setInvoicing(quote);
+  };
   const remove = async (quote: Quotation) => {
     if (!(await confirm({
       title: t('quotes.deleteTitle'),
@@ -407,13 +486,18 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
             </Select>
           </>
         )}
+        {multi && <div className="ms-auto"><CreateTargetSelect {...createTarget} /></div>}
         {canCreate && (
-          <Button className="ms-auto" size={compact ? 'sm' : 'default'} onClick={openNew} disabled={!opportunityId && !clients.length}>
+          <Button className={multi ? '' : 'ms-auto'} size={compact ? 'sm' : 'default'} onClick={() => void openNew()} disabled={!opportunityId && !(multi ? allClients.some((c) => c.companyId === createTarget.target) || canIn(createTarget.target, 'contacts.create') : clients.length)}>
             <PlusCircle className="me-2 h-4 w-4" />{t('quotes.new')}
           </Button>
         )}
       </div>
 
+      <MissingCompanies missing={missing} />
+      {multi && openTotals.length > 0 && (
+        <p className="text-sm text-muted-foreground">{tr('Open quotes: ', 'العروض المفتوحة: ')}<span className="font-medium text-foreground"><CurrencyTotals totals={openTotals} /></span></p>
+      )}
       {loading ? (
         <p className="py-6 text-center text-sm text-muted-foreground">{t('quotes.loading')}</p>
       ) : quotes.length === 0 ? (
@@ -437,14 +521,14 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
             <TableBody>
               {shown.map((quote) => (
                 <TableRow key={quote.id}>
-                  <TableCell className="font-medium"><bdi>{quote.quoteNumber}</bdi></TableCell>
+                  <TableCell className="font-medium"><bdi>{quote.quoteNumber}</bdi>{multi && <CompanyLabel companyId={quote.companyId} />}</TableCell>
                   {!opportunityId && <TableCell><bdi>{clientName(quote) || t('quotes.client.unknown')}</bdi></TableCell>}
                   <TableCell>
                     <div className="text-sm">{dateLabel(quote.validUntil)}</div>
                     <div className="text-xs text-muted-foreground">{dateLabel(quote.issueDate)}</div>
                   </TableCell>
                   <TableCell className="text-end tabular-nums">
-                    <CurrencyAmount value={quote.totalAmount} currencyCode={quote.currency as any} />
+                    {amountIn(quote.totalAmount, quote.currency, quote.companyId)}
                   </TableCell>
                   <TableCell>
                     <Badge variant="outline" className={statusStyles[quote.status]}>{statusLabel(quote.status)}</Badge>
@@ -455,10 +539,10 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
                   </TableCell>
                   <TableCell className="text-end">
                     <div className="flex justify-end gap-2">
-                      {quote.status === 'Accepted' && !converted(quote) && canManage && (
+                      {quote.status === 'Accepted' && !converted(quote) && canIn(quote.companyId, 'sales.edit') && (
                         <Button size="sm" onClick={() => toOrder(quote)}>{t('quotes.toOrder')}</Button>
                       )}
-                      {(quote.status === 'Draft' || quote.status === 'Sent') && canManage && (
+                      {(quote.status === 'Draft' || quote.status === 'Sent') && canIn(quote.companyId, 'sales.edit') && (
                         <Button size="sm" variant="outline" onClick={() => move(quote, 'Accepted')}>{t('quotes.accept')}</Button>
                       )}
                       <Button size="sm" variant="outline" onClick={() => window.open(`/quotation/${quote.id}`, '_blank', 'noopener')} aria-label={t('quotes.print')}>
@@ -474,7 +558,7 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
                       >
                         {downloading === quote.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
                       </Button>
-                      {canWhatsapp && (
+                      {canWhatsapp(quote) && (
                         <Button
                           size="sm"
                           variant="outline"
@@ -485,7 +569,7 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
                           <MessageCircle className="h-4 w-4" />
                         </Button>
                       )}
-                      {canManage && (
+                      {canIn(quote.companyId, 'sales.edit') && (
                         <DropdownMenu>
                           <DropdownMenuTrigger asChild>
                             <Button size="sm" variant="ghost" aria-label={t('quotes.more')}><MoreHorizontal className="h-4 w-4" /></Button>
@@ -501,7 +585,7 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
                               <DropdownMenuItem onClick={() => move(quote, 'Declined')}>{t('quotes.decline')}</DropdownMenuItem>
                             )}
                             {quote.status === 'Accepted' && !converted(quote) && (
-                              <DropdownMenuItem onClick={() => askInvoice(quote)}>
+                              <DropdownMenuItem onClick={() => void askInvoice(quote)}>
                                 <FileText className="me-2 h-4 w-4" />{t('quotes.toInvoice')}
                               </DropdownMenuItem>
                             )}
@@ -509,7 +593,7 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
                               <DropdownMenuItem onClick={() => move(quote, 'Draft')}>{t('quotes.reopen')}</DropdownMenuItem>
                             )}
                             <DropdownMenuSeparator />
-                            {canCreate && (
+                            {canIn(quote.companyId, 'sales.create') && (
                               <DropdownMenuItem onClick={() => run(async () => {
                                 const c = await copyQuotation(quote.id);
                                 toast({ title: tr(`Copied as ${c.quoteNumber}`, `تم النسخ برقم ${c.quoteNumber}`) });
@@ -809,6 +893,7 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
         </DialogContent>
       </Dialog>
       {whatsappQuote && (
+        <InCompany companyId={whatsappQuote.companyId} orElseHere>
         <SendDocumentDialog
           open={Boolean(whatsappQuote)}
           onOpenChange={(open) => !open && setWhatsappQuote(null)}
@@ -818,6 +903,7 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
           defaultPhone={clientPhone(whatsappQuote)}
           documentLanguage={whatsappQuote.language || undefined}
         />
+        </InCompany>
       )}
     </div>
   );
