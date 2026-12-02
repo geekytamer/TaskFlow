@@ -211,6 +211,24 @@ export async function createLeaveRequest(
   const data = await apiFetch<any>(`/companies/${companyId}/leave-requests`, { method: 'POST', body: JSON.stringify(input) });
   return decodeRequest(data);
 }
+// ── My leave: the person's own HR records (linked to their login) ───────────
+export interface MyLeaveRecord {
+  employeeId: string;
+  name: string;
+  companyId: string;
+  companyName: string;
+  balance: LeaveBalance;
+  leaveTypes: Array<{ id: string; name: string; paid: boolean }>;
+  requests: LeaveRequest[];
+}
+export async function getMyLeave(): Promise<MyLeaveRecord[]> {
+  const data = await apiFetch<{ records: any[] }>('/me/leave');
+  return (data.records ?? []).map((r) => ({ ...r, requests: (r.requests ?? []).map(decodeRequest) }));
+}
+/** Always Pending: it goes to the approvers of the company the person is registered in. */
+export async function requestMyLeave(input: { employeeId: string; leaveTypeId?: string; startDate: string; endDate: string; reason?: string }): Promise<LeaveRequest> {
+  return decodeRequest(await apiFetch<any>('/me/leave-requests', { method: 'POST', body: JSON.stringify(input) }));
+}
 export async function setLeaveRequestStatus(id: string, status: LeaveRequestStatus, reviewNote?: string): Promise<LeaveRequest> {
   const data = await apiFetch<any>(`/leave-requests/${id}/status`, { method: 'PUT', body: JSON.stringify({ status, reviewNote }) });
   return decodeRequest(data);

@@ -7,7 +7,10 @@
  * On a single company it renders the panel once, as before.
  */
 import * as React from 'react';
+import { usePathname } from 'next/navigation';
+import { useCompany } from '@/context/company-context';
 import { useCompanyScope } from '@/context/company-scope-context';
+import { sectionCompanies } from '../lib/group-aware';
 import { InCompany } from './in-company';
 
 /**
@@ -19,10 +22,13 @@ export const useInCompanySection = () => React.useContext(SectionContext);
 
 export function PerCompany({ children }: { children: React.ReactNode }) {
   const { inTree, companyIds, companyName } = useCompanyScope();
+  const { companies } = useCompany();
+  const pathname = usePathname() ?? '/';
   if (!inTree) return <>{children}</>;
+  const shown = sectionCompanies(companyIds, companies, pathname);
   return (
     <div className="space-y-8">
-      {companyIds.map((id, index) => (
+      {shown.map((id, index) => (
         // After the first section, a page's own title is not repeated.
         <section key={id} aria-label={companyName(id)} className={index > 0 ? 'space-y-3 [&_h1]:hidden' : 'space-y-3'}>
           <h2 className="border-b pb-1 text-sm font-semibold text-muted-foreground">{companyName(id)}</h2>

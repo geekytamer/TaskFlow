@@ -35,6 +35,14 @@ import {
   type LeaveType,
 } from '@/services/hrService';
 import { ApprovalChip } from '@/modules/approvals/components/approval-chip';
+import { useCompanyScope } from '@/context/company-scope-context';
+import { fanOut, latest, type MissingCompany } from '@/lib/fan-out';
+import { issuingCompanies } from '@/lib/umbrella';
+import { CompanyLabel } from '@/modules/groups/components/company-cell';
+import { MissingCompanies } from '@/modules/groups/components/missing-companies';
+import { useCompanyAccess } from '@/modules/groups/hooks/use-company-access';
+import { companiesWithout, groupLeaveTypes, type GroupLeaveType } from '../lib/group-leave';
+import { MyLeaveCard } from './my-leave-card';
 import { useApprovalStatuses } from '@/modules/approvals/hooks/use-approval-statuses';
 
 const STATUS_STYLES: Record<LeaveRequestStatus, string> = {
@@ -44,16 +52,35 @@ const STATUS_STYLES: Record<LeaveRequestStatus, string> = {
   Cancelled: 'bg-muted/50 text-foreground/80 border-border',
 };
 
+/**
+ * Leave for one company, or for a whole group in one list (wave 4): every row
+ * says its company, and each action is checked against that company's rights.
+ * Leave types are kept per company (leave counts where a person is registered)
+ * but shown and edited once by name.
+ */
 export function LeavePage() {
-  const { selectedCompany } = useCompany();
+  const { selectedCompany, companies } = useCompany();
+  const { inTree, companyIds, companyName } = useCompanyScope();
   const { language } = useI18n();
   const { toast } = useToast();
   const confirm = useConfirm();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
-  const { can } = usePermissions();
-  const canCreate = can('hr.create');
-  const canApprove = can('hr.approve');
-  const canManage = can('hr.edit');
+  const { accessOf } = useCompanyAccess();
+  const own = usePermissions();
+  // On one company its own permissions answer; on a group, each company's.
+  const canIn = (companyId: string, key: string) => (inTree ? accessOf(companyId).can(key) : own.can(key));
+  // The group with no register of its own has no staff: never read or offered.
+  const scopeKey = companyIds.join(',');
+  const hrIds = React.useMemo(
+    () => issuingCompanies(inTree ? scopeKey.split(',').filter(Boolean) : selectedCompany ? [selectedCompany.id] : [], companies, 'hr.view'),
+    [inTree, scopeKey, selectedCompany, companies],
+  );
+  const createIds = hrIds.filter((id) => canIn(id, 'hr.create'));
+  const manageIds = hrIds.filter((id) => canIn(id, 'hr.edit'));
+  const canCreate = createIds.length > 0;
+  const canManage = manageIds.length > 0;
+  const [missing, setMissing] = React.useState<MissingCompany[]>([]);
+  const ticket = React.useRef(latest()).current;
 
   const [employees, setEmployees] = React.useState<Employee[]>([]);
   const [types, setTypes] = React.useState<LeaveType[]>([]);
@@ -71,59 +98,86 @@ export function LeavePage() {
   const [form, setForm] = React.useState({ employeeId: '', leaveTypeId: '', startDate: '', endDate: '', reason: '' });
   const [saving, setSaving] = React.useState(false);
 
+  const hrKey = hrIds.join(',');
   const load = React.useCallback(async () => {
-    if (!selectedCompany) return;
+    const ids = hrKey.split(',').filter(Boolean);
+    const mine = ticket.next();
     setLoading(true);
     try {
       const [emps, lts, reqs] = await Promise.all([
-        getEmployees(selectedCompany.id),
-        getLeaveTypes(selectedCompany.id),
-        getLeaveRequests(selectedCompany.id),
+        fanOut(ids, (id) => getEmployees(id)),
+        fanOut(ids, (id) => getLeaveTypes(id)),
+        fanOut(ids, (id) => getLeaveRequests(id)),
       ]);
-      setEmployees(emps);
-      setTypes(lts);
-      setRequests(reqs);
-      const balancePairs = await Promise.all(emps.map(async (e) => [e.id, await getLeaveBalance(e.id)] as const));
-      setBalances(Object.fromEntries(balancePairs));
+      const balancePairs = await Promise.all(emps.rows.map(async (e) => [e.id, await getLeaveBalance(e.id).catch(() => undefined)] as const));
+      if (!ticket.isCurrent(mine)) return;
+      setEmployees(emps.rows);
+      setTypes(lts.rows);
+      setRequests(reqs.rows.sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt)));
+      setBalances(Object.fromEntries(balancePairs.filter((p): p is readonly [string, LeaveBalance] => Boolean(p[1]))));
+      // A company is named once, whichever list it failed on.
+      const seen = new Set<string>();
+      setMissing([...emps.missing, ...lts.missing, ...reqs.missing].filter((m) => !seen.has(m.companyId) && Boolean(seen.add(m.companyId))));
     } finally {
-      setLoading(false);
+      if (ticket.isCurrent(mine)) setLoading(false);
     }
-  }, [selectedCompany]);
+  }, [hrKey, ticket]);
 
   React.useEffect(() => { void load(); }, [load]);
 
   const employeeName = (id: string) => employees.find((e) => e.id === id)?.name ?? '—';
   const typeName = (id?: string) => types.find((t) => t.id === id)?.name ?? '—';
   const fmt = (d: Date) => new Date(d).toLocaleDateString();
+  const groupTypes = React.useMemo(() => groupLeaveTypes(types), [types]);
+  const formEmployee = employees.find((e) => e.id === form.employeeId);
+  const formTypes = formEmployee ? types.filter((t) => t.companyId === formEmployee.companyId) : [];
 
+  // A group type is edited, added or removed in every company the person may manage.
   const handleAddType = async () => {
-    if (!selectedCompany || !newTypeName.trim()) return;
+    const name = newTypeName.trim();
+    if (!name) return;
     try {
-      if (editingType) await updateLeaveType(editingType.id, newTypeName.trim(), newTypePaid);
-      else await createLeaveType(selectedCompany.id, newTypeName.trim(), newTypePaid);
+      if (editingType) {
+        const row = groupTypes.find((g) => g.types.some((t) => t.id === editingType.id));
+        const targets = (row?.types ?? [editingType]).filter((t) => manageIds.includes(t.companyId));
+        for (const t of targets) await updateLeaveType(t.id, name, newTypePaid);
+      } else {
+        const targets = companiesWithout(name, manageIds, types);
+        if (targets.length === 0) throw new Error(tr('This leave type is already there.', 'نوع الإجازة هذا موجود بالفعل.'));
+        for (const id of targets) await createLeaveType(id, name, newTypePaid);
+      }
       setEditingType(null);
       setNewTypeName(''); setNewTypePaid(true);
       setTypeDialogOpen(false);
       await load();
     } catch (error: any) {
-      toast({ variant: 'destructive', title: tr('Could not add leave type', 'تعذر إضافة نوع الإجازة'), description: error?.message });
+      await load();
+      toast({ variant: 'destructive', title: tr('Could not save leave type', 'تعذر حفظ نوع الإجازة'), description: error?.message });
     }
   };
 
-  const handleDeleteType = async (t: LeaveType) => {
+  const handleDeleteType = async (row: GroupLeaveType<LeaveType>) => {
+    const targets = row.types.filter((t) => manageIds.includes(t.companyId));
+    if (targets.length > 1 && !(await confirm({
+      title: tr(`Delete "${row.name}"?`, `حذف "${row.name}"؟`),
+      description: tr(`It is removed from ${targets.length} companies.`, `سيُحذف من ${targets.length} شركات.`),
+      confirmText: tr('Delete', 'حذف'), cancelText: tr('Cancel', 'إلغاء'), destructive: true,
+    }))) return;
     try {
-      await deleteLeaveType(t.id);
+      for (const t of targets) await deleteLeaveType(t.id);
       await load();
     } catch (error: any) {
+      await load();
       toast({ variant: 'destructive', title: tr('Could not delete leave type', 'تعذر حذف نوع الإجازة'), description: error?.message });
     }
   };
 
   const handleCreateRequest = async () => {
-    if (!selectedCompany || !form.employeeId || !form.startDate || !form.endDate) return;
+    if (!formEmployee || !form.startDate || !form.endDate) return;
     setSaving(true);
     try {
-      await createLeaveRequest(selectedCompany.id, {
+      // The request is made where the person is registered: their leave counts there.
+      await createLeaveRequest(formEmployee.companyId, {
         employeeId: form.employeeId,
         leaveTypeId: form.leaveTypeId || undefined,
         startDate: form.startDate,
@@ -173,11 +227,14 @@ export function LeavePage() {
           <p className="text-muted-foreground">{tr('Track requests, approvals, and balances.', 'تتبّع الطلبات والموافقات والأرصدة.')}</p>
         </div>
         {canCreate && (
-          <Button onClick={() => setDialogOpen(true)} disabled={employees.length === 0}>
+          <Button onClick={() => setDialogOpen(true)} disabled={!employees.some((e) => createIds.includes(e.companyId))}>
             <Plus className="me-2 h-4 w-4" />{tr('New Request', 'طلب جديد')}
           </Button>
         )}
       </div>
+
+      {inTree && <MissingCompanies missing={missing} />}
+      <MyLeaveCard onChanged={() => { void load(); }} />
 
       <div className="grid gap-6 lg:grid-cols-3">
         <Card className="lg:col-span-2">
@@ -203,7 +260,7 @@ export function LeavePage() {
                   <TableRow><TableCell colSpan={6} className="h-24 text-center text-muted-foreground">{tr('No leave requests yet.', 'لا توجد طلبات إجازة بعد.')}</TableCell></TableRow>
                 ) : requests.map((r) => (
                   <TableRow key={r.id}>
-                    <TableCell className="font-medium">{employeeName(r.employeeId)}</TableCell>
+                    <TableCell className="font-medium">{employeeName(r.employeeId)}<CompanyLabel companyId={r.companyId} /></TableCell>
                     <TableCell>{typeName(r.leaveTypeId)}</TableCell>
                     <TableCell className="text-sm">{fmt(r.startDate)} – {fmt(r.endDate)}</TableCell>
                     <TableCell className="text-end">{r.days}</TableCell>
@@ -215,7 +272,7 @@ export function LeavePage() {
                       )}
                     </TableCell>
                     <TableCell className="text-end">
-                      {canApprove && (
+                      {canIn(r.companyId, 'hr.approve') && (
                         <div className="flex justify-end gap-1">
                           {r.status === 'Pending' && approvalStatus.statusOf(r.id)?.status !== 'pending' && (
                             <>
@@ -243,19 +300,40 @@ export function LeavePage() {
               </CardHeader>
               <CardContent className="space-y-3">
                 <div className="space-y-2">
-                  {types.length === 0 && <p className="text-sm text-muted-foreground">{tr('No leave types yet.', 'لا توجد أنواع بعد.')}</p>}
-                  {types.map((t) => (
-                    <div key={t.id} className="flex items-center justify-between rounded-md border px-3 py-1.5">
-                      <span className="text-sm">{t.name}</span>
-                      <div className="flex items-center gap-2">
-                        <Badge variant="outline" className={t.paid ? 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-500/30' : 'bg-muted/50 text-muted-foreground border-border'}>
-                          {t.paid ? tr('Paid', 'مدفوعة') : tr('Unpaid', 'غير مدفوعة')}
-                        </Badge>
-                        <button type="button" onClick={() => { setEditingType(t); setNewTypeName(t.name); setNewTypePaid(t.paid); setTypeDialogOpen(true); }} className="text-muted-foreground hover:text-foreground" aria-label={tr(`Edit ${t.name}`, `تعديل ${t.name}`)}><Pencil className="h-3.5 w-3.5" /></button>
-                        <button type="button" onClick={() => handleDeleteType(t)} className="text-muted-foreground hover:text-destructive" aria-label={tr(`Delete ${t.name}`, `حذف ${t.name}`)}><Trash2 className="h-3.5 w-3.5" /></button>
+                  {groupTypes.length === 0 && <p className="text-sm text-muted-foreground">{tr('No leave types yet.', 'لا توجد أنواع بعد.')}</p>}
+                  {groupTypes.map((row) => {
+                    const lacking = inTree ? companiesWithout(row.name, manageIds, types) : [];
+                    return (
+                      <div key={row.key} className="rounded-md border px-3 py-1.5">
+                        <div className="flex items-center justify-between">
+                          <span className="text-sm">{row.name}</span>
+                          <div className="flex items-center gap-2">
+                            <Badge variant="outline" className={row.paid ? 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-500/30' : 'bg-muted/50 text-muted-foreground border-border'}>
+                              {row.mixed ? tr('Paid in some', 'مدفوعة في بعضها') : row.paid ? tr('Paid', 'مدفوعة') : tr('Unpaid', 'غير مدفوعة')}
+                            </Badge>
+                            <button type="button" onClick={() => { setEditingType(row.types[0]); setNewTypeName(row.name); setNewTypePaid(row.paid); setTypeDialogOpen(true); }} className="text-muted-foreground hover:text-foreground" aria-label={tr(`Edit ${row.name}`, `تعديل ${row.name}`)}><Pencil className="h-3.5 w-3.5" /></button>
+                            <button type="button" onClick={() => handleDeleteType(row)} className="text-muted-foreground hover:text-destructive" aria-label={tr(`Delete ${row.name}`, `حذف ${row.name}`)}><Trash2 className="h-3.5 w-3.5" /></button>
+                          </div>
+                        </div>
+                        {lacking.length > 0 && (
+                          <button
+                            type="button"
+                            className="mt-1 text-start text-xs text-amber-700 hover:underline dark:text-amber-300"
+                            onClick={async () => {
+                              try {
+                                for (const id of lacking) await createLeaveType(id, row.name, row.paid);
+                              } catch (error: any) {
+                                toast({ variant: 'destructive', title: tr('Could not add leave type', 'تعذر إضافة نوع الإجازة'), description: error?.message });
+                              }
+                              await load();
+                            }}
+                          >
+                            {tr(`Missing in ${lacking.map(companyName).join('، ')}. Add there`, `غير موجود في ${lacking.map(companyName).join('، ')}. أضِفه هناك`)}
+                          </button>
+                        )}
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
                 <div className="border-t pt-3">
                   <Button size="sm" variant="outline" onClick={() => { setEditingType(null); setNewTypeName(''); setNewTypePaid(true); setTypeDialogOpen(true); }}>
@@ -277,7 +355,7 @@ export function LeavePage() {
                 const b = balances[e.id];
                 return (
                   <div key={e.id} className="flex items-center justify-between text-sm">
-                    <span>{e.name}</span>
+                    <span>{e.name}<CompanyLabel companyId={e.companyId} /></span>
                     <span className="text-muted-foreground">
                       {b ? `${b.remaining} / ${b.allowance}` : '—'}
                       {b && b.pending > 0 ? <span className="text-amber-600 dark:text-amber-400"> (+{b.pending} {tr('pending', 'معلّق')})</span> : null}
@@ -296,9 +374,13 @@ export function LeavePage() {
           <div className="grid gap-3">
             <div className="space-y-1">
               <Label>{tr('Employee', 'الموظف')} *</Label>
-              <Select value={form.employeeId} onValueChange={(v) => setForm((p) => ({ ...p, employeeId: v }))}>
+              <Select value={form.employeeId} onValueChange={(v) => setForm((p) => ({ ...p, employeeId: v, leaveTypeId: '' }))}>
                 <SelectTrigger><SelectValue placeholder={tr('Select employee', 'اختر موظفاً')} /></SelectTrigger>
-                <SelectContent>{employees.map((e) => <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>)}</SelectContent>
+                <SelectContent>
+                  {employees.filter((e) => createIds.includes(e.companyId)).map((e) => (
+                    <SelectItem key={e.id} value={e.id}>{inTree ? `${e.name} · ${companyName(e.companyId)}` : e.name}</SelectItem>
+                  ))}
+                </SelectContent>
               </Select>
             </div>
             <div className="space-y-1">
@@ -307,7 +389,7 @@ export function LeavePage() {
                 <SelectTrigger><SelectValue placeholder={tr('None', 'بدون')} /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="none">{tr('None', 'بدون')}</SelectItem>
-                  {types.map((t) => <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>)}
+                  {formTypes.map((t) => <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>)}
                 </SelectContent>
               </Select>
             </div>
@@ -328,7 +410,7 @@ export function LeavePage() {
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setDialogOpen(false)}>{tr('Cancel', 'إلغاء')}</Button>
-            <Button onClick={handleCreateRequest} disabled={saving || !form.employeeId || !form.startDate || !form.endDate}>{tr('Submit', 'إرسال')}</Button>
+            <Button onClick={handleCreateRequest} disabled={saving || !formEmployee || !form.startDate || !form.endDate}>{tr('Submit', 'إرسال')}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
