@@ -7,6 +7,7 @@ import { sumByCurrency } from '@/lib/money-by-currency';
 import { CompanyLabel } from '@/modules/groups/components/company-cell';
 import { CurrencyTotals } from '@/modules/groups/components/currency-totals';
 import { MissingCompanies } from '@/modules/groups/components/missing-companies';
+import { useCompanyAccess } from '@/modules/groups/hooks/use-company-access';
 import { CreateTargetSelect, useCreateTarget } from '@/modules/groups/components/company-picker';
 import { useCurrencyOf } from '@/modules/groups/hooks/use-currency-of';
 import * as React from 'react';
@@ -120,14 +121,14 @@ const emptyPurchaseForm = (): PurchaseForm => ({
 export function PurchasesPage() {
   const { selectedCompany } = useCompany();
   const { can } = usePermissions();
-  const canApprove = can('purchasing.approve');
-  const canEditOrders = can('purchasing.edit');
-  const canDeleteOrders = can('purchasing.delete');
+  const { accessOf } = useCompanyAccess();
   const { toast } = useToast();
   const confirm = useConfirm();
   const { amountIn } = useCompanyCurrency();
   // A group shown whole: every company's orders; the form works on one company.
-  const { companyIds } = useCompanyScope();
+  const { companyIds, inTree } = useCompanyScope();
+  // Each order is worked on in its own company: its buttons follow the person's rights there.
+  const canIn = (companyId: string, key: string) => (inTree ? accessOf(companyId).can(key) : can(key));
   const scopeKey = companyIds.join(',');
   const [missing, setMissing] = React.useState<MissingCompany[]>([]);
   const createTarget = useCreateTarget('purchasing.create');
@@ -1114,7 +1115,7 @@ export function PurchasesPage() {
                     >
                       {tr('Docs', 'المستندات')}
                     </Button>
-                    {order.approvalStatus === 'pending' && canApprove && (
+                    {order.approvalStatus === 'pending' && canIn(order.companyId, 'purchasing.approve') && (
                       <>
                         <Button
                           variant="outline"
@@ -1134,7 +1135,7 @@ export function PurchasesPage() {
                         </Button>
                       </>
                     )}
-                    {order.status === 'Draft' && canEditOrders && (
+                    {order.status === 'Draft' && canIn(order.companyId, 'purchasing.edit') && (
                       <Button variant="outline" size="sm" onClick={() => openEdit(order)}>
                         <Pencil className="me-2 h-4 w-4" />{tr('Edit', 'تعديل')}
                       </Button>
@@ -1163,7 +1164,7 @@ export function PurchasesPage() {
                           : tr('No action', 'لا يوجد إجراء')}
                       </span>
                     )}
-                    {canDeleteOrders && (
+                    {canIn(order.companyId, 'purchasing.delete') && (
                       <Button
                         variant="outline"
                         size="sm"

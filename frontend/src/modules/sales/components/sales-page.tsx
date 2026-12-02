@@ -387,10 +387,10 @@ export function SalesPage() {
           <TabsTrigger value="services">{language === 'ar' ? 'الخدمات والأسعار' : 'Services & prices'}</TabsTrigger>
         </TabsList>
         <TabsContent value="services" className="mt-4">
-          <PerCompany><ServicesPanel /></PerCompany>
+          <ServicesPanel />
         </TabsContent>
         <TabsContent value="quotations" className="mt-4">
-          <PerCompany><QuotationsPanel /></PerCompany>
+          <QuotationsPanel />
         </TabsContent>
         <TabsContent value="returns" className="mt-4">
           <PerCompany><ReturnsPanel /></PerCompany>

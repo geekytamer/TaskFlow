@@ -344,6 +344,9 @@ export interface Client {
   flexiUpfrontPct?: number | null;
   flexiMaxMonths?: number | null;
   flexiState?: 'active' | 'frozen' | 'closed' | null;
+  /** The contact behind this row, and its link to the same record in other group companies (wave 3). */
+  contactId?: string;
+  groupLinkId?: string | null;
 }
 
 export interface Supplier {
@@ -357,6 +360,9 @@ export interface Supplier {
   paymentTermsDays?: number;
   notes?: string;
   isActive: boolean;
+  /** The contact behind this row, and its link to the same record in other group companies (wave 3). */
+  contactId?: string;
+  groupLinkId?: string | null;
 }
 
 export interface InventoryItem {
@@ -384,6 +390,8 @@ export interface InventoryItem {
   customFields?: Record<string, unknown>;
   /** Set when the item was removed but its history had to stay. */
   archivedAt?: Date;
+  /** Shared by copies of the same item in other companies of the group (wave 3). */
+  groupLinkId?: string | null;
 }
 
 export interface RecipeComponent {
@@ -1513,6 +1521,8 @@ export interface Contact {
   customFields?: Record<string, unknown>;
   createdAt: Date;
   updatedAt: Date;
+  /** Shared by copies of the same contact in other companies of the group (wave 3). */
+  groupLinkId?: string | null;
 }
 
 export type PayoutMethod = 'Bank transfer' | 'Cash' | 'Wallet' | 'Other';

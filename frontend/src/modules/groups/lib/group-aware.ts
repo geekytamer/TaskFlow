@@ -16,6 +16,8 @@ export const GROUP_AWARE_PAGES: ReadonlySet<string> = new Set([
   '/', '/tasks', '/projects', '/contacts', '/clients', '/suppliers', '/sales', '/purchases',
   '/purchases/requisitions', '/finance', '/approvals', '/crm/commissions', '/documents', '/hr/leave',
   '/hr/me', '/hr/employees', '/hr/attendance', '/hr/payroll',
+  // Inventory: one product catalogue, then each company's stock in its own section (the route renders both).
+  '/inventory',
 ]);
 
 /**

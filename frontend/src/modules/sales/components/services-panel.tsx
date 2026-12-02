@@ -4,6 +4,7 @@ import { BilingualNameFields, namesOf, namesPayload, type BilingualNames } from 
 import { displayName } from '@/lib/display-name';
 import { matchesSearch } from '@/lib/search-normalize';
 import * as React from 'react';
+import { LinkSuggestions } from '@/modules/groups/components/link-suggestions';
 import { Languages, Loader2, Pencil, PlusCircle, Tags, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useConfirm } from '@/components/ui/confirm-dialog';
@@ -19,11 +20,23 @@ import { useCompany } from '@/context/company-context';
 import { useI18n } from '@/context/i18n-context';
 import { usePermissions } from '@/context/permissions-context';
 import { useToast } from '@/hooks/use-toast';
-import { CurrencyAmount, useCompanyCurrency } from '@/lib/currency';
+import { CurrencyAmount } from '@/lib/currency';
 import type { InventoryItem } from '@/modules/operations/types';
 import { createService, DEFAULT_SERVICE_CATEGORY, deleteService, getServices, updateService } from '@/services/servicesService';
 import { suggestName } from '@/services/nameSuggestionService';
 import { Checkbox } from '@/components/ui/checkbox';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { useCompanyScope } from '@/context/company-scope-context';
+import type { MissingCompany } from '@/lib/fan-out';
+import { useAcross } from '@/modules/groups/hooks/use-across';
+import { useCompanyAccess } from '@/modules/groups/hooks/use-company-access';
+import { useModuleSkip } from '@/modules/groups/hooks/use-module-skip';
+import { useRowMoney } from '@/modules/groups/hooks/use-row-money';
+import { CreateTargetSelect, useCreateTarget } from '@/modules/groups/components/company-picker';
+import { LinkMenuItems, LinkedCompanies, useFolded } from '@/modules/groups/components/linked-records';
+import { MissingCompanies } from '@/modules/groups/components/missing-companies';
+import { catalogueLines, rowsOf } from '@/modules/groups/lib/fold-links';
+import { MoreHorizontal } from 'lucide-react';
 
 /** The category name of a service; no category or the default shows as one "General" group. */
 export function serviceCategoryOf(service: Pick<InventoryItem, 'category'>): string {
@@ -41,35 +54,51 @@ export function serviceCategories(services: Pick<InventoryItem, 'category'>[]): 
   });
 }
 
-/** Sales → Services & prices: the company's price list of non-stock items. */
+/**
+ * Sales → Services & prices: the company's price list of non-stock items. With
+ * a group open whole it is one price list: the same service in several
+ * companies is one row, with each company's own price; each row's actions
+ * follow the rights in its own company.
+ */
 export function ServicesPanel() {
   const { selectedCompany } = useCompany();
   const { language } = useI18n();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
   const { can } = usePermissions();
-  // Prices show in the company's own currency; without it they fell back to US$.
-  const { currencyCode } = useCompanyCurrency();
+  const { companyName } = useCompanyScope();
+  const { inTree, read, key: scopeKey } = useAcross();
+  const { accessOf } = useCompanyAccess();
+  const skipOff = useModuleSkip();
+  const { currencyOf } = useRowMoney();
+  const createTarget = useCreateTarget('sales.create');
   const { toast } = useToast();
   const confirm = useConfirm();
   const companyId = selectedCompany?.id ?? '';
-  const canCreate = can('sales.create');
-  const canEdit = can('sales.edit');
-  const canDelete = can('sales.delete');
+  // Where a new service goes: the chosen company of the group, or the one open.
+  const newIn = inTree ? createTarget.target : companyId;
+  const canCreate = inTree ? Boolean(createTarget.target) : can('sales.create');
+  const canEditIn = (id: string) => accessOf(id).can('sales.edit');
+  const canDeleteIn = (id: string) => accessOf(id).can('sales.delete');
+  const canEdit = inTree ? true : can('sales.edit');
+  const canDelete = inTree ? true : can('sales.delete');
 
   const [services, setServices] = React.useState<InventoryItem[]>([]);
+  const [missing, setMissing] = React.useState<MissingCompany[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [query, setQuery] = React.useState('');
   /** null = every category. */
   const [category, setCategory] = React.useState<string | null>(null);
   const [editing, setEditing] = React.useState<InventoryItem | 'new' | null>(null);
   const [fillingNames, setFillingNames] = React.useState(false);
-  const missingNames = services.filter((s) => !(s.nameAr && s.nameEn));
+  const missingNames = services.filter((s) => !(s.nameAr && s.nameEn) && canEditIn(s.companyId) && (!inTree || s.companyId === (newIn || s.companyId)));
 
   const load = React.useCallback(async () => {
-    if (!companyId) return;
+    if (!scopeKey) return;
     setLoading(true);
     try {
-      setServices(await getServices(companyId));
+      const answer = await read((id) => getServices(id), skipOff('sales'));
+      setServices(answer.rows);
+      setMissing(answer.missing);
     } catch (error: any) {
       setServices([]);
       toast({ variant: 'destructive', title: tr('Services could not be loaded', 'تعذّر تحميل الخدمات'), description: error?.message });
@@ -77,13 +106,13 @@ export function ServicesPanel() {
       setLoading(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [companyId, toast]);
+  }, [scopeKey, read, skipOff, toast]);
 
   React.useEffect(() => { load(); }, [load]);
 
   const remove = async (service: InventoryItem) => {
     const ok = await confirm({
-      title: tr('Remove this service?', 'حذف هذه الخدمة؟'),
+      title: inTree ? tr(`Remove this service from ${companyName(service.companyId)}?`, `حذف هذه الخدمة من ${companyName(service.companyId)}؟`) : tr('Remove this service?', 'حذف هذه الخدمة؟'),
       description: tr('Quotations and invoices that already use it keep it.', 'العروض والفواتير اللي تستخدمها تبقى كما هي.'),
       confirmText: tr('Remove', 'حذف'),
     });
@@ -100,12 +129,14 @@ export function ServicesPanel() {
   const categoryLabel = (c: string) => (c === DEFAULT_SERVICE_CATEGORY ? tr('General', 'عام') : c);
   // A chosen category that no longer exists (its last service moved or removed) falls back to all.
   const activeCategory = category && categories.includes(category) ? category : null;
-  const shown = services
+  const matching = services
     .filter((s) => !activeCategory || serviceCategoryOf(s) === activeCategory)
     .filter((s) => !query.trim() || matchesSearch(query, s.name, s.nameAr, s.nameEn, s.category));
+  // The same service in several group companies is one row.
+  const shown = useFolded(matching);
   // Grouped under a heading row per category; one category alone needs no heading.
   const groups = categories
-    .map((c) => ({ category: c, items: shown.filter((s) => serviceCategoryOf(s) === c) }))
+    .map((c) => ({ category: c, items: shown.filter((f) => serviceCategoryOf(f.lead) === c) }))
     .filter((g) => g.items.length > 0);
   const showHeadings = categories.length > 1 && !activeCategory;
   const columns = (canEdit || canDelete) ? 5 : 4;
@@ -128,6 +159,8 @@ export function ServicesPanel() {
             {tr(`Suggest missing names (${missingNames.length})`, `اقترح الأسماء الناقصة (${missingNames.length})`)}
           </Button>
         )}
+        <CreateTargetSelect {...createTarget} />
+        <LinkSuggestions kind="item" services onLinked={load} />
         {canCreate && (
           <Button onClick={() => setEditing('new')}>
             <PlusCircle className="me-2 h-4 w-4" aria-hidden />
@@ -158,6 +191,7 @@ export function ServicesPanel() {
         </div>
       )}
 
+      <MissingCompanies missing={missing} />
       {loading && !services.length ? (
         <Skeleton className="h-40 w-full rounded-lg" />
       ) : !services.length ? (
@@ -199,13 +233,46 @@ export function ServicesPanel() {
                     </TableCell>
                   </TableRow>
                 )}
-                {group.items.map((service) => (
+                {group.items.map((folded) => {
+                const service = folded.lead;
+                const lines = catalogueLines(folded);
+                const rows = rowsOf(folded);
+                return (
                 <TableRow key={service.id}>
-                  <TableCell className="font-medium"><bdi>{displayName(service, language)}</bdi>{service.nameAr && service.nameEn && <div className="text-xs font-normal text-muted-foreground"><bdi>{displayName(service, language === 'ar' ? 'en' : 'ar')}</bdi></div>}</TableCell>
+                  <TableCell className="font-medium"><bdi>{displayName(service, language)}</bdi>{service.nameAr && service.nameEn && <div className="text-xs font-normal text-muted-foreground"><bdi>{displayName(service, language === 'ar' ? 'en' : 'ar')}</bdi></div>}<LinkedCompanies companyIds={folded.companyIds} /></TableCell>
                   <TableCell className="text-muted-foreground"><bdi>{service.unit}</bdi></TableCell>
                   <TableCell className="text-muted-foreground">{service.vatApplicable === false ? tr('No VAT', 'بدون ضريبة') : tr('VAT', 'عليها ضريبة')}</TableCell>
-                  <TableCell className="text-end tabular-nums"><CurrencyAmount value={service.salePrice ?? 0} currencyCode={currencyCode} /></TableCell>
-                  {(canEdit || canDelete) && (
+                  <TableCell className="text-end tabular-nums">
+                    {/* Each company keeps its own price, in its own currency. */}
+                    {lines.length > 1 ? lines.map((line) => (
+                      <div key={line.id} className="whitespace-nowrap">
+                        <span className="me-2 text-xs text-muted-foreground"><bdi>{companyName(line.companyId)}</bdi></span>
+                        {currencyOf(line.companyId) ? <CurrencyAmount value={line.price ?? 0} currencyCode={currencyOf(line.companyId)!} /> : '—'}
+                      </div>
+                    )) : currencyOf(service.companyId) ? <CurrencyAmount value={service.salePrice ?? 0} currencyCode={currencyOf(service.companyId)!} /> : '—'}
+                  </TableCell>
+                  {inTree ? (
+                    <TableCell className="text-end">
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button size="icon" variant="ghost" aria-label={tr('Actions', 'الإجراءات')}><MoreHorizontal className="h-4 w-4" /></Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end">
+                          {rows.filter((r) => canEditIn(r.companyId)).map((r) => (
+                            <DropdownMenuItem key={`edit-${r.id}`} onClick={() => setEditing(r)}>
+                              <Pencil className="me-2 h-4 w-4" aria-hidden />{tr('Edit', 'تعديل')} · <bdi>{companyName(r.companyId)}</bdi>
+                            </DropdownMenuItem>
+                          ))}
+                          {rows.filter((r) => canDeleteIn(r.companyId)).map((r) => (
+                            <DropdownMenuItem key={`del-${r.id}`} className="text-destructive focus:text-destructive" onClick={() => remove(r)}>
+                              <Trash2 className="me-2 h-4 w-4" aria-hidden />{tr('Remove from ', 'حذف من ')}<bdi>{companyName(r.companyId)}</bdi>
+                            </DropdownMenuItem>
+                          ))}
+                          <LinkMenuItems folded={folded} kind="item" sourceId={(r) => r.id} createKey="sales.create" editKey="sales.edit" onChanged={load} />
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </TableCell>
+                  ) : (canEdit || canDelete) && (
                     <TableCell>
                       <div className="flex justify-end gap-1">
                         {canEdit && (
@@ -222,7 +289,8 @@ export function ServicesPanel() {
                     </TableCell>
                   )}
                 </TableRow>
-                ))}
+                );
+                })}
                 </React.Fragment>
               ))}
             </TableBody>
@@ -232,13 +300,13 @@ export function ServicesPanel() {
 
       <MissingNamesDialog
         open={fillingNames}
-        companyId={companyId}
+        companyId={newIn || companyId}
         services={missingNames}
         onClose={() => setFillingNames(false)}
         onSaved={() => { setFillingNames(false); load(); }}
       />
       <ServiceDialog
-        companyId={companyId}
+        companyId={editing && editing !== 'new' ? editing.companyId : newIn}
         service={editing}
         categories={categories.filter((c) => c !== DEFAULT_SERVICE_CATEGORY)}
         defaultCategory={activeCategory ?? undefined}

@@ -72,6 +72,16 @@ export async function copyQuotation(id: string): Promise<Quotation> {
   return mapQuotation(await apiFetch(`/quotations/${id}/copy`, { method: 'POST' }));
 }
 
+/**
+ * A copy of a quote in another company of the group: its client and items
+ * become that company's (linked copies); lines it couldn't bring are kept as
+ * text. A quote in a currency foreign to that company needs a rate.
+ */
+export async function copyQuotationTo(id: string, companyId: string, exchangeRate?: number): Promise<{ quote: Quotation; linesKeptAsText: number }> {
+  const raw = await apiFetch<any>(`/quotations/${id}/copy`, { method: 'POST', body: JSON.stringify({ companyId, exchangeRate }) });
+  return { quote: mapQuotation(raw), linesKeptAsText: Number(raw?.linesKeptAsText ?? 0) };
+}
+
 /** `includeOptional` = indexes into the quote's items of the optional lines the client took. */
 export async function convertQuotationToSalesOrder(id: string, data: { includeOptional?: number[] } = {}): Promise<SalesOrder> {
   return apiFetch<SalesOrder>(`/quotations/${id}/sales-order`, { method: 'POST', body: JSON.stringify(data) });

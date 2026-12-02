@@ -5,6 +5,7 @@ import { fanOut, type MissingCompany } from '@/lib/fan-out';
 import { CompanyLabel } from '@/modules/groups/components/company-cell';
 import { MissingCompanies } from '@/modules/groups/components/missing-companies';
 import { CreateInCompany } from '@/modules/groups/components/company-picker';
+import { useCompanyAccess } from '@/modules/groups/hooks/use-company-access';
 import { useCurrencyOf } from '@/modules/groups/hooks/use-currency-of';
 import * as React from 'react';
 import { format } from 'date-fns';
@@ -152,9 +153,11 @@ export function RequisitionsPage() {
   const { toast } = useToast();
   const confirm = useConfirm();
   const { amountIn } = useCompanyCurrency();
-  const canApprove = usePermissions().can('purchasing.approve');
-  // A group shown whole: every company's requisitions, each in its own currency.
-  const { companyIds } = useCompanyScope();
+  const { can } = usePermissions();
+  // A group shown whole: every company's requisitions, each in its own currency and approved by its own approvers.
+  const { companyIds, inTree } = useCompanyScope();
+  const { accessOf } = useCompanyAccess();
+  const canApprove = (companyId: string) => (inTree ? accessOf(companyId).can('purchasing.approve') : can('purchasing.approve'));
   const scopeKey = companyIds.join(',');
   const [missing, setMissing] = React.useState<MissingCompany[]>([]);
   const currencyOf = useCurrencyOf();
@@ -249,7 +252,7 @@ export function RequisitionsPage() {
                         <Send className="me-1 h-4 w-4" />{tr('Submit', 'تقديم')}
                       </Button>
                     )}
-                    {r.status === 'Submitted' && canApprove && approvalStatus.statusOf(r.id)?.status !== 'pending' && (
+                    {r.status === 'Submitted' && canApprove(r.companyId) && approvalStatus.statusOf(r.id)?.status !== 'pending' && (
                       <>
                         <Button variant="ghost" size="sm" disabled={busy} onClick={() => act(() => actOnPurchaseRequisition(r.id, 'approve'), tr('Approved', 'تم الاعتماد'))}>
                           <CheckCircle2 className="me-1 h-4 w-4" />{tr('Approve', 'اعتماد')}

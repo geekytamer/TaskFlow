@@ -3,10 +3,11 @@
 import { displayName } from '@/lib/display-name';
 import { useCompanyScope } from '@/context/company-scope-context';
 import { fanOut, type MissingCompany } from '@/lib/fan-out';
-import { CompanyLabel } from '@/modules/groups/components/company-cell';
+import { LinkMenuItems, LinkedCompanies, useFolded } from '@/modules/groups/components/linked-records';
 import { MissingCompanies } from '@/modules/groups/components/missing-companies';
 import { CreateTargetSelect, useCreateTarget } from '@/modules/groups/components/company-picker';
 import * as React from 'react';
+import { LinkSuggestions } from '@/modules/groups/components/link-suggestions';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -312,6 +313,8 @@ export function ContactsPage() {
     }
     return result;
   }, [contacts, roleFilter, quickFilter, search, currentUser?.id]);
+  // The same contact in several group companies is one row, led by the first one shown.
+  const folded = useFolded(filtered);
 
   const quickCounts = React.useMemo(() => ({
     all: contacts.length,
@@ -468,6 +471,7 @@ export function ContactsPage() {
       description={t('contacts.subtitle')}
       actions={
         <div className="flex flex-wrap items-center gap-2">
+        <LinkSuggestions kind="contact" onLinked={() => void reloadContacts()} />
         {selectedCompany && !createTarget.inTree ? (
           <CsvImportExport
             exportPath={`/companies/${selectedCompany.id}/contacts/export`}
@@ -624,7 +628,7 @@ export function ContactsPage() {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {filtered.map(c => (
+            {folded.map(({ lead: c, companyIds: linkedIn, ...fold }) => (
               <TableRow key={c.id} data-tutorial="contact-row" data-state={selected.has(c.id) ? 'selected' : undefined} className="cursor-pointer hover:bg-muted/40" onClick={() => openCrmPanel(c)}>
                 {canManage && (
                   <TableCell className="w-8" onClick={e => e.stopPropagation()}>
@@ -639,7 +643,7 @@ export function ContactsPage() {
                       <Link href={`/contacts/${c.id}`} onClick={e => e.stopPropagation()} className="hover:text-primary hover:underline">
                         <bdi>{displayName(c, language)}</bdi>
                       </Link>
-                      <CompanyLabel companyId={c.companyId} />
+                      <LinkedCompanies companyIds={linkedIn} />
                     </span>
                     {c.visibility === 'Private' && <Lock className="h-3 w-3 text-red-400 shrink-0" />}
                     {(c as any).priority && (
@@ -720,6 +724,7 @@ export function ContactsPage() {
                           </DropdownMenuItem>
                         </>
                       )}
+                      <LinkMenuItems folded={{ lead: c, companyIds: linkedIn, ...fold }} kind="contact" sourceId={(x) => x.id} createKey="contacts.create" editKey="contacts.manage" onChanged={() => void reloadContacts()} shareable={c.visibility !== 'Private'} />
                     </DropdownMenuContent>
                   </DropdownMenu>
                 </TableCell>

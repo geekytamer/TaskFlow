@@ -85,6 +85,8 @@ export interface Contact {
   lastActivityAt?: string | null;
   createdAt: Date;
   updatedAt: Date;
+  /** Shared with the same record in other companies of the group (wave 3). */
+  groupLinkId?: string | null;
 }
 
 const toDate = (v: any) => (v ? new Date(v) : undefined);
@@ -101,6 +103,8 @@ function decodeContact(raw: any): Contact {
 
 export interface ContactSummary {
   contact: Contact;
+  /** The same contact in other group companies the person may open (wave 3). */
+  alsoIn?: Array<{ id: string; companyId: string; companyName: string }>;
   totals: {
     invoiceCount: number;
     invoiceOutstanding: number;

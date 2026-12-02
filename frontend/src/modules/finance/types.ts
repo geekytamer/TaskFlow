@@ -20,6 +20,10 @@ export interface Client {
   paymentMethod?: string;
   status?: 'Lead' | 'Active' | 'At Risk' | 'Inactive';
   notes?: string;
+  /** The contact behind this client row. */
+  contactId?: string;
+  /** Shared with the same record in other companies of the group (wave 3). */
+  groupLinkId?: string | null;
 }
 
 export type NumberingEntityType =

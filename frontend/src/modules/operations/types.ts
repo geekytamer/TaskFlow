@@ -22,6 +22,8 @@ export interface InventoryItem {
   customFields?: Record<string, unknown>;
   /** Set when the item was removed but records still name it. */
   archivedAt?: string;
+  /** Shared with the same record in other companies of the group (wave 3). */
+  groupLinkId?: string | null;
 }
 
 export interface Supplier {
@@ -35,6 +37,10 @@ export interface Supplier {
   paymentTermsDays?: number;
   notes?: string;
   isActive: boolean;
+  /** The contact behind this supplier row. */
+  contactId?: string;
+  /** Shared with the same record in other companies of the group (wave 3). */
+  groupLinkId?: string | null;
 }
 
 export type PurchaseOrderStatus =

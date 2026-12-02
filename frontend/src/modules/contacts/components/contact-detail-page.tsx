@@ -306,6 +306,16 @@ export function ContactDetailPage({ contactId }: { contactId: string }) {
               {(c.nameAr && c.nameEn && c.nameAr !== c.nameEn) && (
                 <p className="text-sm text-muted-foreground" dir="auto">{c.name === c.nameAr ? c.nameEn : c.nameAr}</p>
               )}
+              {(summary.alsoIn?.length ?? 0) > 0 && (
+                <p className="flex flex-wrap items-center gap-1.5 text-sm text-muted-foreground">
+                  {tr('Also in:', 'موجود أيضًا في:')}
+                  {summary.alsoIn!.map((copy) => (
+                    <Link key={copy.id} href={`/contacts/${copy.id}`} className="rounded border px-1.5 py-px text-xs hover:bg-muted hover:text-foreground">
+                      <bdi>{copy.companyName}</bdi>
+                    </Link>
+                  ))}
+                </p>
+              )}
               <div className="flex flex-wrap items-center gap-1.5">
                 {roles.map((r) => (
                   <span key={r} className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${ROLE_COLORS[r] ?? ''}`}>

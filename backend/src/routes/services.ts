@@ -4,6 +4,7 @@ import { asRecord, nameOf, optionalNumber, optionalString, parseNameSides, requi
 import type { RouteContext } from './context';
 import { HttpError } from '../http';
 import { type AuthedRequest, handler } from './shared';
+import { followLinks } from './group-links';
 
 /**
  * Sales → Services & prices (spec 2026-11-06-documents-hub-design, stage 3).
@@ -97,7 +98,9 @@ export function registerServiceRoutes(app: Express, ctx: RouteContext): void {
         vatApplicable: body.vatApplicable === undefined ? undefined : Boolean(body.vatApplicable),
         salePrice: body.salePrice === undefined ? undefined : price(body.salePrice, true),
       }));
-      res.json(show(req, updated!));
+      // Shared fields follow to the same service in other group companies the editor may edit (not the price).
+      const linkedSkipped = followLinks(ctx, req, 'item', updated!, Object.keys(body));
+      res.json({ ...show(req, updated!), linkedSkipped });
     }),
   );
 
