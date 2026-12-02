@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { framePerCompany } from './group-aware';
+import { framePerCompany, sectionCompanies } from './group-aware';
 
 test('pages that merge a whole group, settings and single records are not framed', () => {
-  for (const path of ['/', '/tasks', '/projects', '/contacts', '/clients', '/suppliers', '/sales', '/purchases', '/purchases/requisitions', '/finance', '/approvals']) {
+  for (const path of ['/', '/tasks', '/projects', '/contacts', '/clients', '/suppliers', '/sales', '/purchases', '/purchases/requisitions', '/finance', '/approvals', '/hr/leave']) {
     assert.equal(framePerCompany(path), false, path);
   }
   for (const path of ['/settings/people', '/admin', '/academy', '/projects/abc', '/contacts/abc', '/inventory/warehouses/w1',
@@ -13,7 +13,18 @@ test('pages that merge a whole group, settings and single records are not framed
 });
 
 test('every other page is shown once per company of the group', () => {
-  for (const path of ['/inventory', '/hr/leave', '/crm/pipeline', '/purchases/rfq']) {
+  for (const path of ['/inventory', '/hr/employees', '/crm/pipeline', '/purchases/rfq']) {
     assert.equal(framePerCompany(path), true, path);
   }
+});
+
+test('the group with no register of its own gets no section on pages of legal records', () => {
+  const companies = [{ id: 'g', isUmbrella: true }, { id: 'a' }, { id: 'b' }];
+  for (const path of ['/inventory', '/hr/employees', '/crm/pipeline', '/hr/payroll']) {
+    assert.deepEqual(sectionCompanies(['g', 'a', 'b'], companies, path), ['a', 'b'], path);
+  }
+  // Work that is not a legal record (the calendar, documents...) stays for the group too.
+  assert.deepEqual(sectionCompanies(['g', 'a'], companies, '/calendar'), ['g', 'a']);
+  // A group that keeps its own register keeps its section.
+  assert.deepEqual(sectionCompanies(['g', 'a'], [{ id: 'g' }, { id: 'a' }], '/inventory'), ['g', 'a']);
 });

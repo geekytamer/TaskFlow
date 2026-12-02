@@ -1,3 +1,6 @@
+import { issuingCompanies } from '@/lib/umbrella';
+import { moduleForPath } from '@/modules/companies/lib/company-modules';
+
 /**
  * How each page shows a group opened whole (spec 2026-11-02-group-as-company).
  *
@@ -10,7 +13,7 @@
  */
 export const GROUP_AWARE_PAGES: ReadonlySet<string> = new Set([
   '/', '/tasks', '/projects', '/contacts', '/clients', '/suppliers', '/sales', '/purchases',
-  '/purchases/requisitions', '/finance', '/approvals', '/documents',
+  '/purchases/requisitions', '/finance', '/approvals', '/documents', '/hr/leave',
 ]);
 
 /**
@@ -27,3 +30,13 @@ export const framePerCompany = (pathname: string): boolean => {
   if (AS_IS.some((p) => pathname === p || pathname.startsWith(`${p}/`))) return false;
   return !RECORD_PAGES.some((p) => pathname.startsWith(p));
 };
+
+/**
+ * The companies a page shown once per company gets a section for: a group
+ * with no register of its own has nothing on a page of legal records
+ * (stock, staff, invoices...), so it gets no section and no buttons there.
+ */
+export function sectionCompanies<T extends { id: string; isUmbrella?: boolean }>(ids: readonly string[], companies: readonly T[], pathname: string): string[] {
+  const pageModule = moduleForPath(pathname);
+  return pageModule ? issuingCompanies(ids, companies, `${pageModule}.view`) : [...ids];
+}
