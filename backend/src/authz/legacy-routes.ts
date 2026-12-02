@@ -43,6 +43,7 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, RoutePermission>> = {
   'GET /companies/:id': { module: 'settings', action: 'companies.read' },
   'GET /companies/:companyId/custom-fields': { module: 'settings', action: 'custom-fields.read' },
   'GET /companies/:companyId/members': { module: 'settings', action: 'members.read' },
+  'GET /companies/:companyId/assignable': { module: 'settings', action: 'members.read' },
   'GET /companies/:companyId/numbering-settings': { module: 'settings', action: 'numbering-settings.read' },
   'GET /companies/:companyId/users': { module: 'settings', action: 'users.read' },
   'GET /companies/:companyId/activity-events': { module: 'settings', action: 'activity-events.read' },

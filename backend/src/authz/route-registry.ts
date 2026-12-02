@@ -793,6 +793,7 @@ export const ROUTES: readonly RouteDecl[] = [
   { method: 'GET', path: '/users/:id', permission: 'per_record', note: 'self, or USERS_WRITE (people.manage) in a company of the target; shown only with those companies' },
   { method: 'GET', path: '/companies/:companyId/users', permission: 'people.manage', legacyRoles: AM },
   { method: 'GET', path: '/companies/:companyId/members', permission: 'people.view', legacyRoles: ALL },
+  { method: 'GET', path: '/companies/:companyId/assignable', permission: 'people.view', legacyRoles: ALL },
   { method: 'POST', path: '/users', permission: 'people.manage', legacyRoles: AM, legacyOverride: true, note: 'ungated in the matrix; handler: USERS_WRITE in every company of the assignments; giving Admin/Manager/Accountant also needs ADMINISTRATION (people.manage_roles)' },
   { method: 'PUT', path: '/users/:id', permission: 'per_record', note: 'self (own profile), or USERS_WRITE (people.manage) in every company of the target and of the new assignments; giving Admin/Manager/Accountant also needs ADMINISTRATION (people.manage_roles)' },
   { method: 'DELETE', path: '/users/:id', permission: 'people.manage', legacyRoles: AM, legacyOverride: true, note: 'ungated in the matrix; handler: USERS_WRITE in every company of the target (a super admin target needs the super admin)' },

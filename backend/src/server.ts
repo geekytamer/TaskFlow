@@ -21,7 +21,7 @@ import { makePasswordLinkSender, registerPasswordRoutes } from './routes/passwor
 import { registerTaskPartRoutes } from './routes/task-parts';
 import { registerTaskChecklistRoutes } from './routes/task-checklist';
 import { unusablePassword } from './auth/password-tokens';
-import type { GratuityLine, Notification, SanitizedUser, VatTreatment, VendorBill } from './types';
+import type { GratuityLine, Notification, SanitizedUser, Task, VatTreatment, VendorBill } from './types';
 import { renderHtmlPdf, renderInvoicePdf } from './pdf/invoice-pdf';
 import { routeToPermission } from './authz/legacy-routes';
 import { featureForRoute, moduleName, RECORD_ENTITY_MODULES } from './permissions/company-modules';
@@ -175,6 +175,7 @@ import { registerSearchRoutes } from './routes/search';
 import { registerLibraryRoutes } from './routes/library';
 import { registerServiceRoutes } from './routes/services';
 import { assertPaper, parsePaper, withoutType, type PaperDetails } from './documents/papers';
+import { guestMayUpdate, guestTask } from './tasks/guest-assignee';
 import { DocumentTextIndex } from './documents/text-index';
 import { registerApprovalRoutes } from './routes/approvals';
 import { registerIntercompanyRoutes } from './routes/intercompany';
@@ -1672,6 +1673,51 @@ export function createServer(options: CreateServerOptions = {}) {
     }
   };
 
+  /**
+   * Members by the usual rule, or a guest assignee (spec 2026-11-30 §6.2):
+   * someone of another company of the group assigned to this task. True for a
+   * guest. `hide`: a member who can't see the task gets 404, as the route did.
+   */
+  const requireTaskWork = (req: AuthedRequest, task: Task, opts: { hide?: boolean } = {}): boolean => {
+    if (companyReach(req.user!, task.companyId) || !store.isGuestAssignee(req.user!, task)) {
+      if (!opts.hide) {
+        requireTaskViewAccess(req, task);
+        return false;
+      }
+      requireCompanyAccess(req, task.companyId);
+      if (!canViewTask(req, task)) throw new HttpError(404, 'Task not found.');
+      return false;
+    }
+    requireFeatureOn(req, task.companyId);
+    requireAcademyUnlocked(req, task.companyId);
+    // The rule above decided this request; there is no company role to ask.
+    (req as DecidedRequest).authzDecided = true;
+    return true;
+  };
+
+  /** What a guest is shown of a task: the work, with the names of its company and project. */
+  const showGuest = (task: Task) => {
+    // Names of the people on the task: its assignees and whoever commented.
+    const ids = new Set([...(task.assignedUserIds ?? []), ...store.listCommentsByTask(task.id).map((c) => c.userId)]);
+    const people = [...ids].flatMap((id) => {
+      const u = store.getUserById(id);
+      return u ? [{ id: u.id, name: u.name, nameAr: u.nameAr, nameEn: u.nameEn, avatar: u.avatar ?? null }] : [];
+    });
+    return {
+      ...guestTask(task, store.getCompanyById(task.companyId)?.name ?? '', task.projectId ? store.getProjectById(task.projectId)?.name ?? null : null),
+      people,
+    };
+  };
+
+  /** Task assignees: the company's people or its group's. Someone already on the task stays, even after a split. */
+  const ensureAssignable = (userIds: string[], companyId: string, already: readonly string[] = []) => {
+    const own = new Set(store.getUsersByCompany(companyId).map((user) => user.id));
+    const fresh = userIds.filter((id) => !own.has(id) && !already.includes(id));
+    if (!fresh.length) return;
+    const group = new Set(store.groupPeople(companyId).map((user) => user.id));
+    if (fresh.some((id) => !group.has(id))) throw new HttpError(400, 'assignedUserIds: choose people from this company or its group.');
+  };
+
   const requireRecordSupportAccess = (
     req: AuthedRequest,
     companyId: string,
@@ -1679,7 +1725,16 @@ export function createServer(options: CreateServerOptions = {}) {
     entityId: string,
     /** The permission for records other than tasks and projects, where the route declares none of its own (per_record). */
     key?: string,
+    /** Reading only: a task's guest assignee may see its files. */
+    opts: { guest?: boolean } = {},
   ) => {
+    if (opts.guest && entityType === 'task') {
+      const task = store.getTaskById(entityId);
+      if (task && task.companyId === companyId && !companyReach(req.user!, companyId) && store.isGuestAssignee(req.user!, task)) {
+        requireTaskWork(req, task);
+        return;
+      }
+    }
     requireCompanyAccess(req, companyId);
     const recordModule = RECORD_ENTITY_MODULES[entityType];
     if (recordModule) requireModuleOn(companyId, recordModule);
@@ -2265,7 +2320,7 @@ export function createServer(options: CreateServerOptions = {}) {
   }
   const routeContext: RouteContext = {
     documentText,
-    store, permissionsEngine: engine, authMiddleware, requireCompanyAccess, requireCompanyRoles, allowsRule, allowsKey, requirePermission, forbidden, withActor, viewerOf, maskFor, maskEvent, seesField, requireFieldEdit, requireFieldEdits, canSee, canViewProject, canViewTask, ensureClientBelongsToCompany, parseInvoiceLineItems,
+    store, permissionsEngine: engine, authMiddleware, requireCompanyAccess, requireCompanyRoles, allowsRule, allowsKey, requirePermission, forbidden, withActor, viewerOf, maskFor, maskEvent, seesField, requireFieldEdit, requireFieldEdits, canSee, canViewProject, canViewTask, requireTaskWork, showGuest, ensureClientBelongsToCompany, parseInvoiceLineItems,
     requireSuperAdmin, ensureSalesItemsBelongToCompany, accessibleCompanyIds, logger, uploadedImage, parseSalesOrderItems,
   };
   const sendPasswordLink = makePasswordLinkSender(store, options.sendPasswordEmail ?? sendPasswordEmail, logger);
@@ -3236,6 +3291,23 @@ export function createServer(options: CreateServerOptions = {}) {
     }),
   );
 
+  // Task assignee picker: the company's people, then its group's (each with its company's name).
+  app.get(
+    '/companies/:companyId/assignable',
+    authMiddleware,
+    handler((req, res) => {
+      requireCompanyAccess(req, req.params.companyId);
+      const card = (u: SanitizedUser) => ({ id: u.id, name: u.name, nameAr: u.nameAr, nameEn: u.nameEn, avatar: u.avatar ?? null });
+      const own = store.getUsersByCompany(req.params.companyId).map(card);
+      const sisters = new Set(store.sisterCompanyIds(req.params.companyId));
+      const group = store.groupPeople(req.params.companyId).map((u) => {
+        const home = (u.companyIds ?? []).find((id) => sisters.has(id));
+        return { ...card(u), companyName: home ? store.getCompanyById(home)?.name ?? '' : '' };
+      });
+      res.json([...own, ...group]);
+    }),
+  );
+
   app.post(
     '/users',
     authMiddleware,
@@ -3644,7 +3716,11 @@ export function createServer(options: CreateServerOptions = {}) {
       const parts = accessibleCompanyIds(req.user!)
         .filter((companyId) => store.isModuleEnabled(companyId, 'tasks'))
         .map((companyId) => ({ companyId, viewer, platformSupport }));
-      res.json(store.listVisibleTasks(parts));
+      const visibleTasks = store.listVisibleTasks(parts);
+      // Tasks of a sister company this person is assigned to (a group role may already show some).
+      const seen = new Set(visibleTasks.map((t) => t.id));
+      const guests = store.listGuestTasks(req.user!).filter((t) => !seen.has(t.id)).map(showGuest);
+      res.json([...visibleTasks, ...guests]);
     }),
   );
 
@@ -3671,8 +3747,7 @@ export function createServer(options: CreateServerOptions = {}) {
     handler((req, res) => {
       const task = store.getTaskById(req.params.id);
       if (!task) throw new HttpError(404, 'Task not found.');
-      requireTaskViewAccess(req, task);
-      res.json(task);
+      res.json(requireTaskWork(req, task) ? showGuest(task) : task);
     }),
   );
 
@@ -3707,7 +3782,7 @@ export function createServer(options: CreateServerOptions = {}) {
       if (payload.projectId) {
         ensureProjectBelongsToCompany(payload.projectId, payload.companyId!);
       }
-      ensureUsersBelongToCompany(payload.assignedUserIds || [], payload.companyId!, 'assignedUserIds');
+      ensureAssignable(payload.assignedUserIds || [], payload.companyId!);
       ensureTaskIdsBelongToCompany(payload.dependencies || [], payload.companyId!);
       ensureMilestoneInProject(payload.milestoneId, payload.projectId);
       const task = withActor(req, () =>
@@ -3752,7 +3827,15 @@ export function createServer(options: CreateServerOptions = {}) {
       if (!existing) throw new HttpError(404, 'Task not found.');
       // Only someone who can view the task (its assignees, or a company
       // Manager/Admin/Accountant) may mutate it — mirrors GET isolation.
-      requireTaskViewAccess(req, existing);
+      if (requireTaskWork(req, existing)) {
+        // A guest moves the status of a task that is theirs alone; nothing else.
+        const body = asRecord(req.body, 'body');
+        if (!guestMayUpdate(existing, body)) throw new HttpError(403, 'You can change the status of a task assigned to you alone, or your own part.');
+        const updated = withActor(req, () => store.updateTask(existing.id, { status: parseTaskPayload(body, { partial: true }).status }));
+        if (!updated) throw new HttpError(404, 'Task not found.');
+        res.json(showGuest(updated));
+        return;
+      }
       const payload = parseTaskPayload(req.body, { partial: true });
       // A partial edit of one date is checked against the other one already on the task.
       const effStart = payload.startDate === null ? undefined : payload.startDate ?? existing.startDate;
@@ -3770,10 +3853,10 @@ export function createServer(options: CreateServerOptions = {}) {
       if (targetProjectId) {
         ensureProjectBelongsToCompany(targetProjectId, targetCompanyId);
       }
-      ensureUsersBelongToCompany(
+      ensureAssignable(
         targetAssignedUserIds,
         targetCompanyId,
-        'assignedUserIds',
+        targetCompanyId === existing.companyId ? existing.assignedUserIds ?? [] : [],
       );
       ensureTaskIdsBelongToCompany(targetDependencies, targetCompanyId);
       ensureMilestoneInProject(payload.milestoneId, targetProjectId);
@@ -3824,7 +3907,7 @@ export function createServer(options: CreateServerOptions = {}) {
     handler((req, res) => {
       const task = store.getTaskById(req.params.taskId);
       if (!task) throw new HttpError(404, 'Task not found.');
-      requireTaskViewAccess(req, task);
+      requireTaskWork(req, task);
       res.json(store.listCommentsByTask(req.params.taskId));
     }),
   );
@@ -3835,7 +3918,7 @@ export function createServer(options: CreateServerOptions = {}) {
     handler((req, res) => {
       const task = store.getTaskById(req.params.taskId);
       if (!task) throw new HttpError(404, 'Task not found.');
-      requireTaskViewAccess(req, task);
+      requireTaskWork(req, task);
       const body = asRecord(req.body, 'body');
       const comment = withActor(req, () => store.createComment({
         taskId: req.params.taskId,
@@ -3876,8 +3959,10 @@ export function createServer(options: CreateServerOptions = {}) {
     handler((req, res) => {
       const task = store.getTaskById(req.params.taskId);
       if (!task) throw new HttpError(404, 'Task not found.');
-      requireTaskViewAccess(req, task);
-      res.json(store.listTimeEntries(req.params.taskId));
+      const guest = requireTaskWork(req, task);
+      const entries = store.listTimeEntries(req.params.taskId);
+      // Cost comes from each person's rate: not for someone of another company.
+      res.json(guest ? entries.map(({ cost: _cost, ...entry }) => entry) : entries);
     }),
   );
 
@@ -3887,7 +3972,7 @@ export function createServer(options: CreateServerOptions = {}) {
     handler((req, res) => {
       const task = store.getTaskById(req.params.taskId);
       if (!task) throw new HttpError(404, 'Task not found.');
-      requireTaskViewAccess(req, task);
+      requireTaskWork(req, task);
       const body = asRecord(req.body, 'body');
       const hours = body.hours !== undefined ? requiredNumber(body.hours, 'hours') : undefined;
       const minutes = hours !== undefined ? Math.round(hours * 60) : requiredNumber(body.minutes, 'minutes');
@@ -3914,6 +3999,11 @@ export function createServer(options: CreateServerOptions = {}) {
       const entry = store.getTimeEntryById(req.params.id);
       if (!entry) throw new HttpError(404, 'Time entry not found.');
       requireModuleOn(entry.companyId, 'tasks');
+      // Someone outside the company only while still the task's guest assignee.
+      if (!companyReach(req.user!, entry.companyId)) {
+        const task = entry.taskId ? store.getTaskById(entry.taskId) : undefined;
+        if (!task || !store.isGuestAssignee(req.user!, task)) throw new HttpError(403, 'You do not have access to this company.');
+      }
       // Only the logger, or someone allowed to delete others' entries, may delete.
       if (entry.userId !== req.user!.id && !allowsRule(req, entry.companyId, 'TIME_ENTRIES_DELETE_OTHERS')) {
         throw new HttpError(403, 'You can only delete your own time entries.');
@@ -6044,7 +6134,7 @@ export function createServer(options: CreateServerOptions = {}) {
         'entityType',
         recordEntityTypes,
       ) as RecordEntityType;
-      requireRecordSupportAccess(req, req.params.companyId, entityType, req.params.entityId);
+      requireRecordSupportAccess(req, req.params.companyId, entityType, req.params.entityId, undefined, { guest: true });
       res.json(store.listRecordAttachments(req.params.companyId, entityType, req.params.entityId));
     }),
   );
@@ -6132,7 +6222,7 @@ export function createServer(options: CreateServerOptions = {}) {
       const attachment = store.getRecordAttachmentById(req.params.id);
       if (!attachment) throw new HttpError(404, 'Attachment not found.');
       // Whoever can see a task or project opens its files (as the library lists them); any other record's files need documents.view.
-      requireRecordSupportAccess(req, attachment.companyId, attachment.entityType, attachment.entityId, 'documents.view');
+      requireRecordSupportAccess(req, attachment.companyId, attachment.entityType, attachment.entityId, 'documents.view', { guest: true });
       const file = store.getRecordAttachmentContent(req.params.id);
       if (!file) throw new HttpError(404, 'This attachment has no stored file to download.');
       const disposition = req.query.download !== undefined ? 'attachment' : 'inline';

@@ -16,6 +16,11 @@ test('my tasks come from every company, never mixed with a practice company', ()
   assert.deepEqual(ids(tasksInView(tasks, { ...base, personal: true })), ['1', '2']);
   assert.deepEqual(ids(tasksInView(tasks, { ...base, personal: true, companyIds: ['practice'] })), ['3']);
 });
+test('a task of a sister company I am assigned to shows among my tasks only', () => {
+  const g = [t('g', 'x', { guest: true, assignedUserIds: ['me'] })];
+  assert.deepEqual(ids(tasksInView(g, { ...base, personal: true })), ['g']);
+  assert.deepEqual(ids(tasksInView(g, base)), []);
+});
 test('my tasks keep to the companies asked for', () => {
   const v = { personal: true, isGroup: true, inTree: true, filter: [] as string[] };
   assert.equal(reachesAllMine(v), true);

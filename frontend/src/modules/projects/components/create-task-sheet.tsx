@@ -32,7 +32,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { getCompanyMembers, type CompanyMember } from '@/services/userService';
+import { getAssignable, type CompanyMember } from '@/services/userService';
 import { displayName, allNames } from '@/lib/display-name';
 import { createTask, getTasks } from '@/services/projectService';
 import type { Project } from '@/lib/types';
@@ -94,7 +94,7 @@ export function CreateTaskSheet({ lockedProjectId }: { lockedProjectId?: string 
   const [members, setMembers] = React.useState<CompanyMember[]>([]);
   const companyUsers: MultiSelectItem[] = members.map((u) => ({
     value: u.id,
-    label: displayName(u, language),
+    label: u.companyName ? `${displayName(u, language)} — ${u.companyName}` : displayName(u, language),
     keywords: allNames(u),
     icon: User,
   }));
@@ -121,7 +121,7 @@ export function CreateTaskSheet({ lockedProjectId }: { lockedProjectId?: string 
         if (!selectedCompany || !currentUser) return;
         
         const [users, tasks] = await Promise.all([
-          getCompanyMembers(selectedCompany.id),
+          getAssignable(selectedCompany.id),
           getTasks(),
         ]);
         

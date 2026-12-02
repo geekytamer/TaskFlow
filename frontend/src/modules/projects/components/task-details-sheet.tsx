@@ -29,7 +29,7 @@ import { Calendar } from '@/components/ui/calendar';
 import { getProjectById, getCommentsByTaskId, createComment, updateTask, deleteTask, getTasks } from '@/services/projectService';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { TaskTimePanel } from './task-time-panel';
-import { getCompanyMembers, type CompanyMember } from '@/services/userService';
+import { getAssignable, type CompanyMember } from '@/services/userService';
 import type { Task, Comment, TaskStatus, TaskPriority, Project } from '@/modules/projects/types';
 import { taskStatuses, taskPriorities, taskRecurrences } from '@/modules/projects/types';
 import { priorityName, recurrenceName, statusName } from '@/modules/projects/lib/task-meta';
@@ -83,14 +83,17 @@ export function TaskDetailsSheet({ open, onOpenChange, onTaskUpdate, task }: Tas
   const canCreateFinanceInvoice = usePermissions().can('invoices.create');
 
   const [editableTask, setEditableTask] = React.useState<Task>(task);
+  // A task of a sister company this person is assigned to: they work on it, they don't run it.
+  const guest = Boolean(task.guest);
+  const statusOpen = !guest || (task.assignedUserIds ?? []).length === 1;
   const [comments, setComments] = React.useState<Comment[]>([]);
   const [project, setProject] = React.useState<Project | undefined>();
   const [allUsers, setAllUsers] = React.useState<CompanyMember[]>([]);
-  const companyUsers: MultiSelectItem[] = allUsers.map((u) => ({ value: u.id, label: displayName(u, language), keywords: allNames(u), icon: UserIcon }));
+  const companyUsers: MultiSelectItem[] = allUsers.map((u) => ({ value: u.id, label: u.companyName ? `${displayName(u, language)} — ${u.companyName}` : displayName(u, language), keywords: allNames(u), icon: UserIcon }));
   const [allTasks, setAllTasks] = React.useState<Task[]>([]);
   const [newComment, setNewComment] = React.useState('');
   const mentions = useMentions(newComment);
-  const stages = useProjectStages(open ? task?.projectId : null);
+  const stages = useProjectStages(open && !task?.guest ? task?.projectId : null);
   const [loading, setLoading] = React.useState(true);
   const [invoicePreview, setInvoicePreview] = React.useState<string | null>(task.invoiceImage || null);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
@@ -103,12 +106,13 @@ export function TaskDetailsSheet({ open, onOpenChange, onTaskUpdate, task }: Tas
         setEditableTask(task);
         setInvoicePreview(task.invoiceImage || null);
         // Any company member (including employees) can load the lightweight
-        // member directory, so everyone can assign people to a task.
+        // people list, so everyone can assign people to a task, the group's too.
+        // A guest sees the task alone: not its project, people or neighbours.
         const [projectData, commentsData, companyUsersData, tasksData] = await Promise.all([
-            getProjectById(task.projectId),
+            guest ? Promise.resolve(undefined) : getProjectById(task.projectId),
             getCommentsByTaskId(task.id),
-            getCompanyMembers(selectedCompany.id),
-            getTasks(),
+            guest ? Promise.resolve((task.people ?? []) as CompanyMember[]) : getAssignable(task.companyId),
+            guest ? Promise.resolve([] as Task[]) : getTasks(),
         ]);
         const visibleUsers: CompanyMember[] =
           companyUsersData.length > 0
@@ -119,13 +123,13 @@ export function TaskDetailsSheet({ open, onOpenChange, onTaskUpdate, task }: Tas
         setProject(projectData);
         setComments(commentsData);
         setAllUsers(visibleUsers);
-        setAllTasks(tasksData.filter(t => t.companyId === selectedCompany.id && t.id !== task.id));
+        setAllTasks(tasksData.filter(t => t.companyId === task.companyId && t.id !== task.id));
         setLoading(false);
     }
     if (open) {
       loadData();
     }
-  }, [task, selectedCompany, open, currentUser]);
+  }, [task, selectedCompany, open, currentUser, guest]);
 
   const handleFieldChange = (field: keyof Task, value: any) => {
     setEditableTask(prev => ({...prev, [field]: value}));
@@ -231,7 +235,8 @@ export function TaskDetailsSheet({ open, onOpenChange, onTaskUpdate, task }: Tas
 
   const handleSaveChanges = async () => {
     try {
-        await updateTask(editableTask.id, editableTask);
+        // A guest may send the status alone.
+        await updateTask(editableTask.id, guest ? { status: editableTask.status } : editableTask);
         toast({
             title: tr('Task Saved', 'تم حفظ المهمة'),
             description: tr(`Changes to "${editableTask.title}" have been saved.`, `تم حفظ التغييرات على "${editableTask.title}".`),
@@ -307,7 +312,9 @@ export function TaskDetailsSheet({ open, onOpenChange, onTaskUpdate, task }: Tas
             <SheetHeader>
               <SheetTitle>{editableTask?.title || tr('Task Details', 'تفاصيل المهمة')}</SheetTitle>
               <SheetDescription>
-                {project ? (
+                {guest ? (
+                  <>{tr('For', 'لصالح')} <span className="font-semibold text-foreground">{task.companyName}</span>{task.projectName ? <> · {task.projectName}</> : null}</>
+                ) : project ? (
                   <>{tr('In project', 'في المشروع')} <span className="font-semibold text-foreground">{displayName(project, language)}</span></>
                 ) : (
                   <span className="text-muted-foreground">{tr('No project', 'لا يوجد مشروع')}</span>
@@ -324,6 +331,7 @@ export function TaskDetailsSheet({ open, onOpenChange, onTaskUpdate, task }: Tas
                           id="title"
                           value={editableTask.title}
                           onChange={(e) => handleFieldChange('title', e.target.value)}
+                          readOnly={guest}
                           className="font-medium"
                       />
                   </DetailRow>
@@ -331,6 +339,7 @@ export function TaskDetailsSheet({ open, onOpenChange, onTaskUpdate, task }: Tas
                       <Select
                           value={editableTask.status}
                           onValueChange={(value: TaskStatus) => handleFieldChange('status', value)}
+                          disabled={!statusOpen}
                       >
                           <SelectTrigger className="w-[180px]">
                               <SelectValue placeholder={tr('Set status', 'تحديد الحالة')} />
@@ -342,7 +351,7 @@ export function TaskDetailsSheet({ open, onOpenChange, onTaskUpdate, task }: Tas
                           </SelectContent>
                       </Select>
                   </DetailRow>
-                  <DetailRow icon={UserIcon} label={tr('Assignees', 'المكلّفون')}>
+                  {!guest && <DetailRow icon={UserIcon} label={tr('Assignees', 'المكلّفون')}>
                       <MultiSelect
                           items={companyUsers}
                           selected={editableTask.assignedUserIds || []}
@@ -350,12 +359,12 @@ export function TaskDetailsSheet({ open, onOpenChange, onTaskUpdate, task }: Tas
                           placeholder={tr('Select assignees...', 'اختر المكلّفين...')}
                           className="max-w-xs"
                       />
-                  </DetailRow>
+                  </DetailRow>}
                   <TaskPartsPanel
                     task={editableTask}
                     people={allUsers.map((u) => ({ id: u.id, name: displayName(u, language), avatar: u.avatar }))}
                     currentUserId={currentUser?.id}
-                    runsTask={Boolean(currentUser?.isSuperAdmin || editableTask.ownerId === currentUser?.id || currentRole === 'Admin' || currentRole === 'Manager')}
+                    runsTask={!guest && Boolean(currentUser?.isSuperAdmin || editableTask.ownerId === currentUser?.id || currentRole === 'Admin' || currentRole === 'Manager')}
                     onChanged={(saved) => {
                       // Parts save at once; the task's status follows them on the server.
                       // The list behind refreshes live; onTaskUpdate would close this sheet.
@@ -363,6 +372,18 @@ export function TaskDetailsSheet({ open, onOpenChange, onTaskUpdate, task }: Tas
                     }}
                   />
                   <TaskChecklistPanel taskId={editableTask.id} />
+                  {guest ? (
+                    <>
+                      {editableTask.dueDate && (
+                        <DetailRow icon={CalendarIcon} label={tr('Due', 'الاستحقاق')}>
+                          <span className="mt-2 block">{format(editableTask.dueDate, 'PPP')}</span>
+                        </DetailRow>
+                      )}
+                      <DetailRow icon={GripVertical} label={tr('Description', 'الوصف')}>
+                        <p className="mt-2 whitespace-pre-wrap text-muted-foreground">{editableTask.description || '—'}</p>
+                      </DetailRow>
+                    </>
+                  ) : (<>
                   <DetailRow icon={UserIcon} label={tr('Parent Task', 'المهمة الأصل')}>
                     <Select
                       value={editableTask.parentTaskId || 'none'}
@@ -446,6 +467,7 @@ export function TaskDetailsSheet({ open, onOpenChange, onTaskUpdate, task }: Tas
                             className="min-h-[120px]"
                         />
                     </DetailRow>
+                  </>)}
                 </dl>
                 
                 <Separator />
@@ -453,16 +475,18 @@ export function TaskDetailsSheet({ open, onOpenChange, onTaskUpdate, task }: Tas
                 {selectedCompany && (
                   <>
                     <RecordSupportPanel
-                      companyId={selectedCompany.id}
+                      companyId={task.companyId}
+                      filesOnly={guest}
                       entityType="task"
                       entityId={editableTask.id}
-                      title={tr('Task Attachments & Timeline', 'مرفقات المهمة والجدول الزمني')}
+                      title={guest ? tr('Task files', 'ملفات المهمة') : tr('Task Attachments & Timeline', 'مرفقات المهمة والجدول الزمني')}
                       compact
                     />
                     <Separator />
                   </>
                 )}
 
+                {!guest && (<>
                 <div>
                     <h4 className="text-lg font-semibold mb-4 flex items-center gap-2">
                        <FileImage className="h-5 w-5" />
@@ -580,8 +604,9 @@ export function TaskDetailsSheet({ open, onOpenChange, onTaskUpdate, task }: Tas
                 </div>
 
                 <Separator />
+                </>)}
 
-                {editableTask?.id ? <TaskTimePanel taskId={editableTask.id} estimateMinutes={editableTask.estimateMinutes} onEstimated={(m) => setEditableTask((t) => ({ ...t, estimateMinutes: m }))} /> : null}
+                {editableTask?.id ? <TaskTimePanel taskId={editableTask.id} canEstimate={!guest} estimateMinutes={editableTask.estimateMinutes} onEstimated={(m) => setEditableTask((t) => ({ ...t, estimateMinutes: m }))} /> : null}
 
                 <Separator />
 
@@ -602,7 +627,7 @@ export function TaskDetailsSheet({ open, onOpenChange, onTaskUpdate, task }: Tas
                                     className="text-sm"
                                     value={newComment}
                                     onChange={setNewComment}
-                                    people={allUsers.filter((u) => u.id !== currentUser.id).map((u) => ({ id: u.id, name: displayName(u, language), keywords: allNames(u) }))}
+                                    people={allUsers.filter((u) => u.id !== currentUser.id && !u.companyName).map((u) => ({ id: u.id, name: displayName(u, language), keywords: allNames(u) }))}
                                     onPick={(person) => mentions.setPicked((p) => ({ ...p, [person.id]: person.name }))}
                                 />
                                 <div className="flex justify-end gap-2">
@@ -646,7 +671,7 @@ export function TaskDetailsSheet({ open, onOpenChange, onTaskUpdate, task }: Tas
 
             </div>
             </div>
-            {task?.id && task?.companyId && (
+            {task?.id && task?.companyId && !guest && (
               <div className="rounded-lg border bg-muted/10 p-3 mt-3">
                 <ContributorsPanel
                   companyId={task.companyId}
@@ -657,14 +682,14 @@ export function TaskDetailsSheet({ open, onOpenChange, onTaskUpdate, task }: Tas
               </div>
             )}
             <SheetFooter>
-            <Button variant="outline" className="me-auto text-destructive hover:text-destructive" onClick={handleDeleteTask}>
+            {!guest && <Button variant="outline" className="me-auto text-destructive hover:text-destructive" onClick={handleDeleteTask}>
                 <Trash2 className="me-2 h-4 w-4" />
                 {tr('Delete', 'حذف')}
-            </Button>
+            </Button>}
             <SheetClose asChild>
                 <Button variant="outline">{tr('Cancel', 'إلغاء')}</Button>
             </SheetClose>
-            <Button onClick={handleSaveChanges}>{tr('Save Changes', 'حفظ التغييرات')}</Button>
+            {statusOpen && <Button onClick={handleSaveChanges}>{tr('Save Changes', 'حفظ التغييرات')}</Button>}
             </SheetFooter>
         </>
         )}

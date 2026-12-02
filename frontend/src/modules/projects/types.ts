@@ -126,6 +126,13 @@ export interface Task {
   parts?: TaskPart[];
   /** Checklist steps ticked out of all. */
   checklist?: { done: number; total: number };
+  /** A task of a sister company this person is assigned to: they work on it, they don't run it. */
+  guest?: boolean;
+  /** Set on a guest task: its company and project names. */
+  companyName?: string;
+  projectName?: string | null;
+  /** Set on a guest task: names of its assignees and commenters. */
+  people?: { id: string; name: string; nameAr?: string; nameEn?: string; avatar?: string | null }[];
 }
 
 export interface Comment {

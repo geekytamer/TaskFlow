@@ -30,6 +30,8 @@ export interface CompanyMember {
   nameAr?: string;
   nameEn?: string;
   avatar?: string | null;
+  /** Set for someone of another company of the group (task assignee picker). */
+  companyName?: string;
 }
 
 /** A person as the project pages show them: name and photo only. */
@@ -50,6 +52,12 @@ export async function getCompanyPeople(companyId: string): Promise<PersonSummary
 export async function getCompanyMembers(companyId: string): Promise<CompanyMember[]> {
   if (!companyId) return [];
   return apiFetch<CompanyMember[]>(`/companies/${companyId}/members`);
+}
+
+/** Task assignee picker: the company's people, then its group's (with their company's name). */
+export async function getAssignable(companyId: string): Promise<CompanyMember[]> {
+  if (!companyId) return [];
+  return apiFetch<CompanyMember[]>(`/companies/${companyId}/assignable`);
 }
 
 /** The emailed link to set a password; `link` is there only when the email could not go out. */

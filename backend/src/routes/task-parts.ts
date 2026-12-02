@@ -10,20 +10,20 @@ import { handler } from './shared';
  * The person finishes their own part; whoever runs the task (its creator, or
  * a company Admin or Manager) may change any part and name what each part is.
  */
-export function registerTaskPartRoutes(app: Express, ctx: Pick<RouteContext, 'store' | 'authMiddleware' | 'requireCompanyAccess' | 'canViewTask' | 'withActor'>) {
-  const { store, authMiddleware, requireCompanyAccess, canViewTask, withActor } = ctx;
+export function registerTaskPartRoutes(app: Express, ctx: Pick<RouteContext, 'store' | 'authMiddleware' | 'requireTaskWork' | 'showGuest' | 'withActor'>) {
+  const { store, authMiddleware, requireTaskWork, showGuest, withActor } = ctx;
 
   app.patch('/tasks/:id/parts/:userId', authMiddleware, handler((req, res) => {
     const task = store.getTaskById(req.params.id);
     if (!task) throw new HttpError(404, 'Task not found.');
-    requireCompanyAccess(req, task.companyId);
-    if (!canViewTask(req, task)) throw new HttpError(404, 'Task not found.');
+    // A guest assignee from a sister company holds no role here, so finishes only their own part.
+    const guest = requireTaskWork(req, task, { hide: true });
     const partOwner = req.params.userId;
     if (!task.parts?.some((p) => p.userId === partOwner)) throw new HttpError(404, 'This person has no part in the task.');
 
     const me = req.user!;
     const role = getEffectiveRole(me, task.companyId);
-    const runsTask = me.isSuperAdmin || task.ownerId === me.id || role === 'Admin' || role === 'Manager';
+    const runsTask = !guest && (me.isSuperAdmin || task.ownerId === me.id || role === 'Admin' || role === 'Manager');
     const body = asRecord(req.body, 'body');
     const status = body.status !== undefined ? (enumValue(body.status, 'status', PART_STATUSES) as PartStatus) : undefined;
     let label: string | null | undefined;
@@ -36,6 +36,6 @@ export function registerTaskPartRoutes(app: Express, ctx: Pick<RouteContext, 'st
     if (label !== undefined && !runsTask) throw new HttpError(403, 'Only whoever runs the task names its parts.');
 
     const updated = withActor(req, () => store.setTaskPart(task.id, partOwner, { status, label }));
-    res.json(updated);
+    res.json(guest && updated ? showGuest(updated) : updated);
   }));
 }

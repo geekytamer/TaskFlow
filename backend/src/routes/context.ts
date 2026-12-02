@@ -6,7 +6,7 @@ import type { Effective } from '../authz/evaluate';
 import type { VisibleArea, VisibleOptions } from '../authz/visible';
 import type { MaskEntity, SensitiveField } from '../authz/mask';
 import type { RecordRuleName } from '../permissions/record-rules';
-import type { InvoiceLineItem, Project, SalesOrderLineItem, SanitizedUser, UserRole } from '../types';
+import type { InvoiceLineItem, Project, SalesOrderLineItem, SanitizedUser, Task, UserRole } from '../types';
 import type { AuthedRequest } from './shared';
 
 /**
@@ -53,6 +53,10 @@ export interface RouteContext {
   canSee: (req: AuthedRequest, area: VisibleArea, companyId: string, id: string, options?: VisibleOptions) => boolean;
   canViewProject: (req: AuthedRequest, project: Pick<Project, 'id' | 'companyId'>) => boolean;
   canViewTask: (req: AuthedRequest, task: { id: string; companyId: string }) => boolean;
+  /** Members by the usual rule, or the task's guest assignee from a sister company (true for a guest). `hide`: 404 for a member who can't see it. */
+  requireTaskWork: (req: AuthedRequest, task: Task, opts?: { hide?: boolean }) => boolean;
+  /** What a guest assignee is shown of a task. */
+  showGuest: (task: Task) => Task;
   ensureClientBelongsToCompany: (clientId: string | undefined, companyId: string) => void;
   parseInvoiceLineItems: (value: unknown) => InvoiceLineItem[];
   parseSalesOrderItems: (value: unknown) => SalesOrderLineItem[];
