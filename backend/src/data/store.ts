@@ -10382,6 +10382,12 @@ export class DataStore {
     return (this.db.prepare('SELECT * FROM employees WHERE companyId = ? ORDER BY name ASC').all(companyId) as any[]).map((r) => this.decodeEmployee(r));
   }
 
+  /** The HR records a login is linked to, still employed. */
+  employeesOfUser(userId: string): Employee[] {
+    return (this.db.prepare("SELECT * FROM employees WHERE userId = ? AND status <> 'Terminated' ORDER BY createdAt").all(userId) as any[])
+      .map((row) => this.decodeEmployee(row));
+  }
+
   getEmployeeById(id: string): Employee | undefined {
     const row = this.db.prepare('SELECT * FROM employees WHERE id = ?').get(id) as any;
     return row ? this.decodeEmployee(row) : undefined;

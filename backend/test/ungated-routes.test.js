@@ -82,6 +82,9 @@ const KNOWN_UNGATED = new Set([
     'GET /push/devices',
     'POST /push/devices/:id/test',
     'DELETE /push/devices/:id',
+    // My leave: a person's own requests on the HR record linked to their login (always Pending).
+    'GET /me/leave',
+    'POST /me/leave-requests',
     // The assistant: each person's own conversations. What it does runs through the gated routes as them.
     'GET /assistant/status',
     'GET /assistant/threads',

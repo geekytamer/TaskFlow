@@ -216,6 +216,51 @@ export function registerHrRoutes(app: Express, ctx: RouteContext): void {
     res.send(csv);
   }));
 
+  // ─── My leave: a person's own requests on their own HR record(s) ───────────
+  // The record is linked to the login by HR; asking needs no HR rights, and a
+  // request always starts Pending, so it goes to the company's approvers.
+  const myRecord = (req: AuthedRequest, employeeId: unknown) => {
+    const record = typeof employeeId === 'string' ? store.employeesOfUser(req.user!.id).find((e) => e.id === employeeId) : undefined;
+    if (!record) throw new HttpError(404, 'This is not one of your employee records.');
+    return record;
+  };
+  app.get('/me/leave', authMiddleware, handler((req, res) => {
+    const year = new Date().getFullYear();
+    res.json({
+      records: store.employeesOfUser(req.user!.id).map((e) => ({
+        employeeId: e.id,
+        name: e.name,
+        companyId: e.companyId,
+        companyName: store.getCompanyById(e.companyId)?.name ?? '',
+        balance: store.getLeaveBalance(e.id, year),
+        leaveTypes: store.listLeaveTypes(e.companyId).map((t) => ({ id: t.id, name: t.name, paid: t.paid })),
+        requests: store.listLeaveRequests(e.companyId, { employeeId: e.id }),
+      })),
+    });
+  }));
+  app.post('/me/leave-requests', authMiddleware, handler((req, res) => {
+    const body = asRecord(req.body, 'body');
+    const record = myRecord(req, body.employeeId);
+    const leaveTypeId = optionalString(body.leaveTypeId) || null;
+    if (leaveTypeId && store.getLeaveTypeById(leaveTypeId)?.companyId !== record.companyId) {
+      throw new HttpError(400, 'Choose a leave type of the company you are registered in.');
+    }
+    try {
+      res.status(201).json(withActor(req, () => store.createLeaveRequest({
+        companyId: record.companyId,
+        employeeId: record.id,
+        leaveTypeId,
+        startDate: requiredString(body.startDate, 'startDate'),
+        endDate: requiredString(body.endDate, 'endDate'),
+        reason: optionalString(body.reason) ?? null,
+        status: 'Pending',
+      })));
+    } catch (error) {
+      if (error instanceof HttpError) throw error;
+      throw new HttpError(400, error instanceof Error ? error.message : 'Could not create leave request.');
+    }
+  }));
+
   app.get('/companies/:companyId/leave-types', authMiddleware, handler((req, res) => {
     requireCompanyAccess(req, req.params.companyId);
     res.json(store.listLeaveTypes(req.params.companyId));
