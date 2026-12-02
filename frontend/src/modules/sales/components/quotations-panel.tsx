@@ -275,7 +275,8 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
   const clientName = React.useMemo(() => {
     const map = new Map<string, string>();
     const names = new Map<string, string[]>();
-    clients.forEach((c) => {
+    // Every company's clients: a row's client is in the row's own company, not the form's.
+    allClients.forEach((c) => {
       map.set(c.id, c.name); if (c.clientId) map.set(c.clientId, c.name);
       const all = [c.name, c.nameAr, c.nameEn].filter(Boolean) as string[];
       names.set(c.id, all); if (c.clientId) names.set(c.clientId, all);
@@ -283,10 +284,10 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
     const find = (quote: Quotation) => map.get(quote.contactId || '') || map.get(quote.clientId) || '';
     find.names = (quote: Quotation) => names.get(quote.contactId || '') || names.get(quote.clientId) || [];
     return find;
-  }, [clients]);
+  }, [allClients]);
   const clientPhone = React.useCallback(
-    (quote: Quotation) => clients.find((c) => c.id === quote.contactId || c.id === quote.clientId || c.clientId === quote.clientId)?.phone || undefined,
-    [clients],
+    (quote: Quotation) => allClients.find((c) => c.id === quote.contactId || c.id === quote.clientId || c.clientId === quote.clientId)?.phone || undefined,
+    [allClients],
   );
   // WhatsApp: needs the company's number connected and the right to send (in the quote's own company).
   const canWhatsapp = (quote: Quotation) => (multi
