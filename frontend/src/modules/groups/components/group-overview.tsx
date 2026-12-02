@@ -34,7 +34,7 @@ const COLUMNS: Array<{ metricId: string; en: string; ar: string; money?: boolean
 
 export function GroupOverview() {
   const { inTree, companyIds, requestIds, companyName } = useCompanyScope();
-  const { companies, selectedCompany, setSelectedCompany } = useCompany();
+  const { companies, selectedCompany, setSelectedCompany, lockedCompanyId } = useCompany();
   const group = inTree ? selectedCompany : null;
   const { language } = useI18n();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
@@ -117,7 +117,8 @@ export function GroupOverview() {
   const enterCompany = (companyId: string, href = '/') => {
     const company = companies.find((c) => c.id === companyId);
     if (!company) return;
-    setSelectedCompany(company);
+    // Staff fixed to the group stay in it: the page opens on the whole group.
+    if (!lockedCompanyId) setSelectedCompany(company);
     router.push(href);
   };
   const canEnter = (companyId: string) => companies.some((c) => c.id === companyId);
@@ -210,7 +211,9 @@ export function GroupOverview() {
                       'Money columns rank each company within its own currency. Open a company to work in it.',
                       'أعمدة الأموال ترتّب كل شركة ضمن عملتها. افتح شركة للعمل فيها.',
                     )
-                  : tr('Sorted by the column you choose. Open a company to work in it.', 'مرتبة حسب العمود الذي تختاره. افتح شركة للعمل فيها.')}
+                  : lockedCompanyId
+                    ? tr('Sorted by the column you choose.', 'مرتبة حسب العمود الذي تختاره.')
+                    : tr('Sorted by the column you choose. Open a company to work in it.', 'مرتبة حسب العمود الذي تختاره. افتح شركة للعمل فيها.')}
               </p>
             </CardHeader>
             <CardContent className="px-0 pb-0">
@@ -273,7 +276,7 @@ export function GroupOverview() {
                           );
                         })}
                         <td className="px-4 py-3 text-end">
-                          {canEnter(row.id) ? (
+                          {lockedCompanyId ? null : canEnter(row.id) ? (
                             <Button size="sm" variant="ghost" className="gap-1" onClick={() => enterCompany(row.id)}>
                               {tr('Open', 'فتح')}
                               <ArrowRight className="h-3.5 w-3.5 rtl:-scale-x-100" aria-hidden="true" />
@@ -322,7 +325,7 @@ export function GroupOverview() {
                           <p className="truncate text-sm font-medium">{alert.title}</p>
                           <p className="truncate text-xs text-muted-foreground">{alert.detail}</p>
                         </div>
-                        {alert.route && canEnter(companyId) && (
+                        {alert.route && !lockedCompanyId && canEnter(companyId) && (
                           <Button size="sm" variant="ghost" className="shrink-0 gap-1" onClick={() => enterCompany(companyId, alert.route)}>
                             {tr('Open', 'فتح')}
                             <ArrowRight className="h-3.5 w-3.5 rtl:-scale-x-100" aria-hidden="true" />

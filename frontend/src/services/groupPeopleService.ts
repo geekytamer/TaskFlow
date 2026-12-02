@@ -1,3 +1,4 @@
+import type { WorkScope } from '@/lib/work-scope';
 import { apiFetch } from '@/lib/api-client';
 
 /** Everyone in a group (stage 3 of the group-as-company spec). */
@@ -11,6 +12,8 @@ export interface GroupPerson {
   memberships: Array<{ companyId: string; role: string; positionId?: string }>;
   /** The HR record the login is linked to, within the group; null when none. */
   employer: { companyId: string; employeeId: string } | null;
+  /** Where the super admin set them to work; null = not set yet. */
+  workScope?: WorkScope;
 }
 
 export interface GroupPeople {

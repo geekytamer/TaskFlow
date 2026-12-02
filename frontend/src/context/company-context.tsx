@@ -3,6 +3,7 @@
 
 import * as React from 'react';
 import { firstCompany } from '@/lib/company-section';
+import { canOpen, lockedCompany } from '@/lib/work-scope';
 import type { Company } from '@/modules/companies/types';
 import type { Project } from '@/modules/projects/types';
 import type { User } from '@/modules/users/types';
@@ -21,6 +22,8 @@ export interface CompanyContextType {
   refreshCompanies: () => void;
   refreshProjects: () => void;
   loading: boolean;
+  /** The company the super admin fixed for this person: no switching away (the practice company aside). */
+  lockedCompanyId?: string;
 }
 
 export const CompanyContext = React.createContext<CompanyContextType | undefined>(undefined);
@@ -72,7 +75,11 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
     const [accessibleCompanies] = await Promise.all([fetchCompanies(), fetchProjects()]);
 
     if (accessibleCompanies.length > 0) {
-      const storedCompanyId = (() => { try { return localStorage.getItem('selectedCompanyId'); } catch { return null; } })();
+      const remembered = (() => { try { return localStorage.getItem('selectedCompanyId'); } catch { return null; } })();
+      const locked = lockedCompany(currentUser?.workScope, Boolean(currentUser?.isSuperAdmin), accessibleCompanies.map((c) => c.id));
+      const rememberedCompany = accessibleCompanies.find((c) => c.id === remembered);
+      // A fixed company wins over what this browser remembers (the practice company aside).
+      const storedCompanyId = locked && !(rememberedCompany && canOpen(locked, rememberedCompany)) ? locked : remembered;
       // The last company chosen when still accessible, else a group, else the first.
       const companyToSelect = firstCompany(accessibleCompanies, storedCompanyId, currentUser?.companyIds ?? [])!;
       
@@ -98,14 +105,20 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
   }, [currentUser, userLoading]);
 
 
+  const lockedCompanyId = React.useMemo(
+    () => lockedCompany(currentUser?.workScope, Boolean(currentUser?.isSuperAdmin), companies.map((c) => c.id)),
+    [currentUser, companies],
+  );
+
   const handleSetSelectedCompany = React.useCallback((company: Company | null) => {
+    if (company && !canOpen(lockedCompanyId, company)) return;
     setSelectedCompany(company);
     if (company) {
       try { localStorage.setItem('selectedCompanyId', company.id); } catch {}
     } else {
       try { localStorage.removeItem('selectedCompanyId'); } catch {}
     }
-  }, []);
+  }, [lockedCompanyId]);
 
   const isLoading = userLoading || loading;
 
@@ -119,7 +132,9 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
     refreshCompanies: fetchCompanies,
     refreshProjects: fetchProjects,
     loading: isLoading,
+    lockedCompanyId,
   }), [
+    lockedCompanyId,
     selectedCompany,
     handleSetSelectedCompany,
     companies,

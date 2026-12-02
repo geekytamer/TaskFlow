@@ -79,6 +79,8 @@ export function registerGroupPeopleRoutes(
       id: string; name: string; nameAr?: string; nameEn?: string; email: string; avatar?: string;
       memberships: Array<{ companyId: string; role: string; positionId?: string }>;
       employer: { companyId: string; employeeId: string } | null;
+      /** Where the super admin set them to work; null = not set yet. */
+      workScope: { kind: 'company'; companyId: string } | { kind: 'group'; groupId: string; role: string } | null;
     }>();
     for (const companyId of tree) {
       for (const u of store.listUsersByCompany(companyId)) {
@@ -91,6 +93,9 @@ export function registerGroupPeopleRoutes(
           memberships: roles.filter((r) => inTree.has(r.companyId))
             .map((r) => ({ companyId: r.companyId, role: String(r.role), positionId: r.positionId ?? undefined })),
           employer: null,
+          workScope: !u.workScope ? null
+            : u.workScope.kind === 'company' ? { kind: 'company', companyId: u.workScope.companyId }
+              : { kind: 'group', groupId: u.workScope.groupId, role: u.workScope.role },
         });
       }
     }

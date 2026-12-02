@@ -16,10 +16,12 @@ import { useCompanyScope } from '@/context/company-scope-context';
 import { useI18n } from '@/context/i18n-context';
 
 export function ScopeBar({ className }: { className?: string }) {
-  const { isGroup, scope, setScope } = useCompanyScope();
+  const { isGroup, scope, setScope, locked } = useCompanyScope();
   const { language } = useI18n();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
   if (!isGroup) return null;
+  // Fixed by the super admin: the whole group, narrowed only by the company filter.
+  if (locked) return <div className={cn('flex items-center gap-2', className)}><CompanyFilter /></div>;
   return (
     <div className={cn('flex items-center gap-2', className)}>
       <div role="radiogroup" aria-label={tr('Show', 'العرض')} className="inline-flex rounded-md border border-border bg-muted/40 p-0.5 text-sm">

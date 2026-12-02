@@ -22,6 +22,8 @@ export interface User {
   avatar?: string;
   // Platform super-admin flag
   isSuperAdmin?: boolean;
+  /** Where the person works, set by the super admin; null = not set yet. */
+  workScope?: import('@/lib/work-scope').WorkScope;
   // Commission profile
   commissionEligible?: boolean;
   defaultCommissionRate?: number;

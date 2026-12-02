@@ -6,6 +6,7 @@
  * shows, else the group company itself.
  */
 import * as React from 'react';
+import { issuingCompanies, writesLegalRecord } from '@/lib/umbrella';
 import { useCompany } from '@/context/company-context';
 import { useCompanyScope } from '@/context/company-scope-context';
 import { useI18n } from '@/context/i18n-context';
@@ -16,8 +17,11 @@ import { InCompany } from './in-company';
 /** Companies in view where `permission` is granted (checked per company), group company first. */
 export function usePermittedCompanies(permission: string): { ids: string[]; loading: boolean; failed: boolean } {
   const { companyIds } = useCompanyScope();
+  const { companies } = useCompany();
   const { accessOf, loading, failed } = useTreeAccess(Boolean(permission));
-  return { ids: permission ? companyIds.filter((id) => accessOf(id).can(permission)) : [], loading, failed };
+  // The group with no register of its own holds no legal records: never offered for them.
+  const ids = issuingCompanies(companyIds, companies, permission);
+  return { ids: permission ? ids.filter((id) => accessOf(id).can(permission)) : [], loading, failed };
 }
 
 export const useCreateChoices = (permission: string): string[] => usePermittedCompanies(permission).ids;
@@ -41,9 +45,10 @@ export function useCreateTarget(permission: string) {
     setPickedState(id);
     try { localStorage.setItem(memory, id); } catch { /* forgets, still works */ }
   }, [memory]);
-  const preferred = selectedCompany?.id ?? '';
+  // A group with no register of its own is never where a legal record goes, on its own pages either.
+  const preferred = selectedCompany?.isUmbrella && writesLegalRecord(permission) ? '' : selectedCompany?.id ?? '';
   const only = filter.length === 1 ? filter[0] : '';
-  const target = !inTree ? selectedCompany?.id ?? ''
+  const target = !inTree ? preferred
     : choices.includes(only) ? only
     : choices.includes(picked) ? picked
     : choices.includes(preferred) ? preferred : choices[0] ?? '';
