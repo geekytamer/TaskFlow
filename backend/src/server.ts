@@ -349,7 +349,7 @@ import { invoicePdf, PdfUnavailableError } from './pdf/document-pdf';
 import { runCampaignPass } from './services/whatsappCampaigns';
 import { normalizeNiches } from './niches';
 import { subtreeIds, topOf } from './companies/tree';
-import { planGroupScope, SCOPE_ROLES, type WorkScope } from './companies/work-scope';
+import { planGroupScope, SCOPE_ROLES, scopeGiven, type WorkScope } from './companies/work-scope';
 import { askedCompanyIds, groupDashboard } from './authz/group-dashboard';
 const ledgerAccountTypes: LedgerAccountType[] = [
   'Asset',
@@ -3571,24 +3571,32 @@ export function createServer(options: CreateServerOptions = {}) {
    * every company of the group they lack, and what the scope gave before
    * removed where the company left. Their own roles stay as they are.
    */
-  const applyWorkScope = async (req: AuthedRequest, userId: string, scope: WorkScope | null) => {
+  const applyWorkScope = async (req: AuthedRequest, userId: string, scope: WorkScope | null, opts: { followingMove?: boolean } = {}) => {
     const person = store.getUserById(userId);
     if (!person) throw new HttpError(404, 'User not found.');
     const before = person.workScope ?? null;
-    const current = person.companyRoles ?? person.companyIds.map((companyId) => ({ companyId, role: person.role }));
-    // What an earlier group scope gave goes, unless the new scope keeps it.
-    let given: string[] = before?.kind === 'group' && scope?.kind === 'group' && before.groupId === scope.groupId ? before.given : [];
+    const current = person.companyRoles?.length
+      ? person.companyRoles
+      : person.companyIds.map((companyId) => ({ companyId, role: person.role, positionId: person.positionId }));
+    const sameGroup = before?.kind === 'group' && scope?.kind === 'group' && before.groupId === scope.groupId;
     let roles = current;
-    if (before?.kind === 'group' && given.length === 0) {
+    if (before?.kind === 'group' && !sameGroup) {
+      // Ending a group scope takes back only what it gave and nobody changed since.
       const keep = scope?.kind === 'company' ? scope.companyId : null;
-      roles = current.filter((r) => !before.given.includes(r.companyId) || r.companyId === keep);
+      const gave = scopeGiven(current, before);
+      roles = current.filter((r) => !gave.has(r.companyId) || r.companyId === keep);
     }
     let saved: WorkScope | null = scope;
     if (scope?.kind === 'group') {
-      const plan = planGroupScope(roles, { role: scope.role, given }, subtreeIds(store.companyTreeNodes(), scope.groupId));
+      const plan = planGroupScope(roles, {
+        role: scope.role,
+        prevRole: sameGroup ? before.role : undefined,
+        given: sameGroup ? before.given : [],
+        // Set again by the super admin: the whole group, removals included.
+        left: sameGroup && opts.followingMove ? before.left : [],
+      }, subtreeIds(store.companyTreeNodes(), scope.groupId));
       roles = plan.next;
-      given = plan.given;
-      saved = { ...scope, given };
+      saved = { kind: 'group', groupId: scope.groupId, role: scope.role, given: plan.given, left: plan.left };
     }
     const changed = roles.length !== current.length
       || roles.some((r, i) => r.companyId !== current[i]?.companyId || r.role !== current[i]?.role);
@@ -3629,13 +3637,23 @@ export function createServer(options: CreateServerOptions = {}) {
     }),
   );
 
-  /** After a company moves in the tree: people on a group scope follow it. */
+  /**
+   * After a company moves in the tree: people on a group scope follow it. One
+   * person who can't follow (e.g. they are a company's last Admin) doesn't stop
+   * the others; the move stands and they are named in the answer.
+   */
   const followTreeMove = async (req: AuthedRequest, groupIds: string[]) => {
+    const notFollowed: Array<{ userId: string; message: string }> = [];
     for (const groupId of new Set(groupIds)) {
       for (const userId of store.usersWithGroupScope(groupId)) {
-        await applyWorkScope(req, userId, store.getUserById(userId)?.workScope ?? null);
+        try {
+          await applyWorkScope(req, userId, store.getUserById(userId)?.workScope ?? null, { followingMove: true });
+        } catch (error) {
+          notFollowed.push({ userId, message: error instanceof Error ? error.message : String(error) });
+        }
       }
     }
+    return notFollowed;
   };
 
   app.delete(

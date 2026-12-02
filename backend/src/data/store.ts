@@ -7417,6 +7417,9 @@ export class DataStore {
     const child = this.getCompanyById(childId);
     if (!child) throw new HttpError(404, 'Company not found.');
     if (child.isTraining) throw new HttpError(400, 'A practice company cannot be part of a group.');
+    if (parentId !== null && child.isUmbrella) {
+      throw new HttpError(400, 'A group with no register of its own stays at the top: switch that off first.');
+    }
     if (parentId !== null) {
       const parent = this.getCompanyById(parentId);
       if (!parent) throw new HttpError(400, 'The parent company does not exist.');

@@ -12,35 +12,52 @@ import type { CompanyRoleAssignment, UserRole } from '../types';
  */
 export type WorkScope =
   | { kind: 'company'; companyId: string }
-  | { kind: 'group'; groupId: string; role: UserRole; given: string[] };
+  | { kind: 'group'; groupId: string; role: UserRole; given: string[]; left?: string[] };
 
 export const SCOPE_ROLES: readonly UserRole[] = ['Admin', 'Manager', 'Employee', 'Accountant'];
 
 /**
- * The memberships a group scope leads to: the person's own ones kept as they
- * are, the role added in each group company they lack, and what the scope gave
- * before in companies no longer in the group removed.
+ * The memberships a group scope leads to.
+ *
+ * - The person's own memberships are kept as they are.
+ * - A membership the scope gave stays the scope's only while it still holds
+ *   the scope's role: one someone changed since is the person's own from then on.
+ * - One the scope gave and someone removed is not added back (`left`).
+ * - The role is added in each other group company the person lacks; what the
+ *   scope gave in a company no longer in the group goes.
  */
 export function planGroupScope(
   current: readonly CompanyRoleAssignment[],
-  scope: { role: UserRole; given: readonly string[] },
+  scope: { role: UserRole; prevRole?: UserRole; given: readonly string[]; left?: readonly string[] },
   treeIds: readonly string[],
-): { next: CompanyRoleAssignment[]; given: string[] } {
+): { next: CompanyRoleAssignment[]; given: string[]; left: string[] } {
   const inTree = new Set(treeIds);
   const given = new Set(scope.given);
+  const ours = scope.prevRole ?? scope.role;
   const next: CompanyRoleAssignment[] = [];
+  const nextGiven: string[] = [];
   for (const entry of current) {
-    if (!given.has(entry.companyId)) next.push(entry);
-    else if (inTree.has(entry.companyId)) next.push({ ...entry, role: scope.role });
+    if (!given.has(entry.companyId) || entry.role !== ours) next.push(entry);
+    else if (inTree.has(entry.companyId)) {
+      next.push({ ...entry, role: scope.role });
+      nextGiven.push(entry.companyId);
+    }
   }
-  const held = new Set(next.map((e) => e.companyId));
-  const nextGiven = scope.given.filter((id) => inTree.has(id) && held.has(id));
+  const held = new Set(current.map((e) => e.companyId));
+  const left = new Set([...(scope.left ?? []), ...scope.given.filter((id) => !held.has(id))].filter((id) => inTree.has(id)));
+  const now = new Set(next.map((e) => e.companyId));
   for (const id of treeIds) {
-    if (held.has(id)) continue;
+    if (now.has(id) || left.has(id)) continue;
     next.push({ companyId: id, role: scope.role });
     nextGiven.push(id);
   }
-  return { next, given: nextGiven };
+  return { next, given: nextGiven, left: [...left] };
+}
+
+/** What a group scope gave and still holds as it gave it: what goes when the scope ends. */
+export function scopeGiven(current: readonly CompanyRoleAssignment[], scope: WorkScope | null): Set<string> {
+  if (scope?.kind !== 'group') return new Set();
+  return new Set(current.filter((e) => scope.given.includes(e.companyId) && e.role === scope.role).map((e) => e.companyId));
 }
 
 export function parseWorkScope(raw: unknown): WorkScope | null {
@@ -49,7 +66,8 @@ export function parseWorkScope(raw: unknown): WorkScope | null {
     const value = JSON.parse(raw);
     if (value?.kind === 'company' && typeof value.companyId === 'string') return { kind: 'company', companyId: value.companyId };
     if (value?.kind === 'group' && typeof value.groupId === 'string' && SCOPE_ROLES.includes(value.role)) {
-      return { kind: 'group', groupId: value.groupId, role: value.role, given: Array.isArray(value.given) ? value.given.filter((x: unknown) => typeof x === 'string') : [] };
+      const ids = (x: unknown) => (Array.isArray(x) ? x.filter((v): v is string => typeof v === 'string') : []);
+      return { kind: 'group', groupId: value.groupId, role: value.role, given: ids(value.given), left: ids(value.left) };
     }
   } catch { /* unreadable = none */ }
   return null;

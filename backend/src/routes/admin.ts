@@ -31,7 +31,7 @@ const numberingEntityTypes = Object.keys(numberingEntityTypeSet) as NumberingEnt
 /** Admin panel, companies and company-wide settings. */
 export interface AdminRouteDeps {
   /** People on a group scope follow a company moving in or out of the group. */
-  followTreeMove: (req: AuthedRequest, groupIds: string[]) => Promise<void>;
+  followTreeMove: (req: AuthedRequest, groupIds: string[]) => Promise<Array<{ userId: string; message: string }>>;
   topOf: (companyId: string) => string;
 }
 
@@ -197,8 +197,8 @@ export function registerAdminRoutes(app: Express, ctx: RouteContext, deps: Admin
       }
       const oldTop = store.getCompanyById(req.params.id) ? deps.topOf(req.params.id) : null;
       const moved = store.setCompanyParent(req.params.id, parent as string | null, req.user!.id);
-      await deps.followTreeMove(req, [oldTop, deps.topOf(moved.id), moved.id].filter((x): x is string => Boolean(x)));
-      res.json(store.getCompanyById(moved.id));
+      const notFollowed = await deps.followTreeMove(req, [oldTop, deps.topOf(moved.id), moved.id].filter((x): x is string => Boolean(x)));
+      res.json(notFollowed.length ? { ...store.getCompanyById(moved.id), notFollowed } : store.getCompanyById(moved.id));
     }),
   );
 
@@ -223,8 +223,10 @@ export function registerAdminRoutes(app: Express, ctx: RouteContext, deps: Admin
       }
       const branding = body.branding !== undefined ? parseBranding(body.branding) : undefined;
       const optionalText = (value: unknown) => (value !== undefined ? String(value || '') : undefined);
-      // Checked and saved first: a refusal must leave the other details unsaved too.
-      if (body.isUmbrella !== undefined) store.setCompanyUmbrella(req.params.id, body.isUmbrella === true);
+      // Checked before anything is saved; set once the other details passed their checks.
+      if (body.isUmbrella === true && store.getCompanyById(req.params.id)?.parentCompanyId) {
+        throw new HttpError(400, 'Only a group at the top can have no register of its own.');
+      }
       const company = store.updateCompany(req.params.id, {
         name: body.name !== undefined ? requiredString(body.name, 'name', { min: 2 }) : undefined,
         website: optionalText(body.website),
@@ -243,6 +245,7 @@ export function registerAdminRoutes(app: Express, ctx: RouteContext, deps: Admin
         disabledModules: body.disabledModules !== undefined ? parseDisabledModules(body.disabledModules) : undefined,
       });
       if (!company) throw new HttpError(404, 'Company not found.');
+      if (body.isUmbrella !== undefined) store.setCompanyUmbrella(req.params.id, body.isUmbrella === true);
       res.json(branding !== undefined ? store.updateCompanyBranding(req.params.id, branding) : store.getCompanyById(req.params.id));
     }),
   );
