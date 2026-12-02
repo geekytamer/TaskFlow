@@ -34,6 +34,45 @@ test('a draft invoice is not owed yet; issuing it makes it owed', () => {
   assert.equal(total(store.getReceivablesAging(a.id)), 100);
 });
 
+test('a draft is not billed yet', () => {
+  const { store, a, invoice } = setup();
+  const draft = invoice(100, { status: 'Draft' });
+  assert.equal(store.getFinanceOverview(a.id).billedThisMonth, 0);
+  store.updateInvoiceStatus(draft.id, 'Sent');
+  assert.equal(store.getFinanceOverview(a.id).billedThisMonth, 100);
+});
+
+test('currency revaluation leaves drafts alone; a rerun replaces its entry and never only removes it', () => {
+  const { store, a, invoice } = setup();
+  const base = store.getCompanyFinanceSettings(a.id).currencyCode;
+  const foreign = base === 'AED' ? 'EUR' : 'AED';
+  const other = base === 'GBP' ? 'EUR' : 'GBP';
+  const day = new Date(Date.now() + 60000);
+  const run = (rates) => store.revalueForeignBalances(a.id, day, rates);
+  invoice(400, { currency: foreign, exchangeRate: 0.25, status: 'Draft' });
+  assert.deepEqual([run({ [foreign]: 0.3 }).netAdjustment, run({ [foreign]: 0.3 }).lines.length], [0, 0]);
+  invoice(100, { currency: foreign, exchangeRate: 0.25 });
+  assert.equal(run({ [foreign]: 0.3 }).netAdjustment, 5);
+  assert.equal(run({ [foreign]: 0.4 }).netAdjustment, 15);
+  const entries = () => store.listJournalEntries(a.id).filter((e) => e.sourceType === 'fx_revaluation').map((e) => Math.max(...e.lines.map((l) => l.debit)));
+  assert.deepEqual(entries(), [15], 'replaced, not stacked');
+  run({}); run({ [other]: 2 });
+  assert.deepEqual(entries(), [15], 'no rate for what is owed: nothing is touched');
+  store.db.prepare('UPDATE company_finance_settings SET lockedThroughDate = ? WHERE companyId = ?').run(new Date(Date.now() + 864e5).toISOString(), a.id);
+  assert.throws(() => run({ [foreign]: 0.5 }), /locked/i);
+  assert.deepEqual(entries(), [15], 'a locked period keeps its entry');
+});
+
+test('goods billed against a purchase order are stock, not an expense', () => {
+  const { store, a, b, invoice, sister, billOf, month } = setup();
+  const bill = billOf(invoice(100, { client: sister() }));
+  const supplier = store.ensureIntercompanyPartner(b.id, a.id, 'supplier');
+  const order = store.createPurchaseOrder({ companyId: b.id, supplierId: supplier.id, supplierName: supplier.name, orderDate: new Date(), status: 'Draft', items: [{ description: 'Goods', quantity: 1, unitCost: 100, lineTotal: 100 }], totalAmount: 100 });
+  store.db.prepare('UPDATE vendor_bills SET purchaseOrderId = ? WHERE id = ?').run(order.id, bill.id);
+  store.updateVendorBillStatus(bill.id, 'Approved');
+  assert.deepEqual(month(b.id).intercompany, [{ companyId: a.id, revenue: 0, expenses: 0, stock: 100 }]);
+});
+
 test('a foreign invoice counts at its own rate in aging, billed and collected', () => {
   const { store, a, invoice, total } = setup();
   const base = store.getCompanyFinanceSettings(a.id).currencyCode;

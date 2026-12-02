@@ -18,3 +18,9 @@ export function templateFor<T extends { id: string; companyId?: string; isDefaul
   const own = templates.filter((t) => t.companyId === companyId);
   return own.find((t) => t.id === templateId) ?? own.find((t) => t.isDefault) ?? own[0];
 }
+
+/** One company's rows: what a form working in that company may offer. */
+export const ofCompany = <T extends { companyId: string }>(rows: readonly T[], companyId: string): T[] => rows.filter((r) => r.companyId === companyId);
+
+/** A company with a VAT number reclaims input VAT; one without cannot. */
+export const inputVatRate = (company: { taxNumber?: string | null } | null | undefined): string => (company?.taxNumber ? '5' : '0');

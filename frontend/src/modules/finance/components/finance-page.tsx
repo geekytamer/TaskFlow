@@ -1,10 +1,8 @@
 'use client';
 
-import { IfModule } from '@/modules/groups/components/if-module';
 import { useCompanyScope } from '@/context/company-scope-context';
 import { useCompany } from '@/context/company-context';
 import { OneCompany } from '@/modules/groups/components/one-company';
-import { PerCompany } from '@/modules/groups/components/per-company';
 import * as React from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -13,6 +11,8 @@ import { CreditNotesPanel } from './credit-notes-panel';
 import { ExpenseTable } from './expense-table';
 import { StandaloneExpenseTable } from './standalone-expense-table';
 import { FinanceOverviewPanel } from './finance-overview';
+import { GroupJournal } from './group-journal';
+import { GroupProfitPanel } from './group-profit-panel';
 import { GroupFinanceOverview } from './group-finance-overview';
 import { VendorBillTable } from './vendor-bill-table';
 import { PendingPayablesPanel } from './pending-payables-panel';
@@ -126,19 +126,19 @@ export function FinancePage() {
         )}
         {tabOn('payables') && (
           <TabsContent value="payables" className="space-y-4">
-            <PerCompany>
-              <IfModule module="vendor-bills">
-                <PendingPayablesPanel onBilled={() => setBillsVersion((v) => v + 1)} />
-                {/* Remount so a freshly raised draft shows up without a manual reload. */}
-                <VendorBillTable key={billsVersion} />
-              </IfModule>
-            </PerCompany>
+            <PendingPayablesPanel onBilled={() => setBillsVersion((v) => v + 1)} />
+            {/* Remount so a freshly raised draft shows up without a manual reload. */}
+            <VendorBillTable key={billsVersion} />
           </TabsContent>
         )}
         <TabsContent value="ledger">
-          <PerCompany>
-            <JournalTable />
-          </PerCompany>
+          {inTree ? (
+            <div className="space-y-6">
+              <GroupJournal />
+              {/* Accounts, and a new entry, are one company's. */}
+              <OneCompany permission="finance.view"><JournalTable accountsOnly /></OneCompany>
+            </div>
+          ) : <JournalTable />}
         </TabsContent>
         <TabsContent value="accounting">
           <OneCompany permission="finance.view">
@@ -146,14 +146,15 @@ export function FinancePage() {
           </OneCompany>
         </TabsContent>
         <TabsContent value="reports">
-          <PerCompany>
-            <ReportsPanel />
-          </PerCompany>
+          {inTree ? (
+            <div className="space-y-6">
+              <GroupProfitPanel />
+              <OneCompany permission="finance.view"><ReportsPanel /></OneCompany>
+            </div>
+          ) : <ReportsPanel />}
         </TabsContent>
         <TabsContent value="activity">
-          <PerCompany>
-            <ActivityLogPanel />
-          </PerCompany>
+          <ActivityLogPanel />
         </TabsContent>
         <TabsContent value="expenses" className="space-y-4">
           <StandaloneExpenseTable />
@@ -171,9 +172,7 @@ export function FinancePage() {
           </OneCompany>
         </TabsContent>
         <TabsContent value="recurring">
-          <PerCompany>
-            <RecurringPanel />
-          </PerCompany>
+          <RecurringPanel />
         </TabsContent>
         <TabsContent value="budgets">
           <OneCompany permission="finance.view">

@@ -4,7 +4,6 @@ import * as React from 'react';
 import { useApprovalNeeded } from '@/modules/approvals/hooks/use-approval-needed';
 import { WaitingHolds } from '@/modules/approvals/components/waiting-holds';
 import { VAT_TREATMENTS, vatTreatmentLabel, type VatTreatment } from '@/lib/vat';
-import { isModuleOn } from '@/modules/companies/lib/company-modules';
 import { format } from 'date-fns';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -30,8 +29,19 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
 import { useCompany } from '@/context/company-context';
+import { useCompanyScope } from '@/context/company-scope-context';
+import type { MissingCompany } from '@/lib/fan-out';
+import { CompanyLabel } from '@/modules/groups/components/company-cell';
+import { CreateTargetSelect, useCreateTarget } from '@/modules/groups/components/company-picker';
+import { CurrencyTotals } from '@/modules/groups/components/currency-totals';
+import { InCompany } from '@/modules/groups/components/in-company';
+import { MissingCompanies } from '@/modules/groups/components/missing-companies';
+import { useAcross, type AcrossRow } from '@/modules/groups/hooks/use-across';
+import { useCompanyAccess } from '@/modules/groups/hooks/use-company-access';
+import { useModuleSkip } from '@/modules/groups/hooks/use-module-skip';
+import { useRowMoney } from '@/modules/groups/hooks/use-row-money';
+import { inCompanyCurrencies, inputVatRate, newestFirst, ofCompany } from '../lib/finance-rows';
 import { useToast } from '@/hooks/use-toast';
-import { useCompanyCurrency } from '@/lib/currency';
 import {
   bulkUpdateVendorBillStatus,
   createVendorBillPayment,
@@ -62,7 +72,6 @@ import { ArrowUpRight, CircleDollarSign, Download, Eye, FilePlus, ListChecks, Pe
 import { downloadCsv } from '@/modules/finance/lib/csv';
 import Link from 'next/link';
 import { RecordSupportPanel } from '@/modules/shared/components/record-support-panel';
-import { usePermissions } from '@/context/permissions-context';
 import { VendorBillDocument } from './vendor-bill-document';
 import type { VendorBillDocumentPayload } from '@/services/financeService';
 import { SectionToolbar } from '@/modules/operations/components/section-toolbar';
@@ -116,14 +125,27 @@ function BillSourceCell({ bill }: { bill: VendorBill }) {
   );
 }
 
+/**
+ * A company's bills; with a whole group open, every company's in one list. Each
+ * row is gated, priced and acted on by its own company; the form works in one.
+ */
 export function VendorBillTable() {
-  const { selectedCompany } = useCompany();
+  const { selectedCompany, companies } = useCompany();
+  const { companyName } = useCompanyScope();
+  const { key: scopeKey, inTree, only, read } = useAcross();
+  const { accessOf } = useCompanyAccess();
+  const { currencyOf, amount, money, baseCurrency } = useRowMoney();
+  const skipOff = useModuleSkip();
+  const create = useCreateTarget('vendor-bills.create');
+  const [missing, setMissing] = React.useState<MissingCompany[]>([]);
+  const ticket = React.useRef(0);
+  const companyOf = (id: string) => companies.find((c) => c.id === id) ?? null;
   const { toast } = useToast();
   const confirm = useConfirm();
   const { t, language } = useI18n();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
-  const { money, amount } = useCompanyCurrency();
-  const canManageFinance = usePermissions().can('vendor-bills.edit');
+  const canManage = (companyId: string) => accessOf(companyId).can('vendor-bills.edit');
+  const canCreate = inTree ? Boolean(create.target) : canManage(only);
 
   const openPreview = async (bill: VendorBill) => {
     setPreviewLoading(true);
@@ -169,16 +191,19 @@ export function VendorBillTable() {
 
   const [bills, setBills] = React.useState<VendorBill[]>([]);
   const approvalStatus = useApprovalStatuses('vendor_bill', bills);
-  const [accounts, setAccounts] = React.useState<LedgerAccount[]>([]);
-  const [suppliers, setSuppliers] = React.useState<Supplier[]>([]);
-  const [purchaseOrders, setPurchaseOrders] = React.useState<PurchaseOrder[]>([]);
-  const [purchasePayables, setPurchasePayables] = React.useState<PurchaseOrderPayableSummary[]>([]);
+  const [accounts, setAccounts] = React.useState<AcrossRow<LedgerAccount>[]>([]);
+  const [suppliers, setSuppliers] = React.useState<AcrossRow<Supplier>[]>([]);
+  const [purchaseOrders, setPurchaseOrders] = React.useState<AcrossRow<PurchaseOrder>[]>([]);
+  const [purchasePayables, setPurchasePayables] = React.useState<AcrossRow<PurchaseOrderPayableSummary>[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [search, setSearch] = React.useState('');
   const [statusFilter, setStatusFilter] = React.useState<'all' | VendorBillStatus>('all');
   const [openCreate, setOpenCreate] = React.useState(false);
   /** The draft bill being edited in the create dialog; null when creating. */
   const [editingBill, setEditingBill] = React.useState<VendorBill | null>(null);
+  // The form's company: the draft's own, or the one a new bill was opened in.
+  const [newIn, setNewIn] = React.useState('');
+  const formCompanyId = editingBill?.companyId ?? (newIn || create.target);
   const [openPayment, setOpenPayment] = React.useState(false);
   const [preview, setPreview] = React.useState<VendorBillDocumentPayload | null>(null);
   const [previewLoading, setPreviewLoading] = React.useState(false);
@@ -197,7 +222,7 @@ export function VendorBillTable() {
     dueDate: format(new Date(Date.now() + 1000 * 60 * 60 * 24 * 30), 'yyyy-MM-dd'),
     amount: '',
     // A company with a VAT Number reclaims input VAT; one without cannot.
-    taxRate: selectedCompany?.taxNumber ? '5' : '0',
+    taxRate: inputVatRate(selectedCompany),
     vatTreatment: 'standard' as VatTreatment,
     status: 'Draft' as VendorBillStatus,
     expenseAccountId: '',
@@ -214,7 +239,7 @@ export function VendorBillTable() {
   });
 
   const load = React.useCallback(async () => {
-    if (!selectedCompany) {
+    if (!scopeKey) {
       setBills([]);
       setAccounts([]);
       setSuppliers([]);
@@ -223,21 +248,27 @@ export function VendorBillTable() {
       setLoading(false);
       return;
     }
+    const mine = ++ticket.current;
     setLoading(true);
     try {
+      const off = inTree ? skipOff('vendor-bills') : undefined;
+      const purchasing = skipOff('purchasing');
       const [billData, accountData, supplierData, purchaseOrderData, purchasePayableData] = await Promise.all([
-        getVendorBills(selectedCompany.id),
-        getLedgerAccounts(selectedCompany.id),
-        getSuppliers(selectedCompany.id),
-        isModuleOn(selectedCompany, 'purchasing') ? getPurchaseOrders(selectedCompany.id) : Promise.resolve([] as Awaited<ReturnType<typeof getPurchaseOrders>>),
-        isModuleOn(selectedCompany, 'purchasing') ? getPurchaseOrderPayables(selectedCompany.id) : Promise.resolve([] as Awaited<ReturnType<typeof getPurchaseOrderPayables>>),
+        read(getVendorBills, off),
+        read((id) => getLedgerAccounts(id), off),
+        read((id) => getSuppliers(id), off),
+        read((id) => getPurchaseOrders(id), purchasing),
+        read((id) => getPurchaseOrderPayables(id), purchasing),
       ]);
-      setBills(billData);
-      setAccounts(accountData);
-      setSuppliers(supplierData);
-      setPurchaseOrders(purchaseOrderData);
-      setPurchasePayables(purchasePayableData);
+      if (mine !== ticket.current) return;
+      setBills(inTree ? newestFirst(billData.rows, (b) => b.issueDate) : billData.rows);
+      setMissing(billData.missing);
+      setAccounts(accountData.rows);
+      setSuppliers(supplierData.rows);
+      setPurchaseOrders(purchaseOrderData.rows);
+      setPurchasePayables(purchasePayableData.rows);
     } catch (error: any) {
+      if (mine !== ticket.current) return;
       setBills([]);
       setAccounts([]);
       setSuppliers([]);
@@ -249,9 +280,9 @@ export function VendorBillTable() {
         description: error?.message || t('vendorBills.toastUnavailableDesc'),
       });
     } finally {
-      setLoading(false);
+      if (mine === ticket.current) setLoading(false);
     }
-  }, [selectedCompany, toast]);
+  }, [scopeKey, inTree, read, skipOff, toast]);
 
   React.useEffect(() => {
     load();
@@ -299,9 +330,16 @@ export function VendorBillTable() {
         bill.vendorName,
         bill.status,
         purchaseOrderNumber,
+        inTree ? companyName(bill.companyId) : '',
       ].some((value) => value.toLowerCase().includes(query));
     });
-  }, [bills, purchaseOrderMap, search, statusFilter]);
+  }, [bills, purchaseOrderMap, search, statusFilter, inTree, companyName]);
+
+  // A draft is not owed yet.
+  const outstanding = React.useMemo(
+    () => inCompanyCurrencies(filteredBills.filter((bill) => bill.status !== 'Draft'), currencyOf, (bill) => bill.outstandingAmount || 0, baseCurrency),
+    [filteredBills, currencyOf, baseCurrency],
+  );
 
   // ?bill=<id> (from a campaign's Bill badge): show that bill and open it,
   // once — then drop the parameter so closing it does not reopen it.
@@ -315,22 +353,27 @@ export function VendorBillTable() {
     url.searchParams.delete('bill');
     window.history.replaceState(window.history.state, '', url.toString());
     const bill = bills.find((b) => b.id === id);
-    if (!bill) return;
+    if (!bill) {
+      // Of a company the filter leaves out, or of one not listed: open it by itself.
+      void openPreview({ id } as VendorBill);
+      return;
+    }
     setStatusFilter('all');
     setSearch(bill.billNumber);
     void openPreview(bill);
   }, [bills, loading]);
 
   const supplierPurchaseOrders = React.useMemo(() => {
-    if (!form.supplierId) return purchaseOrders;
-    return purchaseOrders.filter(
+    const own = ofCompany(purchaseOrders, formCompanyId);
+    if (!form.supplierId) return own;
+    return own.filter(
       (order) =>
         (!order.supplierId || order.supplierId === form.supplierId)
         && (purchasePayablesMap.get(order.id)?.remainingToBill || order.totalAmount) > 0,
     );
-  }, [form.supplierId, purchaseOrders, purchasePayablesMap]);
+  }, [form.supplierId, formCompanyId, purchaseOrders, purchasePayablesMap]);
 
-  const resetForm = () =>
+  const resetForm = (companyId = formCompanyId) =>
     setForm({
       vendorName: '',
       supplierId: '',
@@ -339,7 +382,7 @@ export function VendorBillTable() {
       issueDate: format(new Date(), 'yyyy-MM-dd'),
       dueDate: format(new Date(Date.now() + 1000 * 60 * 60 * 24 * 30), 'yyyy-MM-dd'),
       amount: '',
-      taxRate: selectedCompany?.taxNumber ? '5' : '0',
+      taxRate: inputVatRate(companyOf(companyId)),
       vatTreatment: 'standard',
       status: 'Draft',
       expenseAccountId: '',
@@ -347,7 +390,7 @@ export function VendorBillTable() {
     });
 
   const handleCreate = async () => {
-    if (!selectedCompany) return;
+    if (!formCompanyId) return;
     const vendorName = form.vendorName || supplierMap.get(form.supplierId)?.name || purchaseOrderMap.get(form.purchaseOrderId)?.supplierName || '';
     const amount = form.amount ? Number(form.amount) : purchaseOrderMap.get(form.purchaseOrderId)?.totalAmount;
     if (!vendorName || !form.issueDate) {
@@ -382,7 +425,7 @@ export function VendorBillTable() {
         });
         setOpenCreate(false);
         setEditingBill(null);
-        resetForm();
+        resetForm(newIn || create.target);
         await load();
         toast({ title: tr('Draft bill updated', 'تم تحديث مسودة الفاتورة') });
       } catch (error: any) {
@@ -391,7 +434,7 @@ export function VendorBillTable() {
       return;
     }
     try {
-      await createVendorBill(selectedCompany.id, {
+      await createVendorBill(formCompanyId, {
         vendorName,
         supplierId: form.supplierId || undefined,
         purchaseOrderId: form.purchaseOrderId || undefined,
@@ -463,7 +506,7 @@ export function VendorBillTable() {
         variant: 'destructive',
         title: t('vendorBills.toastInvalidPaymentTitle'),
         description: t('vendorBills.toastPaymentExceedsOutstanding')
-          .replace('{amount}', money(outstandingAmount)),
+          .replace('{amount}', money(outstandingAmount, selectedBill.companyId)),
       });
       return;
     }
@@ -471,20 +514,20 @@ export function VendorBillTable() {
     if (!(await confirm(paymentsNeedApproval ? {
       title: tr('Send this payment for approval?', 'إرسال هذه الدفعة للموافقة؟'),
       description: tr(
-        `${money(paymentAmount)} against bill ${selectedBill.billNumber} (${vendorMethodLabel(paymentForm.method)}, ${paymentForm.paidAt}) goes for approval. Nothing is paid or posted until it is approved.`,
-        `تُرسل ${money(paymentAmount)} على الفاتورة ${selectedBill.billNumber} (${vendorMethodLabel(paymentForm.method)}، ${paymentForm.paidAt}) للموافقة. لا يُدفع ولا يُرحّل شيء قبل الاعتماد.`,
+        `${money(paymentAmount, selectedBill.companyId)} against bill ${selectedBill.billNumber} (${vendorMethodLabel(paymentForm.method)}, ${paymentForm.paidAt}) goes for approval. Nothing is paid or posted until it is approved.`,
+        `تُرسل ${money(paymentAmount, selectedBill.companyId)} على الفاتورة ${selectedBill.billNumber} (${vendorMethodLabel(paymentForm.method)}، ${paymentForm.paidAt}) للموافقة. لا يُدفع ولا يُرحّل شيء قبل الاعتماد.`,
       ),
       confirmText: tr('Send for approval', 'إرسال للموافقة'),
       cancelText: t('common.cancel'),
     } : {
       title: t('vendorBills.confirmPaymentTitle'),
       description: t('vendorBills.confirmPaymentDesc')
-        .replace('{amount}', money(paymentAmount))
+        .replace('{amount}', money(paymentAmount, selectedBill.companyId))
         .replace('{number}', selectedBill.billNumber)
         .replace('{type}', remainingAmount > 0 ? t('vendorBills.partialPayment') : t('vendorBills.fullPayment'))
         .replace('{method}', vendorMethodLabel(paymentForm.method))
         .replace('{date}', paymentForm.paidAt)
-        .replace('{remaining}', money(remainingAmount)),
+        .replace('{remaining}', money(remainingAmount, selectedBill.companyId)),
       confirmText: t('vendorBills.confirmRecordPayment'),
       cancelText: t('common.cancel'),
     }))) return;
@@ -512,9 +555,9 @@ export function VendorBillTable() {
   };
 
   const bulkUpdate = async (targetStatus: VendorBillStatus, currentStatus: VendorBillStatus) => {
-    if (!selectedCompany) return;
+    if (!only) return;
     try {
-      const result = await bulkUpdateVendorBillStatus(selectedCompany.id, targetStatus, {
+      const result = await bulkUpdateVendorBillStatus(only, targetStatus, {
         currentStatus,
       });
       await load();
@@ -574,6 +617,7 @@ export function VendorBillTable() {
 
   return (
     <div className="space-y-4">
+      <MissingCompanies missing={missing} />
       <SectionToolbar
         search={(
           <Input
@@ -600,12 +644,15 @@ export function VendorBillTable() {
             </SelectContent>
           </Select>
         )}
-        summary={t('vendorBills.summary')
-          .replace('{count}', String(filteredBills.length))
-          .replace('{amount}', money(filteredBills.reduce((sum, bill) => sum + (bill.outstandingAmount || 0), 0)))}
+        summary={inTree
+          ? <span className="inline-flex flex-wrap items-baseline gap-x-2">{tr(`Bills: ${filteredBills.length}. Still to pay:`, `الفواتير: ${filteredBills.length}. المتبقي للدفع:`)} <CurrencyTotals totals={outstanding} /></span>
+          : t('vendorBills.summary')
+            .replace('{count}', String(filteredBills.length))
+            .replace('{amount}', money(outstanding[0]?.value ?? 0, selectedCompany.id))}
         actions={(
           <>
-          {canManageFinance && (
+          {/* On a company as a whole: never on several at once. */}
+          {only && canManage(only) && (
           <Button variant="outline" size="sm" onClick={() => bulkUpdate('Approved', 'Draft')}>
             <ListChecks className="me-2 h-4 w-4" />
             {t('vendorBills.approveAllDraft')}
@@ -618,6 +665,7 @@ export function VendorBillTable() {
               downloadCsv(
                 `vendor-bills-${format(new Date(), 'yyyy-MM-dd')}.csv`,
                 [
+                  ...(inTree ? ['company', 'currency'] : []),
                   'invoiceNumber',
                   'referenceInvoiceNumber',
                   'vendorName',
@@ -628,6 +676,7 @@ export function VendorBillTable() {
                   'expenseAccount',
                 ],
                 filteredBills.map((bill) => [
+                  ...(inTree ? [companyName(bill.companyId), currencyOf(bill.companyId) ?? ''] : []),
                   bill.billNumber,
                   bill.referenceInvoiceNumber || '',
                   bill.vendorName,
@@ -643,10 +692,11 @@ export function VendorBillTable() {
             <Download className="me-2 h-4 w-4" />
             {t('vendorBills.exportCsv')}
           </Button>
-          {canManageFinance && (
-          <Dialog open={openCreate} onOpenChange={(open) => { setOpenCreate(open); if (!open && editingBill) { setEditingBill(null); resetForm(); } }}>
+          {canCreate && <CreateTargetSelect {...create} />}
+          {(canCreate || editingBill) && (
+          <Dialog open={openCreate} onOpenChange={(open) => { setOpenCreate(open); if (open && !editingBill && newIn !== create.target) { setNewIn(create.target); resetForm(create.target); } if (!open && editingBill) { setEditingBill(null); resetForm(newIn || create.target); } }}>
             <DialogTrigger asChild>
-              <Button>
+              <Button disabled={!canCreate}>
                 <FilePlus className="me-2 h-4 w-4" />
                 {t('vendorBills.newBill')}
               </Button>
@@ -659,6 +709,7 @@ export function VendorBillTable() {
                     ? tr('Drafts have no ledger entries yet, so they can change freely. Approve it when it is right.', 'المسودات بلا قيود بعد، لذا يمكن تعديلها بحرية. اعتمدها حين تكون صحيحة.')
                     : t('vendorBills.createDescription')}
                 </DialogDescription>
+                {inTree && <p className="text-sm font-medium"><bdi>{companyName(formCompanyId)}</bdi></p>}
               </DialogHeader>
               <div className="grid gap-3 py-2 sm:grid-cols-2">
                 <div className="space-y-1">
@@ -685,7 +736,7 @@ export function VendorBillTable() {
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="manual">{t('vendorBills.manualEntry')}</SelectItem>
-                      {suppliers.map((supplier) => (
+                      {ofCompany(suppliers, formCompanyId).map((supplier) => (
                         <SelectItem key={supplier.id} value={supplier.id}>
                           {supplier.name}
                         </SelectItem>
@@ -728,6 +779,7 @@ export function VendorBillTable() {
                         purchasePayablesMap.get(form.purchaseOrderId)?.remainingToBill
                         || purchaseOrderMap.get(form.purchaseOrderId)?.totalAmount
                         || 0,
+                        formCompanyId,
                       ))}
                     </p>
                   )}
@@ -833,7 +885,7 @@ export function VendorBillTable() {
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="default">{t('vendorBills.defaultExpenseAccount')}</SelectItem>
-                      {accounts
+                      {ofCompany(accounts, formCompanyId)
                         .filter((account) => account.type === 'Expense')
                         .map((account) => (
                           <SelectItem key={account.id} value={account.id}>
@@ -853,7 +905,7 @@ export function VendorBillTable() {
                 </div>
               </div>
               <DialogFooter>
-                <Button variant="outline" onClick={() => setOpenCreate(false)}>
+                <Button variant="outline" onClick={() => { setOpenCreate(false); if (editingBill) { setEditingBill(null); resetForm(newIn || create.target); } }}>
                   {t('vendorBills.cancel')}
                 </Button>
             <Button onClick={handleCreate}>{editingBill ? tr('Save changes', 'حفظ التغييرات') : t('vendorBills.createBill')}</Button>
@@ -898,7 +950,7 @@ export function VendorBillTable() {
             ) : (
               filteredBills.map((bill) => (
                 <TableRow key={bill.id}>
-                  <TableCell className="font-medium">{bill.billNumber}</TableCell>
+                  <TableCell className="font-medium">{bill.billNumber}<CompanyLabel companyId={bill.companyId} /></TableCell>
                   <TableCell>
                     <div className="space-y-1">
                       <div>{bill.vendorName}</div>
@@ -913,16 +965,16 @@ export function VendorBillTable() {
                   </TableCell>
                   <TableCell>{format(bill.issueDate, 'MMM d, yyyy')}</TableCell>
                   <TableCell>{format(bill.dueDate, 'MMM d, yyyy')}</TableCell>
-                  <TableCell className="text-end">{amount(bill.amount)}</TableCell>
-                  <TableCell className="text-end">{amount(bill.paidAmount || 0)}</TableCell>
-                  <TableCell className="text-end">{amount(bill.outstandingAmount || 0)}</TableCell>
+                  <TableCell className="text-end">{amount(bill.amount, bill.companyId)}</TableCell>
+                  <TableCell className="text-end">{amount(bill.paidAmount || 0, bill.companyId)}</TableCell>
+                  <TableCell className="text-end">{amount(bill.outstandingAmount || 0, bill.companyId)}</TableCell>
                   <TableCell>
                     <BillSourceCell bill={bill} />
                   </TableCell>
                   <TableCell>{accountNameMap.get(bill.expenseAccountId || '') || t('vendorBills.defaultAccountShort')}</TableCell>
                   <TableCell>
                     <div className="flex items-center gap-2">
-                      {canManageFinance ? (
+                      {canManage(bill.companyId) ? (
                       <Select
                         value={bill.status}
                         disabled={bill.status === 'Paid'}
@@ -965,7 +1017,7 @@ export function VendorBillTable() {
                     >
                       <Eye className="h-4 w-4" />
                     </Button>
-                    {canManageFinance && bill.status === 'Draft' && (
+                    {canManage(bill.companyId) && bill.status === 'Draft' && (
                       <Button
                         variant="outline"
                         size="sm"
@@ -993,7 +1045,7 @@ export function VendorBillTable() {
                         <Pencil className="h-4 w-4" />
                       </Button>
                     )}
-                    {!canManageFinance ? null : bill.status === 'Draft' ? (
+                    {!canManage(bill.companyId) ? null : bill.status === 'Draft' ? (
                       <Button
                         variant="outline"
                         size="sm"
@@ -1026,7 +1078,7 @@ export function VendorBillTable() {
                         {(bill.paidAmount || 0) > 0 ? t('vendorBills.settled') : t('vendorBills.noAction')}
                       </span>
                     )}
-                    {canManageFinance && (
+                    {canManage(bill.companyId) && (
                       <Button
                         variant="outline"
                         size="sm"
@@ -1137,15 +1189,17 @@ export function VendorBillTable() {
                 </p>
               )}
               <div className="rounded-lg border bg-card">
-                <VendorBillDocument data={preview} />
+                <InCompany companyId={preview.bill.companyId}><VendorBillDocument data={preview} /></InCompany>
               </div>
+              <InCompany companyId={preview.bill.companyId}>
               <RecordSupportPanel
-                companyId={selectedCompany?.id}
+                companyId={preview.bill.companyId}
                 entityType="vendor_bill"
                 entityId={preview.bill.id}
                 title={tr("Supplier's own document", 'مستند المورّد')}
                 compact
               />
+              </InCompany>
             </>
           )}
         </DialogContent>
@@ -1173,6 +1227,7 @@ export function VendorBillTable() {
             </DialogDescription>
           </DialogHeader>
           {selectedBill && (
+            <InCompany companyId={selectedBill.companyId}>
             <div className="space-y-4">
               <WaitingHolds
                 companyId={selectedBill.companyId} docType="vendor_payment" targetId={selectedBill.id}
@@ -1186,15 +1241,15 @@ export function VendorBillTable() {
               <div className="grid gap-3 sm:grid-cols-3">
                 <div className="rounded-md border p-3 text-sm">
                   <div className="text-muted-foreground">{t('vendorBills.billAmount')}</div>
-                  <div className="text-lg font-semibold">{amount(selectedBill.amount)}</div>
+                  <div className="text-lg font-semibold">{amount(selectedBill.amount, selectedBill.companyId)}</div>
                 </div>
                 <div className="rounded-md border p-3 text-sm">
                   <div className="text-muted-foreground">{t('vendorBills.colPaid')}</div>
-                  <div className="text-lg font-semibold">{amount(selectedBill.paidAmount || 0)}</div>
+                  <div className="text-lg font-semibold">{amount(selectedBill.paidAmount || 0, selectedBill.companyId)}</div>
                 </div>
                 <div className="rounded-md border p-3 text-sm">
                   <div className="text-muted-foreground">{t('vendorBills.colOutstanding')}</div>
-                  <div className="text-lg font-semibold">{amount(selectedBill.outstandingAmount || 0)}</div>
+                  <div className="text-lg font-semibold">{amount(selectedBill.outstandingAmount || 0, selectedBill.companyId)}</div>
                 </div>
               </div>
 
@@ -1244,7 +1299,7 @@ export function VendorBillTable() {
                   />
                   <p className="text-xs text-muted-foreground">
                     {t('vendorBills.paymentAmountHelp')
-                      .replace('{amount}', money(Math.max(0, (selectedBill.outstandingAmount || 0) - heldOnBill)))}
+                      .replace('{amount}', money(Math.max(0, (selectedBill.outstandingAmount || 0) - heldOnBill), selectedBill.companyId))}
                   </p>
                 </div>
                 <div className="space-y-1">
@@ -1332,7 +1387,7 @@ export function VendorBillTable() {
                           <TableCell>{format(payment.paidAt, 'MMM d, yyyy')}</TableCell>
                           <TableCell>{payment.method || '—'}</TableCell>
                           <TableCell>{payment.note || '—'}</TableCell>
-                          <TableCell className="text-end">{amount(payment.amount)}</TableCell>
+                          <TableCell className="text-end">{amount(payment.amount, selectedBill.companyId)}</TableCell>
                           <TableCell className="text-end">
                             <Button
                               variant="ghost"
@@ -1383,16 +1438,15 @@ export function VendorBillTable() {
                   </TableBody>
                 </Table>
               </div>
-              {selectedCompany && (
-                <RecordSupportPanel
-                  companyId={selectedCompany.id}
+              <RecordSupportPanel
+                  companyId={selectedBill.companyId}
                   entityType="vendor_bill"
                   entityId={selectedBill.id}
                   title={t('vendorBills.attachmentsTitle')}
                   compact
-                />
-              )}
+              />
             </div>
+            </InCompany>
           )}
           <DialogFooter>
             <Button variant="outline" onClick={() => setOpenPayment(false)}>

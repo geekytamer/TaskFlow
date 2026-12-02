@@ -523,7 +523,7 @@ export interface ProfitAndLossReport {
   totalExpenses: number;
   netIncome: number;
   /** The part that is trade with each company of the same group. */
-  intercompany: Array<{ companyId: string; revenue: number; expenses: number }>;
+  intercompany: Array<{ companyId: string; revenue: number; expenses: number; stock: number }>;
 }
 
 export type VendorBillStatus = 'Draft' | 'Approved' | 'Paid' | 'Overdue';

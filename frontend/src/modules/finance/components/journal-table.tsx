@@ -90,7 +90,8 @@ const accountColumnGroup = (
   </colgroup>
 );
 
-export function JournalTable() {
+/** `accountsOnly`: the entries are listed elsewhere on the page (a whole group's). */
+export function JournalTable({ accountsOnly = false }: { accountsOnly?: boolean } = {}) {
   const { selectedCompany } = useCompany();
   const { toast } = useToast();
   const { t, language } = useI18n();
@@ -725,7 +726,7 @@ export function JournalTable() {
         </CardContent>
       </Card>
 
-      <Card data-tutorial="coa-journal-table">
+      {!accountsOnly && <Card data-tutorial="coa-journal-table">
         <CardHeader>
           <CardTitle>{t('journal.journalEntriesTitle')}</CardTitle>
         </CardHeader>
@@ -790,7 +791,7 @@ export function JournalTable() {
             </Table>
           </div>
         </CardContent>
-      </Card>
+      </Card>}
     </div>
   );
 }
