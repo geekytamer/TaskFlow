@@ -15,6 +15,7 @@ import { issuingCompanies } from '@/lib/umbrella';
 import { CompanyLabel } from '@/modules/groups/components/company-cell';
 import { MissingCompanies } from '@/modules/groups/components/missing-companies';
 import { useCompanyAccess } from '@/modules/groups/hooks/use-company-access';
+import { mergeMissing, openCompanies } from '../lib/open-companies';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Search, X } from 'lucide-react';
@@ -41,15 +42,22 @@ export function AttendancePage() {
   const { language } = useI18n();
   const { toast } = useToast();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
-  const { accessOf } = useCompanyAccess();
+  const { accessOf, answered, loading: accessLoading } = useCompanyAccess();
   const own = usePermissions();
   const canIn = (companyId: string, key: string) => (inTree ? accessOf(companyId).can(key) : own.can(key));
   // The group with no register of its own has no staff: never read.
   const scopeKey = companyIds.join(',');
-  const hrIds = React.useMemo(
+  const scopedIds = React.useMemo(
     () => issuingCompanies(inTree ? scopeKey.split(',').filter(Boolean) : selectedCompany ? [selectedCompany.id] : [], companies, 'hr.view'),
     [inTree, scopeKey, selectedCompany, companies],
   );
+  // A company the person cannot open (a super admin outside it, a refusal, the module off) is named, never read, offered or counted.
+  const { open: hrIds, closed } = React.useMemo(
+    () => (inTree ? openCompanies(scopedIds, '/hr/attendance', answered, accessOf) : { open: scopedIds, closed: [] as MissingCompany[] }),
+    [inTree, scopedIds, answered, accessOf],
+  );
+  // On a group, read once every company has answered, so no closed company is asked first.
+  const accessWait = inTree && accessLoading;
   const hrKey = hrIds.join(',');
 
   const [date, setDate] = React.useState(() => new Date().toISOString().slice(0, 10));
@@ -68,6 +76,7 @@ export function AttendancePage() {
   };
 
   const load = React.useCallback(async () => {
+    if (accessWait) return;
     const ids = hrKey.split(',').filter(Boolean);
     const mine = ticket.next();
     setLoading(true);
@@ -85,7 +94,7 @@ export function AttendancePage() {
     } finally {
       if (ticket.isCurrent(mine)) setLoading(false);
     }
-  }, [hrKey, date, ticket]);
+  }, [accessWait, hrKey, date, ticket]);
 
   React.useEffect(() => { void load(); }, [load]);
 
@@ -145,7 +154,7 @@ export function AttendancePage() {
         </p>
       </div>
 
-      {inTree && <MissingCompanies missing={missing} />}
+      {inTree && <MissingCompanies missing={mergeMissing(closed, missing)} />}
 
       <div className="flex flex-wrap items-end gap-3 rounded-lg border bg-card p-4">
         <div className="grid gap-1.5">
