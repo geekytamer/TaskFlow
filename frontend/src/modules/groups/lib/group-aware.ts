@@ -14,7 +14,7 @@ import { moduleForPath } from '@/modules/companies/lib/company-modules';
  */
 export const GROUP_AWARE_PAGES: ReadonlySet<string> = new Set([
   '/', '/tasks', '/projects', '/contacts', '/clients', '/suppliers', '/sales', '/purchases',
-  '/purchases/requisitions', '/finance', '/approvals', '/documents', '/hr/leave',
+  '/purchases/requisitions', '/finance', '/approvals', '/crm/commissions', '/documents', '/hr/leave',
   '/hr/me', '/hr/employees', '/hr/attendance', '/hr/payroll',
 ]);
 

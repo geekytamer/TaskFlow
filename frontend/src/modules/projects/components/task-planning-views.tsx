@@ -15,10 +15,14 @@ import { displayName } from '@/lib/display-name';
 import { useLiveRefresh } from '@/lib/live';
 import { cn } from '@/lib/utils';
 import { apiFetch } from '@/lib/api-client';
+import { fanOut, latest, type MissingCompany } from '@/lib/fan-out';
 import { getTasks } from '@/services/projectService';
 import { getCompanyPeople, type PersonSummary } from '@/services/userService';
 import type { Task } from '../types';
-import { dayKey, hoursText, monthGrid, tasksByDay, weekStart, workload } from '../lib/task-planning';
+import { dayKey, hoursText, mergeWeekReports, monthGrid, tasksByDay, weekStart, workload, type TaskWeekReport, type WeekRef } from '../lib/task-planning';
+import { CompanyLabel } from '@/modules/groups/components/company-cell';
+import { MissingCompanies } from '@/modules/groups/components/missing-companies';
+import { useModuleSkip } from '@/modules/groups/hooks/use-module-skip';
 import { InCompany } from '@/modules/groups/components/in-company';
 import { TaskDetailsSheet } from './task-details-sheet';
 
@@ -63,6 +67,7 @@ const statusDot = (t: Task) => (t.status === 'Done' ? 'bg-emerald-500' : t.dueDa
 export function TaskCalendar() {
   const { tr, locale } = useTr();
   const { currentUser } = useCompany();
+  const { inTree, companyName } = useCompanyScope();
   const { tasks, reload } = usePlanningData();
   const [month, setMonth] = React.useState(() => new Date());
   const [mine, setMine] = React.useState(true);
@@ -108,7 +113,7 @@ export function TaskCalendar() {
                 <ul className="space-y-0.5">
                   {list.slice(0, 3).map((t) => (
                     <li key={t.id}>
-                      <button type="button" onClick={() => setOpen(t)} className={cn('flex w-full items-center gap-1 truncate rounded px-1 py-0.5 text-start text-xs hover:bg-accent', t.status === 'Done' && 'line-through opacity-60')}>
+                      <button type="button" onClick={() => setOpen(t)} title={inTree ? `${t.title} · ${companyName(t.companyId)}` : t.title} className={cn('flex w-full items-center gap-1 truncate rounded px-1 py-0.5 text-start text-xs hover:bg-accent', t.status === 'Done' && 'line-through opacity-60')}>
                         <span className={cn('h-1.5 w-1.5 shrink-0 rounded-full', statusDot(t))} aria-hidden="true" />
                         <span className="truncate" dir="auto">{t.title}</span>
                       </button>
@@ -132,7 +137,10 @@ export function TaskCalendar() {
                 <li key={t.id}>
                   <button type="button" onClick={() => setOpen(t)} className="flex w-full items-center gap-2 px-3 py-2 text-start text-sm">
                     <span className={cn('h-2 w-2 shrink-0 rounded-full', statusDot(t))} aria-hidden="true" />
-                    <span className={cn('truncate', t.status === 'Done' && 'line-through opacity-60')} dir="auto">{t.title}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className={cn('block truncate', t.status === 'Done' && 'line-through opacity-60')} dir="auto">{t.title}</span>
+                      <CompanyLabel companyId={t.companyId} />
+                    </span>
                   </button>
                 </li>
               ))}
@@ -218,7 +226,10 @@ export function TaskWorkload() {
             <li key={t.id}>
               <button type="button" onClick={() => setOpen(t)} className="flex w-full flex-wrap items-center gap-x-3 gap-y-0.5 px-3 py-2 text-start text-sm hover:bg-accent">
                 <span className={cn('h-2 w-2 rounded-full', statusDot(t))} aria-hidden="true" />
-                <span className="min-w-0 flex-1 truncate" dir="auto">{t.title}</span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate" dir="auto">{t.title}</span>
+                  <CompanyLabel companyId={t.companyId} />
+                </span>
                 <span className="text-xs text-muted-foreground">
                   {t.dueDate ? new Date(t.dueDate).toLocaleDateString(locale, { day: 'numeric', month: 'short' }) : ''}
                   {t.estimateMinutes ? ` · ${hoursText(t.loggedMinutes ?? 0)} / ${hoursText(t.estimateMinutes)}` : ''}
@@ -235,27 +246,39 @@ export function TaskWorkload() {
 
 /* ── Week ───────────────────────────────────────────────────────────── */
 
-interface WeekRef { id: string; title: string; projectId: string; dueDate?: string; estimateMinutes?: number | null; loggedMinutes?: number }
-interface WeekPerson { userId: string; name: string; done: WeekRef[]; dueOpen: WeekRef[]; overdue: WeekRef[]; loggedMinutes: number }
-interface TaskWeekReport { weekStart: string; weekEnd: string; people: WeekPerson[]; totals: { done: number; dueOpen: number; overdue: number; loggedMinutes: number; unassignedOpen: number } }
 
 export function TaskWeekReport({ initialWeek }: { initialWeek?: string }) {
   const { tr, locale } = useTr();
   const { selectedCompany } = useCompany();
+  const { inTree, companyIds } = useCompanyScope();
+  const skip = useModuleSkip();
   const [start, setStart] = React.useState(() => weekStart(initialWeek ? new Date(`${initialWeek}T12:00:00`) : new Date()));
   const [report, setReport] = React.useState<TaskWeekReport | null>(null);
+  const [missing, setMissing] = React.useState<MissingCompany[]>([]);
   const [failed, setFailed] = React.useState<string | null>(null);
   const [expanded, setExpanded] = React.useState<string | null>(null);
-  const companyId = selectedCompany?.id;
+  const requests = React.useRef(latest()).current;
+  // A whole group: every company's own report (its own rules), one line per person.
+  const scopeKey = inTree ? companyIds.join(',') : selectedCompany?.id ?? '';
   React.useEffect(() => {
-    if (!companyId) return;
-    let live = true;
+    if (!scopeKey) return;
+    const ticket = requests.next();
     setReport(null);
-    apiFetch<TaskWeekReport>(`/companies/${companyId}/tasks/week?start=${dayKey(start)}`)
-      .then((r) => { if (live) { setReport(r); setFailed(null); } })
-      .catch((e: Error) => { if (live) setFailed(e.message); });
-    return () => { live = false; };
-  }, [companyId, start]);
+    const ids = scopeKey.split(',');
+    const one = (id: string) => apiFetch<TaskWeekReport>(`/companies/${id}/tasks/week?start=${dayKey(start)}`);
+    if (!inTree) {
+      one(ids[0])
+        .then((r) => { if (requests.isCurrent(ticket)) { setReport(r); setMissing([]); setFailed(null); } })
+        .catch((e: Error) => { if (requests.isCurrent(ticket)) setFailed(e.message); });
+      return;
+    }
+    void fanOut(ids, async (id) => [{ companyId: id, report: await one(id) }], { skip: skip('tasks') }).then(({ rows, missing: left }) => {
+      if (!requests.isCurrent(ticket)) return;
+      setReport(mergeWeekReports(rows));
+      setMissing(left);
+      setFailed(null);
+    });
+  }, [scopeKey, inTree, start, skip, requests]);
   const move = (n: number) => setStart((s) => new Date(s.getFullYear(), s.getMonth(), s.getDate() + 7 * n));
   const end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 6);
   const isThisWeek = dayKey(weekStart(new Date())) === dayKey(start);
@@ -270,6 +293,7 @@ export function TaskWeekReport({ initialWeek }: { initialWeek?: string }) {
         <Button size="icon" variant="outline" className="h-8 w-8" aria-label={tr('Next week', 'الأسبوع التالي')} disabled={isThisWeek} onClick={() => move(1)}><ChevronRight className="h-4 w-4 rtl:rotate-180" /></Button>
         {!isThisWeek && <Button size="sm" variant="ghost" onClick={() => setStart(weekStart(new Date()))}>{tr('This week', 'هذا الأسبوع')}</Button>}
       </div>
+      {inTree && <MissingCompanies missing={missing} />}
       {failed ? <p className="text-sm text-destructive" role="alert">{failed}</p> : !report ? <Skeleton className="h-48 w-full" /> : (
         <>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -311,9 +335,12 @@ export function TaskWeekReport({ initialWeek }: { initialWeek?: string }) {
                           {list.length ? (
                             <ul className="space-y-0.5">
                               {list.map((t) => (
-                                <li key={t.id} className="truncate" dir="auto">
-                                  {t.title}
-                                  {t.estimateMinutes ? <span className="ms-1 text-xs text-muted-foreground">({hoursText(t.loggedMinutes ?? 0)} / {hoursText(t.estimateMinutes)})</span> : null}
+                                <li key={`${t.companyId ?? ''}:${t.id}`}>
+                                  <span className="block truncate" dir="auto">
+                                    {t.title}
+                                    {t.estimateMinutes ? <span className="ms-1 text-xs text-muted-foreground">({hoursText(t.loggedMinutes ?? 0)} / {hoursText(t.estimateMinutes)})</span> : null}
+                                  </span>
+                                  {t.companyId && <CompanyLabel companyId={t.companyId} />}
                                 </li>
                               ))}
                             </ul>

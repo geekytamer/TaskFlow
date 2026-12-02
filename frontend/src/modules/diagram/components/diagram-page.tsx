@@ -14,7 +14,8 @@ export function DiagramPage() {
           {t('diagram.subtitle')}
         </p>
       </div>
-      <div className="flex-1 rounded-lg border bg-card text-card-foreground shadow-sm">
+      {/* A height of its own: shown once per company of a group, the page around gives it none. */}
+      <div className="relative min-h-[28rem] flex-1 rounded-lg border bg-card text-card-foreground shadow-sm">
         <TaskDiagram />
       </div>
     </div>

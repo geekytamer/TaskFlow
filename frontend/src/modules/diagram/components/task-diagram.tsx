@@ -130,11 +130,11 @@ export function TaskDiagram() {
   );
   
   if (loading) {
-    return <Skeleton className="w-full h-full" />;
+    return <Skeleton className="absolute inset-0" />;
   }
 
   return (
-    <div style={{ height: '100%', width: '100%' }}>
+    <div className="absolute inset-0">
       <ReactFlow
         nodes={nodes}
         edges={edges}

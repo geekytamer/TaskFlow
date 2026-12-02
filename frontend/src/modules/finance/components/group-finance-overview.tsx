@@ -5,7 +5,9 @@ import * as React from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { useCompany } from '@/context/company-context';
 import { useCompanyScope } from '@/context/company-scope-context';
+import { issuingCompanies } from '@/lib/umbrella';
 import { useI18n } from '@/context/i18n-context';
 import { CurrencyAmount, normalizeCurrencyCode } from '@/lib/currency';
 import { fanOut, latest, type MissingCompany } from '@/lib/fan-out';
@@ -29,7 +31,10 @@ export function GroupFinanceOverview() {
   const [loaded, setRows] = React.useState<CompanyFinance[] | null>(null);
   const [missing, setMissing] = React.useState<MissingCompany[]>([]);
   const newest = React.useRef(latest());
-  const key = companyIds.join(',');
+  // A group with no register of its own holds no figures: it gets no row.
+  const { companies } = useCompany();
+  const legalIds = issuingCompanies(companyIds, companies, 'finance.view');
+  const key = legalIds.join(',');
 
   const refresh = React.useCallback(async () => {
     const ticket = newest.current.next();
@@ -43,7 +48,7 @@ export function GroupFinanceOverview() {
 
   if (!loaded) return <Skeleton className="h-64 w-full rounded-lg" />;
   // While a new filter loads, only companies it keeps are shown.
-  const rows = loaded.filter((c) => companyIds.includes(c.companyId));
+  const rows = loaded.filter((c) => legalIds.includes(c.companyId));
   if (!rows.length) {
     return (
       <div className="space-y-3">

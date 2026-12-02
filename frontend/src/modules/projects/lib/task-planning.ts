@@ -79,3 +79,36 @@ export const hoursText = (minutes: number) => {
   const m = Math.round(minutes % 60);
   return h && m ? `${h}h ${m}m` : h ? `${h}h` : `${m}m`;
 };
+
+/* ── Week report ───────────────────────────────────────────────────── */
+
+export interface WeekRef { id: string; title: string; projectId: string; dueDate?: string; estimateMinutes?: number | null; loggedMinutes?: number; companyId?: string }
+export interface WeekPerson { userId: string; name: string; done: WeekRef[]; dueOpen: WeekRef[]; overdue: WeekRef[]; loggedMinutes: number }
+export interface TaskWeekReport { weekStart: string; weekEnd: string; people: WeekPerson[]; totals: { done: number; dueOpen: number; overdue: number; loggedMinutes: number; unassignedOpen: number } }
+
+/**
+ * A whole group's week: each company's own report (its own visibility rules),
+ * one line per person across them, every task tagged with its company.
+ */
+export function mergeWeekReports(parts: Array<{ companyId: string; report: TaskWeekReport }>): TaskWeekReport {
+  const people = new Map<string, WeekPerson>();
+  const tag = (companyId: string, list: WeekRef[]) => list.map((t) => ({ ...t, companyId }));
+  let unassignedOpen = 0;
+  for (const { companyId, report } of parts) {
+    unassignedOpen += report.totals.unassignedOpen;
+    for (const p of report.people) {
+      const into = people.get(p.userId) ?? { userId: p.userId, name: p.name, done: [], dueOpen: [], overdue: [], loggedMinutes: 0 };
+      into.done.push(...tag(companyId, p.done));
+      into.dueOpen.push(...tag(companyId, p.dueOpen));
+      into.overdue.push(...tag(companyId, p.overdue));
+      into.loggedMinutes += p.loggedMinutes;
+      people.set(p.userId, into);
+    }
+  }
+  const list = [...people.values()].sort((a, b) => a.name.localeCompare(b.name));
+  const count = (pick: (p: WeekPerson) => WeekRef[]) => new Set(list.flatMap((p) => pick(p).map((t) => t.id))).size;
+  return {
+    weekStart: parts[0]?.report.weekStart ?? '', weekEnd: parts[0]?.report.weekEnd ?? '', people: list,
+    totals: { done: count((p) => p.done), dueOpen: count((p) => p.dueOpen), overdue: count((p) => p.overdue), loggedMinutes: list.reduce((n, p) => n + p.loggedMinutes, 0), unassignedOpen },
+  };
+}
