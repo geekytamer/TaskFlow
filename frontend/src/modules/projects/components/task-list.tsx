@@ -472,7 +472,8 @@ export function TaskList({ projectId }: { projectId?: string }) {
   const viewKey = inTree ? groupCompanyIds.join(',') : selectedCompanyId ?? '';
   const peopleKey = React.useMemo(() => {
     // My tasks from elsewhere name their people too.
-    const mine = tasks.filter((t) => currentUserId && t.assignedUserIds?.includes(currentUserId)).map((t) => t.companyId);
+    // A guest task brings its own names; its company's list is not theirs to read.
+    const mine = tasks.filter((t) => !t.guest && currentUserId && t.assignedUserIds?.includes(currentUserId)).map((t) => t.companyId);
     return [...new Set([...viewKey.split(','), ...mine])].filter(Boolean).join(',');
   }, [tasks, viewKey, currentUserId]);
   React.useEffect(() => {
@@ -641,7 +642,10 @@ export function TaskList({ projectId }: { projectId?: string }) {
   const renderRow = (task: Task) => {
     const project = projects.find((p) => p.id === task.projectId);
     const client = clients.find((c) => c.id === project?.clientId);
-    const assignees = users.filter((u) => task.assignedUserIds?.includes(u.id));
+    // A guest task brings the names of its people; they are not in this company's list.
+    const assignees: PersonSummary[] = task.guest
+      ? (task.people ?? []).filter((u) => task.assignedUserIds?.includes(u.id)).map((u) => ({ ...u, avatar: u.avatar ?? undefined }))
+      : users.filter((u) => task.assignedUserIds?.includes(u.id));
     const status = viewStatus(task);
     const ownPart = personal && !!myPart(task, currentUserId);
     const overdue =

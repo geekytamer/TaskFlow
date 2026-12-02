@@ -311,6 +311,9 @@
     "GET /companies/:companyId/assistant/settings",
     "GET /companies/:id"
   ],
+  "settings:members.read": [
+    "GET /companies/:companyId/assignable"
+  ],
   "settings:users.read": [
     "DELETE /users/:id",
     "POST /users",

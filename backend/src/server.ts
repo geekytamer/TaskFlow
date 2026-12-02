@@ -1696,11 +1696,18 @@ export function createServer(options: CreateServerOptions = {}) {
   };
 
   /** What a guest is shown of a task: the work, with the names of its company and project. */
-  const showGuest = (task: Task) => guestTask(
-    task,
-    store.getCompanyById(task.companyId)?.name ?? '',
-    task.projectId ? store.getProjectById(task.projectId)?.name ?? null : null,
-  );
+  const showGuest = (task: Task) => {
+    // Names of the people on the task: its assignees and whoever commented.
+    const ids = new Set([...(task.assignedUserIds ?? []), ...store.listCommentsByTask(task.id).map((c) => c.userId)]);
+    const people = [...ids].flatMap((id) => {
+      const u = store.getUserById(id);
+      return u ? [{ id: u.id, name: u.name, nameAr: u.nameAr, nameEn: u.nameEn, avatar: u.avatar ?? null }] : [];
+    });
+    return {
+      ...guestTask(task, store.getCompanyById(task.companyId)?.name ?? '', task.projectId ? store.getProjectById(task.projectId)?.name ?? null : null),
+      people,
+    };
+  };
 
   /** Task assignees: the company's people or its group's. Someone already on the task stays, even after a split. */
   const ensureAssignable = (userIds: string[], companyId: string, already: readonly string[] = []) => {
@@ -1708,7 +1715,7 @@ export function createServer(options: CreateServerOptions = {}) {
     const fresh = userIds.filter((id) => !own.has(id) && !already.includes(id));
     if (!fresh.length) return;
     const group = new Set(store.groupPeople(companyId).map((user) => user.id));
-    if (fresh.some((id) => !group.has(id))) throw new HttpError(400, 'Choose people from this company or its group.');
+    if (fresh.some((id) => !group.has(id))) throw new HttpError(400, 'assignedUserIds: choose people from this company or its group.');
   };
 
   const requireRecordSupportAccess = (
@@ -2313,7 +2320,7 @@ export function createServer(options: CreateServerOptions = {}) {
   }
   const routeContext: RouteContext = {
     documentText,
-    store, permissionsEngine: engine, authMiddleware, requireCompanyAccess, requireCompanyRoles, allowsRule, allowsKey, requirePermission, forbidden, withActor, viewerOf, maskFor, maskEvent, seesField, requireFieldEdit, requireFieldEdits, canSee, canViewProject, canViewTask, requireTaskWork, ensureClientBelongsToCompany, parseInvoiceLineItems,
+    store, permissionsEngine: engine, authMiddleware, requireCompanyAccess, requireCompanyRoles, allowsRule, allowsKey, requirePermission, forbidden, withActor, viewerOf, maskFor, maskEvent, seesField, requireFieldEdit, requireFieldEdits, canSee, canViewProject, canViewTask, requireTaskWork, showGuest, ensureClientBelongsToCompany, parseInvoiceLineItems,
     requireSuperAdmin, ensureSalesItemsBelongToCompany, accessibleCompanyIds, logger, uploadedImage, parseSalesOrderItems,
   };
   const sendPasswordLink = makePasswordLinkSender(store, options.sendPasswordEmail ?? sendPasswordEmail, logger);
@@ -3952,8 +3959,10 @@ export function createServer(options: CreateServerOptions = {}) {
     handler((req, res) => {
       const task = store.getTaskById(req.params.taskId);
       if (!task) throw new HttpError(404, 'Task not found.');
-      requireTaskWork(req, task);
-      res.json(store.listTimeEntries(req.params.taskId));
+      const guest = requireTaskWork(req, task);
+      const entries = store.listTimeEntries(req.params.taskId);
+      // Cost comes from each person's rate: not for someone of another company.
+      res.json(guest ? entries.map(({ cost: _cost, ...entry }) => entry) : entries);
     }),
   );
 
@@ -3990,6 +3999,11 @@ export function createServer(options: CreateServerOptions = {}) {
       const entry = store.getTimeEntryById(req.params.id);
       if (!entry) throw new HttpError(404, 'Time entry not found.');
       requireModuleOn(entry.companyId, 'tasks');
+      // Someone outside the company only while still the task's guest assignee.
+      if (!companyReach(req.user!, entry.companyId)) {
+        const task = entry.taskId ? store.getTaskById(entry.taskId) : undefined;
+        if (!task || !store.isGuestAssignee(req.user!, task)) throw new HttpError(403, 'You do not have access to this company.');
+      }
       // Only the logger, or someone allowed to delete others' entries, may delete.
       if (entry.userId !== req.user!.id && !allowsRule(req, entry.companyId, 'TIME_ENTRIES_DELETE_OTHERS')) {
         throw new HttpError(403, 'You can only delete your own time entries.');

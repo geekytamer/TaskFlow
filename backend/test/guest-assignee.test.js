@@ -64,9 +64,26 @@ for (const engine of ['legacy', 'shadow', 'v2']) {
   test(`on a shared task a guest moves their own part only (${engine})`, async () => {
     const { call, boss, guest, create } = setup(engine);
     const task = (await create([boss.id, guest.id])).body;
-    assert.equal((await call(guest, 'patch', `/tasks/${task.id}/parts/${guest.id}`, { status: 'Done' })).status, 200);
+    const part = await call(guest, 'patch', `/tasks/${task.id}/parts/${guest.id}`, { status: 'Done' });
+    assert.equal(part.status, 200);
+    assert.equal(part.body.guest, true, 'the answer is the guest view');
+    assert.deepEqual(part.body.people.map((p) => p.id).sort(), [boss.id, guest.id].sort());
     assert.equal((await call(guest, 'patch', `/tasks/${task.id}/parts/${boss.id}`, { status: 'Done' })).status, 403);
     assert.equal((await call(guest, 'put', `/tasks/${task.id}`, { status: 'Done' })).status, 403);
+  });
+
+  test(`a guest sees no one's cost, and keeps their time only while assigned (${engine})`, async () => {
+    const { store, call, boss, guest, create } = setup(engine);
+    const task = (await create([guest.id, boss.id])).body;
+    store.db.prepare('UPDATE users SET costRatePerHour = 20').run();
+    store.createTimeEntry({ companyId: task.companyId, taskId: task.id, userId: boss.id, minutes: 60 });
+    const entry = (await call(guest, 'post', `/tasks/${task.id}/time-entries`, { minutes: 30 })).body;
+    const list = await call(guest, 'get', `/tasks/${task.id}/time-entries`);
+    assert.equal(list.status, 200);
+    assert.ok(list.body.length === 2 && list.body.every((e) => e.cost === undefined));
+    assert.ok((await call(boss, 'get', `/tasks/${task.id}/time-entries`)).body.some((e) => 'cost' in e), 'members keep cost');
+    await call(boss, 'put', `/tasks/${task.id}`, { assignedUserIds: [boss.id] });
+    assert.equal((await call(guest, 'delete', `/time-entries/${entry.id}`)).status, 403);
   });
 
   test(`files on the task open, nothing else does (${engine})`, async () => {

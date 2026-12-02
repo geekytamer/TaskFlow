@@ -55,6 +55,8 @@ export interface RouteContext {
   canViewTask: (req: AuthedRequest, task: { id: string; companyId: string }) => boolean;
   /** Members by the usual rule, or the task's guest assignee from a sister company (true for a guest). `hide`: 404 for a member who can't see it. */
   requireTaskWork: (req: AuthedRequest, task: Task, opts?: { hide?: boolean }) => boolean;
+  /** What a guest assignee is shown of a task. */
+  showGuest: (task: Task) => Task;
   ensureClientBelongsToCompany: (clientId: string | undefined, companyId: string) => void;
   parseInvoiceLineItems: (value: unknown) => InvoiceLineItem[];
   parseSalesOrderItems: (value: unknown) => SalesOrderLineItem[];

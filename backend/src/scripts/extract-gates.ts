@@ -168,7 +168,8 @@ const PATH_RE = /['"`](\/[^'"`]*)['"`]/;
 // [\s\S] rather than . so a call split across lines is still matched.
 // An optional fourth argument names the v2 permission where a handler picks it (approvals).
 const ROLES_RE = /requireCompanyRoles\(\s*[\s\S]*?,\s*[\s\S]*?,\s*(\[[\s\S]*?\]|\w+)\s*(?:,\s*[\w.'[\]]+\s*)?,?\s*\)/;
-const ACCESS_RE = /requireCompanyAccess\(/;
+// requireTaskWork checks company access for members (and lets a task's guest assignee in).
+const ACCESS_RE = /requireCompanyAccess\(|requireTaskWork\(/;
 const ALL_ROLES = ['Accountant', 'Admin', 'Employee', 'Manager'];
 
 function parseRoles(raw: string, constants: Record<string, string[]>): string[] {

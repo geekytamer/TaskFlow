@@ -211,7 +211,9 @@ export function RecordSupportPanel({
           {resolvedTitle}
         </CardTitle>
         <CardDescription>
-          {tr('Attach files or links and review the audit history for this record.', 'أرفق ملفات أو روابط وراجع سجل التدقيق لهذا السجل.')}
+          {filesOnly
+            ? tr('Files and links on this record, to open.', 'ملفات وروابط هذا السجل، للفتح.')
+            : tr('Attach files or links and review the audit history for this record.', 'أرفق ملفات أو روابط وراجع سجل التدقيق لهذا السجل.')}
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-5">

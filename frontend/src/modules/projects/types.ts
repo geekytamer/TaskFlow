@@ -131,6 +131,8 @@ export interface Task {
   /** Set on a guest task: its company and project names. */
   companyName?: string;
   projectName?: string | null;
+  /** Set on a guest task: names of its assignees and commenters. */
+  people?: { id: string; name: string; nameAr?: string; nameEn?: string; avatar?: string | null }[];
 }
 
 export interface Comment {

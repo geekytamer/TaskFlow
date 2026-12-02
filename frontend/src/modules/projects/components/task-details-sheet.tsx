@@ -93,7 +93,7 @@ export function TaskDetailsSheet({ open, onOpenChange, onTaskUpdate, task }: Tas
   const [allTasks, setAllTasks] = React.useState<Task[]>([]);
   const [newComment, setNewComment] = React.useState('');
   const mentions = useMentions(newComment);
-  const stages = useProjectStages(open ? task?.projectId : null);
+  const stages = useProjectStages(open && !task?.guest ? task?.projectId : null);
   const [loading, setLoading] = React.useState(true);
   const [invoicePreview, setInvoicePreview] = React.useState<string | null>(task.invoiceImage || null);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
@@ -111,7 +111,7 @@ export function TaskDetailsSheet({ open, onOpenChange, onTaskUpdate, task }: Tas
         const [projectData, commentsData, companyUsersData, tasksData] = await Promise.all([
             guest ? Promise.resolve(undefined) : getProjectById(task.projectId),
             getCommentsByTaskId(task.id),
-            guest ? Promise.resolve([] as CompanyMember[]) : getAssignable(task.companyId),
+            guest ? Promise.resolve((task.people ?? []) as CompanyMember[]) : getAssignable(task.companyId),
             guest ? Promise.resolve([] as Task[]) : getTasks(),
         ]);
         const visibleUsers: CompanyMember[] =
@@ -479,7 +479,7 @@ export function TaskDetailsSheet({ open, onOpenChange, onTaskUpdate, task }: Tas
                       filesOnly={guest}
                       entityType="task"
                       entityId={editableTask.id}
-                      title={tr('Task Attachments & Timeline', 'مرفقات المهمة والجدول الزمني')}
+                      title={guest ? tr('Task files', 'ملفات المهمة') : tr('Task Attachments & Timeline', 'مرفقات المهمة والجدول الزمني')}
                       compact
                     />
                     <Separator />
@@ -606,7 +606,7 @@ export function TaskDetailsSheet({ open, onOpenChange, onTaskUpdate, task }: Tas
                 <Separator />
                 </>)}
 
-                {editableTask?.id ? <TaskTimePanel taskId={editableTask.id} estimateMinutes={editableTask.estimateMinutes} onEstimated={(m) => setEditableTask((t) => ({ ...t, estimateMinutes: m }))} /> : null}
+                {editableTask?.id ? <TaskTimePanel taskId={editableTask.id} canEstimate={!guest} estimateMinutes={editableTask.estimateMinutes} onEstimated={(m) => setEditableTask((t) => ({ ...t, estimateMinutes: m }))} /> : null}
 
                 <Separator />
 

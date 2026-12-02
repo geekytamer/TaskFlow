@@ -1,7 +1,9 @@
 import type { Task } from '../types';
 
 /** What a guest assignee is shown of a task (spec 2026-11-30, §6.2): the work, not the company's money. */
-export type GuestTask = Task & { guest: true; companyName: string; projectName: string | null };
+/** A name card of someone on the task (assignee or commenter), so a guest sees who is who. */
+export type GuestPerson = { id: string; name: string; nameAr?: string; nameEn?: string; avatar: string | null };
+export type GuestTask = Task & { guest: true; companyName: string; projectName: string | null; people?: GuestPerson[] };
 
 const HIDDEN = ['invoiceImage', 'invoiceVendor', 'invoiceNumber', 'invoiceAmount', 'invoiceDate', 'generatedInvoiceId', 'dependencies', 'parentTaskId', 'milestoneId'] as const;
 

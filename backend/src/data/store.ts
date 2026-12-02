@@ -26105,7 +26105,8 @@ export class DataStore {
       `SELECT t.*, (SELECT COALESCE(SUM(te.minutes), 0) FROM time_entries te WHERE te.taskId = t.id) AS loggedMinutes
        FROM tasks t WHERE EXISTS (SELECT 1 FROM json_each(COALESCE(t.assignedUserIds, '[]')) WHERE json_each.value = ?)`,
     ).all(user.id) as any[];
-    return rows.map((r) => this.decodeTask(r)).filter((t) => this.isGuestAssignee(user, t));
+    const mine = user.companyIds ?? [];
+    return rows.filter((r) => !mine.includes(r.companyId)).map((r) => this.decodeTask(r)).filter((t) => this.isGuestAssignee(user, t));
   }
 
   /** The sister company a client or supplier record stands for, if any. */
