@@ -45,12 +45,14 @@ export function sectionCompanies<T extends { id: string; isUmbrella?: boolean }>
 /** What a section needs to know of one company's answer (an `Access`). */
 interface SectionAccess {
   ready: boolean;
+  member: boolean;
   moduleOn: (module: string) => boolean;
 }
 
 /**
  * Sections a person cannot open, named instead of shown empty: the company
- * refused them (not a member there, even a super admin), or the page's module
+ * refused them, or answered without membership (a super admin who is not a
+ * member: the company's pages still refuse them), or the page's module
  * is switched off there. A company not answered yet keeps its section.
  */
 export function closedSections(
@@ -64,7 +66,7 @@ export function closedSections(
   for (const companyId of ids) {
     if (!answered(companyId)) continue;
     const access = accessOf(companyId);
-    if (!access.ready) closed.push({ companyId, reason: 'forbidden' });
+    if (!access.ready || !access.member) closed.push({ companyId, reason: 'forbidden' });
     else if (pageModule && !access.moduleOn(pageModule)) closed.push({ companyId, reason: 'off' });
   }
   return closed;

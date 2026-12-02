@@ -30,16 +30,19 @@ test('the group with no register of its own gets no section on pages of legal re
 });
 
 test('a section the person cannot open is named, not shown empty', () => {
-  const open = { ready: true, moduleOn: () => true };
-  const access: Record<string, { ready: boolean; moduleOn: (m: string) => boolean }> = {
+  const open = { ready: true, member: true, moduleOn: () => true };
+  const access: Record<string, { ready: boolean; member: boolean; moduleOn: (m: string) => boolean }> = {
     a: open,
-    refused: { ready: false, moduleOn: () => true },
-    off: { ready: true, moduleOn: (m) => m !== 'hr' },
+    refused: { ready: false, member: false, moduleOn: () => true },
+    // A super admin is answered there without being a member; its pages refuse them.
+    outsider: { ready: true, member: false, moduleOn: () => true },
+    off: { ready: true, member: true, moduleOn: (m) => m !== 'hr' },
   };
   const answered = (id: string) => id in access;
   const of = (id: string) => access[id];
-  assert.deepEqual(closedSections(['a', 'refused', 'off', 'waiting'], '/hr/employees', answered, of), [
+  assert.deepEqual(closedSections(['a', 'refused', 'outsider', 'off', 'waiting'], '/hr/employees', answered, of), [
     { companyId: 'refused', reason: 'forbidden' },
+    { companyId: 'outsider', reason: 'forbidden' },
     { companyId: 'off', reason: 'off' },
   ]);
   // Not answered yet: kept until it is. A page of no module: only a refusal closes it.
