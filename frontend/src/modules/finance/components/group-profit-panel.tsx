@@ -9,7 +9,9 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { useCompany } from '@/context/company-context';
 import { useCompanyScope } from '@/context/company-scope-context';
+import { issuingCompanies } from '@/lib/umbrella';
 import { useI18n } from '@/context/i18n-context';
 import { CurrencyAmount, formatCurrency, normalizeCurrencyCode } from '@/lib/currency';
 import { fanOut, latest, type MissingCompany } from '@/lib/fan-out';
@@ -31,7 +33,10 @@ export function GroupProfitPanel() {
   const [loaded, setLoaded] = React.useState<CompanyProfit[] | null>(null);
   const [missing, setMissing] = React.useState<MissingCompany[]>([]);
   const newest = React.useRef(latest());
-  const key = companyIds.join(',');
+  // A group with no register of its own holds no figures: it gets no row.
+  const { companies } = useCompany();
+  const legalIds = issuingCompanies(companyIds, companies, 'finance.view');
+  const key = legalIds.join(',');
   const badDates = !from || !to || to < from;
 
   const load = React.useCallback(() => {
@@ -50,7 +55,7 @@ export function GroupProfitPanel() {
   React.useEffect(() => { setLoaded(null); load(); }, [load]);
   useLiveRefresh(LEDGER_TOPICS, load);
 
-  const rows = (loaded ?? []).filter((r) => companyIds.includes(r.companyId));
+  const rows = (loaded ?? []).filter((r) => legalIds.includes(r.companyId));
   const totals = groupTotals(rows);
   const { unmatched, goods, otherCurrency } = differences(rows);
   const cell = (value: number, currency: string, strong = false) => (
