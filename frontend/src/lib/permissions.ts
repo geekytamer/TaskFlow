@@ -56,6 +56,8 @@ const SCOPE_RANK: Record<Scope, number> = { own: 0, team: 1, company: 2, group: 
 export interface Access {
   /** False until the server has answered for the selected company: every gate is closed. */
   ready: boolean;
+  /** A member of the company (a super admin may be answered without being one). */
+  member: boolean;
   /**
    * Holds `key`. With `scope`, the grant must reach at least that far
    * ('company' asks "everyone's records, not only mine"); an unscoped grant
@@ -100,6 +102,7 @@ export function buildAccess(feed: MyPermissions | null, fallbackDisabledModules:
   if (!feed) {
     return {
       ready: false,
+      member: false,
       can: () => false,
       canAdmin: () => false,
       canAny: () => false,
@@ -138,6 +141,7 @@ export function buildAccess(feed: MyPermissions | null, fallbackDisabledModules:
 
   return {
     ready: true,
+    member: feed.member !== false,
     can,
     canAdmin: (key) => can(key) || (superAdmin && SUPER_ADMIN_KEYS.has(key)),
     canAny: (...keys) => keys.some((k) => can(k)),
