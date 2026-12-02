@@ -176,6 +176,7 @@ import { registerLibraryRoutes } from './routes/library';
 import { registerServiceRoutes } from './routes/services';
 import { assertPaper, parsePaper, withoutType, type PaperDetails } from './documents/papers';
 import { guestMayUpdate, guestTask } from './tasks/guest-assignee';
+import { UMBRELLA_REFUSAL, writesLegalRecord } from './companies/umbrella';
 import { DocumentTextIndex } from './documents/text-index';
 import { registerApprovalRoutes } from './routes/approvals';
 import { registerIntercompanyRoutes } from './routes/intercompany';
@@ -1483,6 +1484,10 @@ export function createServer(options: CreateServerOptions = {}) {
     requireFeatureOn(req, companyId);
     requireAcademyUnlocked(req, companyId);
     requireDeclaredKey(req, companyId);
+    // A group with no register of its own holds no legal records (companies/umbrella.ts).
+    if (writesLegalRecord(req.method, declOf(req)?.permission) && store.isUmbrellaCompany(companyId)) {
+      throw new HttpError(400, UMBRELLA_REFUSAL);
+    }
   };
 
   /**
@@ -6176,6 +6181,8 @@ export function createServer(options: CreateServerOptions = {}) {
 
       const sent = parsePaper(body);
       assertPaper(entityType, sent);
+      // Company papers are a register's papers: the umbrella group has none.
+      if (sent.paperType && store.isUmbrellaCompany(req.params.companyId)) throw new HttpError(400, UMBRELLA_REFUSAL);
       const paper = withoutType(sent);
       const attachment = withActor(req, () =>
         store.createRecordAttachment({

@@ -15,7 +15,8 @@ export function registerIntercompanyRoutes(app: Express, ctx: RouteContext): voi
   app.get('/companies/:companyId/intercompany', authMiddleware, handler((req, res) => {
     const { companyId } = req.params;
     requireCompanyRoles(req, companyId, companyManagementRoles, 'finance.view');
-    const sisters = store.sisterCompanyIds(companyId).map((id) => {
+    // A group with no register of its own is not a company to trade with.
+    const sisters = store.sisterCompanyIds(companyId).filter((id) => !store.isUmbrellaCompany(id)).map((id) => {
       const company = store.getCompanyById(id);
       return {
         id, name: company?.name ?? id, parentCompanyId: company?.parentCompanyId ?? null,

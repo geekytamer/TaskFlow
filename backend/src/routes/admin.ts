@@ -205,12 +205,17 @@ export function registerAdminRoutes(app: Express, ctx: RouteContext): void {
       if (body.disabledModules !== undefined && !req.user?.isSuperAdmin) {
         throw new HttpError(403, 'Only the platform administrator can switch modules on or off.');
       }
+      if (body.isUmbrella !== undefined && !req.user?.isSuperAdmin) {
+        throw new HttpError(403, 'Only the platform administrator decides whether a group has a register of its own.');
+      }
       // The brand is what every member sees, so only the company's Admins set it.
       if (body.branding !== undefined && !req.user?.isSuperAdmin) {
         requireCompanyRoles(req, req.params.id, ['Admin'], 'settings.edit_branding');
       }
       const branding = body.branding !== undefined ? parseBranding(body.branding) : undefined;
       const optionalText = (value: unknown) => (value !== undefined ? String(value || '') : undefined);
+      // Checked and saved first: a refusal must leave the other details unsaved too.
+      if (body.isUmbrella !== undefined) store.setCompanyUmbrella(req.params.id, body.isUmbrella === true);
       const company = store.updateCompany(req.params.id, {
         name: body.name !== undefined ? requiredString(body.name, 'name', { min: 2 }) : undefined,
         website: optionalText(body.website),
@@ -229,7 +234,7 @@ export function registerAdminRoutes(app: Express, ctx: RouteContext): void {
         disabledModules: body.disabledModules !== undefined ? parseDisabledModules(body.disabledModules) : undefined,
       });
       if (!company) throw new HttpError(404, 'Company not found.');
-      res.json(branding !== undefined ? store.updateCompanyBranding(req.params.id, branding) : company);
+      res.json(branding !== undefined ? store.updateCompanyBranding(req.params.id, branding) : store.getCompanyById(req.params.id));
     }),
   );
 

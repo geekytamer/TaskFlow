@@ -27,6 +27,8 @@ export interface Company {
   branding?: CompanyBranding;
   /** The group this company sits under (companies/tree.ts). Absent = a top company. */
   parentCompanyId?: string;
+  /** A group with no register or bank of its own (companies/umbrella.ts). */
+  isUmbrella?: boolean;
 }
 
 export interface CompanyBranding {
