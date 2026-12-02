@@ -176,6 +176,7 @@ import { registerLibraryRoutes } from './routes/library';
 import { registerServiceRoutes } from './routes/services';
 import { assertPaper, parsePaper, withoutType, type PaperDetails } from './documents/papers';
 import { guestMayUpdate, guestTask } from './tasks/guest-assignee';
+import { UMBRELLA_REFUSAL, writesLegalRecord } from './companies/umbrella';
 import { DocumentTextIndex } from './documents/text-index';
 import { registerApprovalRoutes } from './routes/approvals';
 import { registerIntercompanyRoutes } from './routes/intercompany';
@@ -347,7 +348,8 @@ import { sendWhatsappText } from './services/whatsappSender';
 import { invoicePdf, PdfUnavailableError } from './pdf/document-pdf';
 import { runCampaignPass } from './services/whatsappCampaigns';
 import { normalizeNiches } from './niches';
-import { subtreeIds } from './companies/tree';
+import { subtreeIds, topOf } from './companies/tree';
+import { planGroupScope, SCOPE_ROLES, scopeGiven, type WorkScope } from './companies/work-scope';
 import { askedCompanyIds, groupDashboard } from './authz/group-dashboard';
 const ledgerAccountTypes: LedgerAccountType[] = [
   'Asset',
@@ -1483,6 +1485,10 @@ export function createServer(options: CreateServerOptions = {}) {
     requireFeatureOn(req, companyId);
     requireAcademyUnlocked(req, companyId);
     requireDeclaredKey(req, companyId);
+    // A group with no register of its own holds no legal records (companies/umbrella.ts).
+    if (writesLegalRecord(req.method, declOf(req)?.permission) && store.isUmbrellaCompany(companyId)) {
+      throw new HttpError(400, UMBRELLA_REFUSAL);
+    }
   };
 
   /**
@@ -2769,7 +2775,7 @@ export function createServer(options: CreateServerOptions = {}) {
   registerLiveRoutes(app, routeContext, liveHub);
   app.use(createTeamChatRouter(routeContext, { live: liveHub, push }));
 
-  registerAdminRoutes(app, routeContext);
+  registerAdminRoutes(app, routeContext, { followTreeMove: (req, ids) => followTreeMove(req, ids), topOf: (id) => topOf(store.companyTreeNodes(), id) });
 
   registerHoldingRoutes(app, routeContext);
   // A wrapper: updateUserFromRequest is declared further down and only called per request.
@@ -3559,6 +3565,96 @@ export function createServer(options: CreateServerOptions = {}) {
       res.json(await updateUserFromRequest(req, req.params.id, req.body));
     }),
   );
+
+  /**
+   * Brings a person's memberships in line with a group scope: the role in
+   * every company of the group they lack, and what the scope gave before
+   * removed where the company left. Their own roles stay as they are.
+   */
+  const applyWorkScope = async (req: AuthedRequest, userId: string, scope: WorkScope | null, opts: { followingMove?: boolean } = {}) => {
+    const person = store.getUserById(userId);
+    if (!person) throw new HttpError(404, 'User not found.');
+    const before = person.workScope ?? null;
+    const current = person.companyRoles?.length
+      ? person.companyRoles
+      : person.companyIds.map((companyId) => ({ companyId, role: person.role, positionId: person.positionId }));
+    const sameGroup = before?.kind === 'group' && scope?.kind === 'group' && before.groupId === scope.groupId;
+    let roles = current;
+    if (before?.kind === 'group' && !sameGroup) {
+      // Ending a group scope takes back only what it gave and nobody changed since.
+      const keep = scope?.kind === 'company' ? scope.companyId : null;
+      const gave = scopeGiven(current, before);
+      roles = current.filter((r) => !gave.has(r.companyId) || r.companyId === keep);
+    }
+    let saved: WorkScope | null = scope;
+    if (scope?.kind === 'group') {
+      const plan = planGroupScope(roles, {
+        role: scope.role,
+        prevRole: sameGroup ? before.role : undefined,
+        given: sameGroup ? before.given : [],
+        // Set again by the super admin: the whole group, removals included.
+        left: sameGroup && opts.followingMove ? before.left : [],
+      }, subtreeIds(store.companyTreeNodes(), scope.groupId));
+      roles = plan.next;
+      saved = { kind: 'group', groupId: scope.groupId, role: scope.role, given: plan.given, left: plan.left };
+    }
+    const changed = roles.length !== current.length
+      || roles.some((r, i) => r.companyId !== current[i]?.companyId || r.role !== current[i]?.role);
+    if (changed) await updateUserFromRequest(req, userId, { companyRoles: roles });
+    store.setUserWorkScope(userId, saved);
+    return store.getUserById(userId)!;
+  };
+
+  /** Where a person works: one company, a whole group, or as before (null). Super admin only. */
+  app.put(
+    '/users/:id/work-scope',
+    authMiddleware,
+    handler(async (req, res) => {
+      requireSuperAdmin(req);
+      const person = store.getUserById(req.params.id);
+      if (!person) throw new HttpError(404, 'User not found.');
+      const raw = asRecord(req.body, 'body').scope;
+      let scope: WorkScope | null = null;
+      if (raw !== null && raw !== undefined) {
+        const body = asRecord(raw, 'scope');
+        if (body.kind === 'company') {
+          const companyId = requiredString(body.companyId, 'scope.companyId');
+          if (!person.companyIds.includes(companyId)) throw new HttpError(400, 'Add the person to this company first.');
+          scope = { kind: 'company', companyId };
+        } else if (body.kind === 'group') {
+          const groupId = requiredString(body.groupId, 'scope.groupId');
+          const group = store.getCompanyById(groupId);
+          if (!group || group.parentCompanyId || subtreeIds(store.companyTreeNodes(), groupId).length < 2) {
+            throw new HttpError(400, 'Choose a group: a top company with companies under it.');
+          }
+          const role = enumValue(body.role, 'scope.role', SCOPE_ROLES);
+          scope = { kind: 'group', groupId, role, given: [] };
+        } else {
+          throw new HttpError(400, 'scope.kind must be company or group.');
+        }
+      }
+      res.json(await applyWorkScope(req, person.id, scope));
+    }),
+  );
+
+  /**
+   * After a company moves in the tree: people on a group scope follow it. One
+   * person who can't follow (e.g. they are a company's last Admin) doesn't stop
+   * the others; the move stands and they are named in the answer.
+   */
+  const followTreeMove = async (req: AuthedRequest, groupIds: string[]) => {
+    const notFollowed: Array<{ userId: string; message: string }> = [];
+    for (const groupId of new Set(groupIds)) {
+      for (const userId of store.usersWithGroupScope(groupId)) {
+        try {
+          await applyWorkScope(req, userId, store.getUserById(userId)?.workScope ?? null, { followingMove: true });
+        } catch (error) {
+          notFollowed.push({ userId, message: error instanceof Error ? error.message : String(error) });
+        }
+      }
+    }
+    return notFollowed;
+  };
 
   app.delete(
     '/users/:id',
@@ -6176,6 +6272,8 @@ export function createServer(options: CreateServerOptions = {}) {
 
       const sent = parsePaper(body);
       assertPaper(entityType, sent);
+      // Company papers are a register's papers: the umbrella group has none.
+      if (sent.paperType && store.isUmbrellaCompany(req.params.companyId)) throw new HttpError(400, UMBRELLA_REFUSAL);
       const paper = withoutType(sent);
       const attachment = withActor(req, () =>
         store.createRecordAttachment({

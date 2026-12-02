@@ -27,6 +27,8 @@ export interface Company {
   branding?: CompanyBranding;
   /** The group this company sits under (companies/tree.ts). Absent = a top company. */
   parentCompanyId?: string;
+  /** A group with no register or bank of its own (companies/umbrella.ts). */
+  isUmbrella?: boolean;
 }
 
 export interface CompanyBranding {
@@ -185,6 +187,8 @@ export interface User {
   defaultCommissionRate?: number;            // percentage 0–100
   defaultCommissionBasis?: CommissionBasis;
   costRatePerHour?: number;                  // for Profit-basis math
+  /** Where the person works, set by the super admin (companies/work-scope.ts). */
+  workScope?: import('./companies/work-scope').WorkScope | null;
 }
 
 export type ContributionRole =

@@ -1,4 +1,6 @@
 import { canAccessCompany, HttpError } from '../http';
+import { parseWorkScope, type WorkScope } from '../companies/work-scope';
+import { UMBRELLA_REFUSAL } from '../companies/umbrella';
 import { type Names, resolveNames, scriptSide } from '../names';
 import { kindFromGreenType } from '../services/whatsappKinds';
 import { slaOf } from '../conversations/sla';
@@ -6223,6 +6225,16 @@ export class DataStore {
           this.db.exec('CREATE INDEX IF NOT EXISTS idx_record_attachments_paper ON record_attachments (companyId, paperType) WHERE paperType IS NOT NULL;');
         },
       },
+      {
+        // One team, many registers: a group with no register of its own, and each person's working scope.
+        id: '180_one_team',
+        run: () => {
+          const columnsOf = (table: string) => (this.db.prepare(`PRAGMA table_info(${table})`).all() as any[]).map((c) => c.name);
+          if (!columnsOf('companies').includes('isUmbrella')) this.db.exec('ALTER TABLE companies ADD COLUMN isUmbrella INTEGER NOT NULL DEFAULT 0;');
+          // NULL = as today. {"kind":"company","companyId":...} or {"kind":"group","groupId":<top company>,"role":...}
+          if (!columnsOf('users').includes('workScope')) this.db.exec('ALTER TABLE users ADD COLUMN workScope TEXT;');
+        },
+      },
     ];
 
     migrations.forEach((migration) => {
@@ -7215,6 +7227,7 @@ export class DataStore {
         row.costRatePerHour === null || row.costRatePerHour === undefined
           ? undefined
           : Number(row.costRatePerHour),
+      workScope: parseWorkScope(row.workScope),
     };
   }
 
@@ -7235,7 +7248,23 @@ export class DataStore {
       isTraining: row.isTraining === 1,
       trainingOwnerUserId: row.trainingOwnerUserId ?? undefined,
       parentCompanyId: row.parentCompanyId ?? undefined,
+      isUmbrella: row.isUmbrella === 1,
     };
+  }
+
+  /** A group with no register of its own (companies/umbrella.ts). Reads the one column: route gates ask on every write. */
+  isUmbrellaCompany(companyId: string): boolean {
+    const row = this.db.prepare('SELECT isUmbrella FROM companies WHERE id = ?').get(companyId) as { isUmbrella?: number } | undefined;
+    return row?.isUmbrella === 1;
+  }
+
+  /** Marks a top company as a group with no register of its own. A company inside a group is a real one. */
+  setCompanyUmbrella(companyId: string, on: boolean): Company {
+    const company = this.getCompanyById(companyId);
+    if (!company) throw new HttpError(404, 'Company not found.');
+    if (on && company.parentCompanyId) throw new HttpError(400, 'Only a group, not a company inside one, can have no register of its own.');
+    this.db.prepare('UPDATE companies SET isUmbrella = ? WHERE id = ?').run(on ? 1 : 0, companyId);
+    return this.getCompanyById(companyId)!;
   }
 
   /** A trainee's practice company: never emailed from, never counted with real ones. */
@@ -7374,10 +7403,23 @@ export class DataStore {
     return this.db.prepare('SELECT id, parentCompanyId FROM companies').all() as Array<{ id: string; parentCompanyId: string | null }>;
   }
 
+  /** Saves where a person works (memberships are changed by the caller). */
+  setUserWorkScope(userId: string, scope: WorkScope | null): void {
+    this.db.prepare('UPDATE users SET workScope = ? WHERE id = ?').run(scope ? JSON.stringify(scope) : null, userId);
+  }
+
+  /** People whose working scope is the group under this top company. */
+  usersWithGroupScope(groupId: string): string[] {
+    return (this.db.prepare("SELECT id FROM users WHERE json_valid(workScope) AND json_extract(workScope, '$.kind') = 'group' AND json_extract(workScope, '$.groupId') = ?").all(groupId) as Array<{ id: string }>).map((r) => r.id);
+  }
+
   setCompanyParent(childId: string, parentId: string | null, actorId: string | null): Company {
     const child = this.getCompanyById(childId);
     if (!child) throw new HttpError(404, 'Company not found.');
     if (child.isTraining) throw new HttpError(400, 'A practice company cannot be part of a group.');
+    if (parentId !== null && child.isUmbrella) {
+      throw new HttpError(400, 'A group with no register of its own stays at the top: switch that off first.');
+    }
     if (parentId !== null) {
       const parent = this.getCompanyById(parentId);
       if (!parent) throw new HttpError(400, 'The parent company does not exist.');
@@ -26132,6 +26174,7 @@ export class DataStore {
   /** This company's client (selling) or supplier (buying) record for a sister, made on first use. */
   ensureIntercompanyPartner(companyId: string, sisterId: string, kind: 'client' | 'supplier'): { id: string; name: string } {
     if (!this.sisterCompanyIds(companyId).includes(sisterId)) throw new HttpError(400, 'That company is not in this company’s group.');
+    if (this.isUmbrellaCompany(companyId) || this.isUmbrellaCompany(sisterId)) throw new HttpError(400, UMBRELLA_REFUSAL);
     const table = kind === 'client' ? 'clients' : 'suppliers';
     const found = this.db.prepare(`SELECT id, name FROM ${table} WHERE companyId = ? AND intercompanyCompanyId = ?`).get(companyId, sisterId) as { id: string; name: string } | undefined;
     if (found) return found;

@@ -4,7 +4,7 @@ import { type NumberingEntityType } from '../types';
 import { HttpError } from '../http';
 import { asRecord, enumValue, optionalNumber, optionalString, requiredDateInput, requiredNumber, requiredString } from '../validation';
 import type { RouteContext } from './context';
-import { handler } from './shared';
+import { handler, type AuthedRequest } from './shared';
 import type { Express } from 'express';
 
 
@@ -29,7 +29,13 @@ const numberingEntityTypeSet: Record<NumberingEntityType, true> = {
 const numberingEntityTypes = Object.keys(numberingEntityTypeSet) as NumberingEntityType[];
 
 /** Admin panel, companies and company-wide settings. */
-export function registerAdminRoutes(app: Express, ctx: RouteContext): void {
+export interface AdminRouteDeps {
+  /** People on a group scope follow a company moving in or out of the group. */
+  followTreeMove: (req: AuthedRequest, groupIds: string[]) => Promise<Array<{ userId: string; message: string }>>;
+  topOf: (companyId: string) => string;
+}
+
+export function registerAdminRoutes(app: Express, ctx: RouteContext, deps: AdminRouteDeps): void {
   const { store, authMiddleware, requireCompanyAccess, requireCompanyRoles, requireSuperAdmin, uploadedImage } = ctx;
 
   app.get('/admin/overview', authMiddleware, handler((req, res) => {
@@ -182,14 +188,17 @@ export function registerAdminRoutes(app: Express, ctx: RouteContext): void {
   app.put(
     '/companies/:id/parent',
     authMiddleware,
-    handler((req, res) => {
+    handler(async (req, res) => {
       requireSuperAdmin(req);
       const body = asRecord(req.body, 'body');
       const parent = body.parentCompanyId;
       if (parent !== null && (typeof parent !== 'string' || !parent)) {
         throw new HttpError(400, 'parentCompanyId must be a company id or null.');
       }
-      res.json(store.setCompanyParent(req.params.id, parent as string | null, req.user!.id));
+      const oldTop = store.getCompanyById(req.params.id) ? deps.topOf(req.params.id) : null;
+      const moved = store.setCompanyParent(req.params.id, parent as string | null, req.user!.id);
+      const notFollowed = await deps.followTreeMove(req, [oldTop, deps.topOf(moved.id), moved.id].filter((x): x is string => Boolean(x)));
+      res.json(notFollowed.length ? { ...store.getCompanyById(moved.id), notFollowed } : store.getCompanyById(moved.id));
     }),
   );
 
@@ -205,12 +214,19 @@ export function registerAdminRoutes(app: Express, ctx: RouteContext): void {
       if (body.disabledModules !== undefined && !req.user?.isSuperAdmin) {
         throw new HttpError(403, 'Only the platform administrator can switch modules on or off.');
       }
+      if (body.isUmbrella !== undefined && !req.user?.isSuperAdmin) {
+        throw new HttpError(403, 'Only the platform administrator decides whether a group has a register of its own.');
+      }
       // The brand is what every member sees, so only the company's Admins set it.
       if (body.branding !== undefined && !req.user?.isSuperAdmin) {
         requireCompanyRoles(req, req.params.id, ['Admin'], 'settings.edit_branding');
       }
       const branding = body.branding !== undefined ? parseBranding(body.branding) : undefined;
       const optionalText = (value: unknown) => (value !== undefined ? String(value || '') : undefined);
+      // Checked before anything is saved; set once the other details passed their checks.
+      if (body.isUmbrella === true && store.getCompanyById(req.params.id)?.parentCompanyId) {
+        throw new HttpError(400, 'Only a group at the top can have no register of its own.');
+      }
       const company = store.updateCompany(req.params.id, {
         name: body.name !== undefined ? requiredString(body.name, 'name', { min: 2 }) : undefined,
         website: optionalText(body.website),
@@ -229,7 +245,8 @@ export function registerAdminRoutes(app: Express, ctx: RouteContext): void {
         disabledModules: body.disabledModules !== undefined ? parseDisabledModules(body.disabledModules) : undefined,
       });
       if (!company) throw new HttpError(404, 'Company not found.');
-      res.json(branding !== undefined ? store.updateCompanyBranding(req.params.id, branding) : company);
+      if (body.isUmbrella !== undefined) store.setCompanyUmbrella(req.params.id, body.isUmbrella === true);
+      res.json(branding !== undefined ? store.updateCompanyBranding(req.params.id, branding) : store.getCompanyById(req.params.id));
     }),
   );
 
