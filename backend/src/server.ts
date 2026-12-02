@@ -4522,6 +4522,10 @@ export function createServer(options: CreateServerOptions = {}) {
         quotations: quotations.slice(0, 50),
         payments: payments.slice(0, 100),
         lastActivityAt,
+        // The same contact in other companies of the group that the person may open (wave 3).
+        alsoIn: store.linkedCopies('contact', contact.id)
+          .filter((copy) => accessibleCompanyIds(req.user!).includes(copy.companyId) && canSee(req, 'contacts', copy.companyId, copy.id))
+          .map((copy) => ({ id: copy.id, companyId: copy.companyId, companyName: store.getCompanyById(copy.companyId)?.name ?? '' })),
       });
     }),
   );

@@ -103,6 +103,8 @@ function decodeContact(raw: any): Contact {
 
 export interface ContactSummary {
   contact: Contact;
+  /** The same contact in other group companies the person may open (wave 3). */
+  alsoIn?: Array<{ id: string; companyId: string; companyName: string }>;
   totals: {
     invoiceCount: number;
     invoiceOutstanding: number;

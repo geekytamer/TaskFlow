@@ -4,7 +4,9 @@ import { useCompanyScope } from '@/context/company-scope-context';
 import { fanOut, type MissingCompany } from '@/lib/fan-out';
 import { useModuleSkip } from '@/modules/groups/hooks/use-module-skip';
 import { sumByCurrency } from '@/lib/money-by-currency';
-import { CompanyLabel } from '@/modules/groups/components/company-cell';
+import { LinkMenuItems, LinkedCompanies, useFolded } from '@/modules/groups/components/linked-records';
+import { useShowCompanyColumn } from '@/modules/groups/components/company-cell';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { CurrencyTotals } from '@/modules/groups/components/currency-totals';
 import { MissingCompanies } from '@/modules/groups/components/missing-companies';
 import { CreateTargetSelect, useCreateTarget } from '@/modules/groups/components/company-picker';
@@ -46,7 +48,7 @@ import {
   buildContactPayload,
   type ContactForm,
 } from '@/modules/contacts/components/contact-form-fields';
-import { Building2, User, Plus, Search } from 'lucide-react';
+import { Building2, User, Plus, Search, MoreHorizontal } from 'lucide-react';
 
 export function ClientsPage() {
   const { selectedCompany } = useCompany();
@@ -72,6 +74,10 @@ export function ClientsPage() {
   const createTarget = useCreateTarget('contacts.create');
   const currencyOf = useCurrencyOf();
   const skipOff = useModuleSkip();
+  // Bumped after a copy or unlink: the list is read again.
+  const [reloadKey, setReloadKey] = React.useState(0);
+  const reload = React.useCallback(() => setReloadKey((n) => n + 1), []);
+  const showCompanies = useShowCompanyColumn();
 
   React.useEffect(() => {
     if (!createTarget.target) { setCustomFieldDefs([]); return; }
@@ -114,7 +120,7 @@ export function ClientsPage() {
     };
     load();
     return () => { cancelled = true; };
-  }, [selectedCompany, scopeKey, skipOff]);
+  }, [selectedCompany, scopeKey, skipOff, reloadKey]);
 
   const contactMetrics = React.useMemo(() => {
     const map = new Map<string, { invoiceCount: number; outstanding: number; total: number }>();
@@ -153,6 +159,8 @@ export function ClientsPage() {
       c.contactPerson?.toLowerCase().includes(q),
     );
   }, [contacts, search]);
+  // The same client in several group companies is one row.
+  const folded = useFolded(filtered);
 
   const handleCreate = async () => {
     if (!createTarget.target || !form.name.trim()) return;
@@ -215,7 +223,7 @@ export function ClientsPage() {
             <CardTitle className="text-sm font-medium">{t('clients.statClients')}</CardTitle>
           </CardHeader>
           <CardContent>
-            {loading ? <Skeleton className="h-8 w-14" /> : <div className="text-2xl font-bold">{contacts.length}</div>}
+            {loading ? <Skeleton className="h-8 w-14" /> : <div className="text-2xl font-bold">{showCompanies ? folded.length : contacts.length}</div>}
           </CardContent>
         </Card>
         <Card>
@@ -280,11 +288,15 @@ export function ClientsPage() {
               <TableHead className="text-end">{t('clients.colInvoices')}</TableHead>
               <TableHead className="text-end">{t('clients.colOutstanding')}</TableHead>
               {canManagePortal && <TableHead className="text-end">{language === 'ar' ? 'البوابة' : 'Portal'}</TableHead>}
+              {showCompanies && <TableHead className="w-10" />}
             </TableRow>
           </TableHeader>
           <TableBody>
-            {filtered.map((c: Contact) => {
-              const metrics = contactMetrics.get(c.id);
+            {folded.map((f) => {
+              const c = f.lead;
+              const copies = [f.lead, ...f.copies];
+              const invoiceCount = copies.reduce((n, x) => n + (contactMetrics.get(x.id)?.invoiceCount ?? 0), 0);
+              const owed = copies.filter((x) => contactMetrics.get(x.id)?.outstanding);
               return (
                 <TableRow key={c.id}>
                   <TableCell className="font-medium">
@@ -294,23 +306,38 @@ export function ClientsPage() {
                       ) : (
                         <User className="h-4 w-4 text-muted-foreground shrink-0" />
                       )}
-                      <span>{c.name}<CompanyLabel companyId={c.companyId} /></span>
+                      <span>{c.name}<LinkedCompanies companyIds={f.companyIds} /></span>
                     </div>
                   </TableCell>
                   <TableCell>{c.contactPerson ?? '—'}</TableCell>
                   <TableCell>{c.email ?? '—'}</TableCell>
                   <TableCell>{c.phone ?? '—'}</TableCell>
-                  <TableCell className="text-end">{metrics?.invoiceCount ?? 0}</TableCell>
+                  <TableCell className="text-end">{invoiceCount}</TableCell>
                   <TableCell className="text-end">
-                    {metrics?.outstanding ? (
-                      <Badge variant="outline" className="text-orange-600 dark:text-orange-400">{amountIn(metrics.outstanding, currencyOf(c.companyId))}</Badge>
-                    ) : '—'}
+                    {/* Each company's balance in its own currency: never added across companies. */}
+                    {owed.length ? owed.map((x) => (
+                      <Badge key={x.id} variant="outline" className="text-orange-600 dark:text-orange-400">{amountIn(contactMetrics.get(x.id)!.outstanding, currencyOf(x.companyId))}</Badge>
+                    )) : '—'}
                   </TableCell>
                   {canManagePortal && (
                     <TableCell className="text-end">
                       <Button size="sm" variant="ghost" onClick={() => setPortalFor(c)}>
                         {language === 'ar' ? 'الوصول' : 'Access'}
                       </Button>
+                    </TableCell>
+                  )}
+                  {showCompanies && (
+                    <TableCell>
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button variant="ghost" size="icon" className="h-8 w-8" aria-label={language === 'ar' ? 'إجراءات' : 'Actions'}>
+                            <MoreHorizontal className="h-4 w-4" />
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end">
+                          <LinkMenuItems folded={f} kind="contact" sourceId={(x) => x.id} createKey="contacts.create" editKey="contacts.manage" onChanged={reload} separated={false} />
+                        </DropdownMenuContent>
+                      </DropdownMenu>
                     </TableCell>
                   )}
                 </TableRow>

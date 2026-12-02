@@ -4,7 +4,9 @@ import { useCompanyScope } from '@/context/company-scope-context';
 import { fanOut, type MissingCompany } from '@/lib/fan-out';
 import { useModuleSkip } from '@/modules/groups/hooks/use-module-skip';
 import { sumByCurrency } from '@/lib/money-by-currency';
-import { CompanyLabel } from '@/modules/groups/components/company-cell';
+import { LinkMenuItems, LinkedCompanies, useFolded } from '@/modules/groups/components/linked-records';
+import { useShowCompanyColumn } from '@/modules/groups/components/company-cell';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { CurrencyTotals } from '@/modules/groups/components/currency-totals';
 import { MissingCompanies } from '@/modules/groups/components/missing-companies';
 import { CreateTargetSelect, useCreateTarget } from '@/modules/groups/components/company-picker';
@@ -43,12 +45,12 @@ import {
   buildContactPayload,
   type ContactForm,
 } from '@/modules/contacts/components/contact-form-fields';
-import { Building2, User, Plus, Search } from 'lucide-react';
+import { Building2, User, Plus, Search, MoreHorizontal } from 'lucide-react';
 
 export function SuppliersPage() {
   const { selectedCompany } = useCompany();
   const { amountIn } = useCompanyCurrency();
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const { toast } = useToast();
   const [contacts, setContacts] = React.useState<Contact[]>([]);
   const [orders, setOrders] = React.useState<PurchaseOrder[]>([]);
@@ -67,6 +69,10 @@ export function SuppliersPage() {
   const createTarget = useCreateTarget('contacts.create');
   const currencyOf = useCurrencyOf();
   const skipOff = useModuleSkip();
+  // Bumped after a copy or unlink: the list is read again.
+  const [reloadKey, setReloadKey] = React.useState(0);
+  const reload = React.useCallback(() => setReloadKey((n) => n + 1), []);
+  const showCompanies = useShowCompanyColumn();
 
   React.useEffect(() => {
     if (!createTarget.target) { setCustomFieldDefs([]); return; }
@@ -108,7 +114,7 @@ export function SuppliersPage() {
     };
     load();
     return () => { cancelled = true; };
-  }, [selectedCompany, scopeKey, skipOff]);
+  }, [selectedCompany, scopeKey, skipOff, reloadKey]);
 
   const contactMetrics = React.useMemo(() => {
     const map = new Map<string, { orderCount: number; spend: number }>();
@@ -149,6 +155,8 @@ export function SuppliersPage() {
       c.contactPerson?.toLowerCase().includes(q),
     );
   }, [contacts, search]);
+  // The same supplier in several group companies is one row.
+  const folded = useFolded(filtered);
 
   const handleCreate = async () => {
     if (!createTarget.target || !form.name.trim()) return;
@@ -211,7 +219,7 @@ export function SuppliersPage() {
             <CardTitle className="text-sm font-medium">{t('suppliers.statSuppliers')}</CardTitle>
           </CardHeader>
           <CardContent>
-            {loading ? <Skeleton className="h-8 w-14" /> : <div className="text-2xl font-bold">{contacts.length}</div>}
+            {loading ? <Skeleton className="h-8 w-14" /> : <div className="text-2xl font-bold">{showCompanies ? folded.length : contacts.length}</div>}
           </CardContent>
         </Card>
         <Card>
@@ -273,13 +281,15 @@ export function SuppliersPage() {
               <TableHead>{t('contacts.phone')}</TableHead>
               <TableHead className="text-end">{t('suppliers.colOrders')}</TableHead>
               <TableHead className="text-end">{t('suppliers.colPayables')}</TableHead>
+              {showCompanies && <TableHead className="w-10" />}
             </TableRow>
           </TableHeader>
           <TableBody>
-            {filtered.map((c: Contact) => {
-              const metrics = contactMetrics.get(c.id);
-              const lookupId = c.supplierId || c.id;
-              const payable = payablesMap.get(lookupId);
+            {folded.map((f) => {
+              const c = f.lead;
+              const copies = [f.lead, ...f.copies];
+              const orderCount = copies.reduce((n, x) => n + (contactMetrics.get(x.id)?.orderCount ?? 0), 0);
+              const owed = copies.map((x) => ({ x, payable: payablesMap.get(x.supplierId || x.id) })).filter((p) => p.payable?.openPayables);
               return (
                 <TableRow key={c.id}>
                   <TableCell className="font-medium">
@@ -289,18 +299,33 @@ export function SuppliersPage() {
                       ) : (
                         <User className="h-4 w-4 text-muted-foreground shrink-0" />
                       )}
-                      <span>{c.name}<CompanyLabel companyId={c.companyId} /></span>
+                      <span>{c.name}<LinkedCompanies companyIds={f.companyIds} /></span>
                     </div>
                   </TableCell>
                   <TableCell>{c.contactPerson ?? '—'}</TableCell>
                   <TableCell>{c.email ?? '—'}</TableCell>
                   <TableCell>{c.phone ?? '—'}</TableCell>
-                  <TableCell className="text-end">{metrics?.orderCount ?? 0}</TableCell>
+                  <TableCell className="text-end">{orderCount}</TableCell>
                   <TableCell className="text-end">
-                    {payable?.openPayables ? (
-                      <Badge variant="outline" className="text-orange-600 dark:text-orange-400">{amountIn(payable.openPayables, currencyOf(c.companyId))}</Badge>
-                    ) : '—'}
+                    {/* Each company's payables in its own currency: never added across companies. */}
+                    {owed.length ? owed.map(({ x, payable }) => (
+                      <Badge key={x.id} variant="outline" className="text-orange-600 dark:text-orange-400">{amountIn(payable!.openPayables, currencyOf(x.companyId))}</Badge>
+                    )) : '—'}
                   </TableCell>
+                  {showCompanies && (
+                    <TableCell>
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button variant="ghost" size="icon" className="h-8 w-8" aria-label={language === 'ar' ? 'إجراءات' : 'Actions'}>
+                            <MoreHorizontal className="h-4 w-4" />
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end">
+                          <LinkMenuItems folded={f} kind="contact" sourceId={(x) => x.id} createKey="contacts.create" editKey="contacts.manage" onChanged={reload} separated={false} />
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </TableCell>
+                  )}
                 </TableRow>
               );
             })}

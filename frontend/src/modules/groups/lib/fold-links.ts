@@ -45,7 +45,7 @@ export function pickerOptions<T extends LinkedRow>(rows: T[], companyId: string,
 }
 
 /** A suggestion is the same whatever key found it: the records it pairs. */
-export const dismissKey = (s: { records: Array<{ id: string }> }): string => s.records.map((r) => r.id).sort().join('+');
+export const dismissKey = <T extends { records: Array<{ id: string }> }>(s: T): string => s.records.map((r) => r.id).sort().join('+');
 
 export function visibleSuggestions<T extends { records: Array<{ id: string }> }>(suggestions: T[], dismissed: ReadonlySet<string>): T[] {
   return suggestions.filter((s) => !dismissed.has(dismissKey(s)));
