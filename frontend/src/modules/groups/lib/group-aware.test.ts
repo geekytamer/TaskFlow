@@ -3,7 +3,7 @@ import test from 'node:test';
 import { closedSections, framePerCompany, sectionCompanies } from './group-aware';
 
 test('pages that merge a whole group, settings and single records are not framed', () => {
-  for (const path of ['/', '/tasks', '/projects', '/contacts', '/clients', '/suppliers', '/sales', '/purchases', '/purchases/requisitions', '/finance', '/approvals', '/hr/leave']) {
+  for (const path of ['/', '/tasks', '/projects', '/contacts', '/clients', '/suppliers', '/sales', '/purchases', '/purchases/requisitions', '/finance', '/approvals', '/crm/commissions', '/hr/leave']) {
     assert.equal(framePerCompany(path), false, path);
   }
   for (const path of ['/settings/people', '/admin', '/academy', '/projects/abc', '/contacts/abc', '/inventory/warehouses/w1',

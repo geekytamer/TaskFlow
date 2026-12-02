@@ -11,6 +11,7 @@ import { CreateTaskSheet } from './create-task-sheet';
 import { ScopeBar } from '@/modules/groups/components/scope-bar';
 import { CreateInCompany } from '@/modules/groups/components/company-picker';
 import { TaskCalendar, TaskWeekReport, TaskWorkload } from './task-planning-views';
+import { ClosedCompanies } from './closed-companies';
 
 const VIEWS = ['list', 'people', 'calendar', 'workload', 'week'] as const;
 type View = (typeof VIEWS)[number];
@@ -63,6 +64,9 @@ export function TasksPage() {
           );
         })}
       </div>
+
+      {/* The week report asks each company itself and names its own gaps. */}
+      {view !== 'week' && <ClosedCompanies path="/tasks" />}
 
       {view === 'list' && <TaskList />}
       {view === 'people' && <TaskPeopleView />}

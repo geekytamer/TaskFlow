@@ -16,6 +16,7 @@ import type { Client } from '@/modules/finance/types';
 import type { Task } from '@/modules/projects/types';
 import { canViewProject, useSeesAllProjects } from '@/modules/projects/lib/access';
 import { usePermissions } from '@/context/permissions-context';
+import { useCompanyAccess } from '@/modules/groups/hooks/use-company-access';
 import { getCurrentLocale } from '@/lib/locale';
 import {
   PROJECT_PRIORITY_STYLE,
@@ -35,6 +36,13 @@ export function ProjectList() {
   const { inTree, companyIds: groupCompanyIds, companyName } = useCompanyScope();
   const seesAllProjects = useSeesAllProjects();
   const canLoadClients = usePermissions().can('contacts.view_details');
+  // A whole group: each project is read by its own company's rules.
+  const { accessOf } = useCompanyAccess();
+  const seesAllIn = React.useCallback(
+    (companyId: string) => (inTree ? accessOf(companyId).can('projects.view', { scope: 'company' }) : seesAllProjects),
+    [inTree, accessOf, seesAllProjects],
+  );
+  const clientsKey = (inTree ? groupCompanyIds.filter((id) => accessOf(id).can('contacts.view_details')) : canLoadClients && selectedCompany ? [selectedCompany.id] : []).join(',');
   const { language } = useI18n();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
   const [clients, setClients] = React.useState<Client[]>([]);
@@ -55,30 +63,23 @@ export function ProjectList() {
       } catch {
         if (!cancelled) setTasks([]);
       }
-      if (!canLoadClients) {
-        setClients([]);
-        return;
-      }
-      try {
-        const data = await getClients(selectedCompany.id);
-        if (!cancelled) setClients(data);
-      } catch {
-        if (!cancelled) setClients([]);
-      }
+      // Each company's clients, where this person may read them.
+      const lists = await Promise.all(clientsKey.split(',').filter(Boolean).map((id) => getClients(id).catch(() => [] as Client[])));
+      if (!cancelled) setClients(lists.flat());
     };
     load();
     return () => {
       cancelled = true;
     };
-  }, [selectedCompany, canLoadClients]);
+  }, [selectedCompany, clientsKey]);
 
   const companyProjects = React.useMemo(() => {
     if (!currentUser || !selectedCompany) return [];
     // In a group: every company of it that the filter leaves in.
     const inScope = (companyId: string) =>
       inTree ? groupCompanyIds.includes(companyId) : companyId === selectedCompany?.id;
-    return projects.filter((p) => inScope(p.companyId) && canViewProject(p, currentUser.id, seesAllProjects));
-  }, [projects, currentUser, selectedCompany, seesAllProjects, inTree, groupCompanyIds]);
+    return projects.filter((p) => inScope(p.companyId) && canViewProject(p, currentUser.id, seesAllIn(p.companyId)));
+  }, [projects, currentUser, selectedCompany, seesAllIn, inTree, groupCompanyIds]);
 
   /** Which company a project belongs to — shown only when several are in view. */
   const showCompany = inTree && new Set(companyProjects.map((p) => p.companyId)).size > 1;

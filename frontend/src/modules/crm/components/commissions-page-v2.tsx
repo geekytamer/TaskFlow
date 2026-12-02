@@ -46,7 +46,17 @@ import {
 import { useCompany } from '@/context/company-context';
 import { useI18n } from '@/context/i18n-context';
 import { useToast } from '@/hooks/use-toast';
-import { useCompanyCurrency } from '@/lib/currency';
+import type { MissingCompany } from '@/lib/fan-out';
+import { CompanyLabel } from '@/modules/groups/components/company-cell';
+import { CurrencyTotals } from '@/modules/groups/components/currency-totals';
+import { MissingCompanies } from '@/modules/groups/components/missing-companies';
+import { OneCompany } from '@/modules/groups/components/one-company';
+import { useAcross } from '@/modules/groups/hooks/use-across';
+import { useCompanyAccess } from '@/modules/groups/hooks/use-company-access';
+import { useModuleSkip } from '@/modules/groups/hooks/use-module-skip';
+import { useRowMoney } from '@/modules/groups/hooks/use-row-money';
+import { newestFirst } from '@/modules/finance/lib/finance-rows';
+import { commissionTotals } from '../lib/commission-totals';
 import { SectionEmptyState } from '@/modules/operations/components/section-empty-state';
 import { SectionPageShell } from '@/modules/operations/components/section-page-shell';
 import {
@@ -93,34 +103,37 @@ const STATUS_STYLES: Record<string, string> = {
 export function CommissionsPageV2() {
   const { selectedCompany } = useCompany();
   const { t } = useI18n();
-  const { amount } = useCompanyCurrency();
   const { toast } = useToast();
-  const [commissions, setCommissions] = React.useState<Commission[]>([]);
-  const [rules, setRules] = React.useState<CommissionRule[]>([]);
-  const [users, setUsers] = React.useState<User[]>([]);
+  // A whole group: one list of every company's commissions; rules and
+  // eligibility belong to one company, chosen inside the tab.
+  const { key: scopeKey, inTree, only, read } = useAcross();
+  const skipOff = useModuleSkip();
+  const { accessOf } = useCompanyAccess();
+  const { amount, currencyOf, baseCurrency } = useRowMoney();
+  const [commissions, setCommissions] = React.useState<Array<Commission & { companyId: string }>>([]);
+  const [missing, setMissing] = React.useState<MissingCompany[]>([]);
   const [loading, setLoading] = React.useState(false);
+  const ticket = React.useRef(0);
 
   const load = React.useCallback(async () => {
-    if (!selectedCompany) {
+    if (!scopeKey) {
       setCommissions([]);
-      setRules([]);
-      setUsers([]);
+      setMissing([]);
       return;
     }
+    const mine = ++ticket.current;
     setLoading(true);
     try {
-      const [c, r, u] = await Promise.allSettled([
-        getCommissions(selectedCompany.id),
-        getCommissionRules(selectedCompany.id),
-        getUsersByCompany(selectedCompany.id),
-      ]);
-      if (c.status === 'fulfilled') setCommissions(c.value);
-      if (r.status === 'fulfilled') setRules(r.value);
-      if (u.status === 'fulfilled') setUsers(u.value);
+      const answer = await read(getCommissions, inTree ? skipOff('commissions') : undefined);
+      if (mine !== ticket.current) return;
+      setCommissions(inTree ? newestFirst(answer.rows, (c) => c.calculatedAt) : answer.rows);
+      setMissing(answer.missing);
+    } catch {
+      if (mine === ticket.current) setCommissions([]);
     } finally {
-      setLoading(false);
+      if (mine === ticket.current) setLoading(false);
     }
-  }, [selectedCompany]);
+  }, [scopeKey, inTree, read, skipOff]);
 
   React.useEffect(() => {
     load();
@@ -137,9 +150,18 @@ export function CommissionsPageV2() {
     );
   }
 
-  const draftTotal = commissions.filter((c) => c.status === 'Draft').reduce((s, c) => s + c.amount, 0);
-  const approvedTotal = commissions.filter((c) => c.status === 'Approved').reduce((s, c) => s + c.amount, 0);
-  const paidTotal = commissions.filter((c) => c.status === 'Paid').reduce((s, c) => s + c.amount, 0);
+  const totals = commissionTotals(commissions, currencyOf, baseCurrency);
+  // Recomputing works on one company as a whole: never on several at once.
+  const recomputeIn = inTree ? only : selectedCompany.id;
+  const act = async (run: () => Promise<unknown>, done: string) => {
+    try {
+      await run();
+      await load();
+      toast({ title: done });
+    } catch (error) {
+      toast({ variant: 'destructive', title: t('common.error'), description: error instanceof Error ? error.message : undefined });
+    }
+  };
 
   return (
     <SectionPageShell title={t('commissions.title')} description={t('commissions.subtitle')}>
@@ -152,25 +174,27 @@ export function CommissionsPageV2() {
 
         {/* Earnings tab */}
         <TabsContent value="earnings" className="space-y-4">
+          <MissingCompanies missing={missing} />
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
             <SummaryCard icon={<BadgeDollarSign className="h-4 w-4 text-muted-foreground" />}
-              label={t('commissions.draftTotal')} value={amount(draftTotal)}
-              sub={`${commissions.filter((c) => c.status === 'Draft').length} ${t('commissions.entries')}`} />
+              label={t('commissions.draftTotal')} value={<CurrencyTotals totals={totals.Draft.totals} />}
+              sub={`${totals.Draft.count} ${t('commissions.entries')}`} />
             <SummaryCard icon={<CheckCircle2 className="h-4 w-4 text-blue-600 dark:text-blue-400" />}
-              label={t('commissions.approvedTotal')} value={amount(approvedTotal)}
-              sub={`${commissions.filter((c) => c.status === 'Approved').length} ${t('commissions.entries')}`} />
+              label={t('commissions.approvedTotal')} value={<CurrencyTotals totals={totals.Approved.totals} />}
+              sub={`${totals.Approved.count} ${t('commissions.entries')}`} />
             <SummaryCard icon={<TrendingUp className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />}
-              label={t('commissions.paidTotal')} value={amount(paidTotal)}
-              sub={`${commissions.filter((c) => c.status === 'Paid').length} ${t('commissions.entries')}`} />
+              label={t('commissions.paidTotal')} value={<CurrencyTotals totals={totals.Paid.totals} />}
+              sub={`${totals.Paid.count} ${t('commissions.entries')}`} />
           </div>
 
+          {recomputeIn && accessOf(recomputeIn).can('commissions.create') && (
           <div className="flex justify-end">
             <Button
               variant="outline"
               size="sm"
               onClick={async () => {
                 try {
-                  const res = await recomputeCommissions(selectedCompany.id);
+                  const res = await recomputeCommissions(recomputeIn);
                   toast({
                     title: t('commissions.recomputedToast'),
                     description: `${res.recomputed} ${t('commissions.entries')}`,
@@ -189,6 +213,7 @@ export function CommissionsPageV2() {
               {t('commissions.recomputeAll')}
             </Button>
           </div>
+          )}
 
           <div className="rounded-xl border overflow-hidden">
             <Table>
@@ -204,7 +229,7 @@ export function CommissionsPageV2() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {loading && (
+                {loading && commissions.length === 0 && (
                   <TableRow>
                     <TableCell colSpan={7}><Skeleton className="h-8 w-full" /></TableCell>
                   </TableRow>
@@ -216,10 +241,14 @@ export function CommissionsPageV2() {
                     </TableCell>
                   </TableRow>
                 )}
-                {!loading && commissions.map((c) => (
+                {commissions.map((c) => {
+                  // Each row is its own company's: its rights, its currency.
+                  const access = accessOf(c.companyId);
+                  return (
                   <TableRow key={c.id} className="hover:bg-muted/30">
                     <TableCell className="font-medium text-sm">
                       {c.sourceLabel || c.serviceType}
+                      <CompanyLabel companyId={c.companyId} />
                     </TableCell>
                     <TableCell className="text-sm">{c.userName || '—'}</TableCell>
                     <TableCell className="text-sm text-muted-foreground">
@@ -230,9 +259,9 @@ export function CommissionsPageV2() {
                     </TableCell>
                     <TableCell className="text-xs text-muted-foreground">
                       <div>{c.basis}</div>
-                      <div className="opacity-60">{amount(c.basisAmount)}</div>
+                      <div className="opacity-60">{amount(c.basisAmount, c.companyId)}</div>
                     </TableCell>
-                    <TableCell className="text-right font-semibold text-sm">{amount(c.amount)}</TableCell>
+                    <TableCell className="text-right font-semibold text-sm">{amount(c.amount, c.companyId)}</TableCell>
                     <TableCell>
                       <Badge variant="outline" className={STATUS_STYLES[c.status]}>
                         {c.status}
@@ -240,42 +269,18 @@ export function CommissionsPageV2() {
                     </TableCell>
                     <TableCell className="text-right">
                       <div className="flex justify-end gap-1">
-                        {c.status === 'Draft' && (
+                        {c.status === 'Draft' && access.can('commissions.approve') && (
                           <Button
                             size="sm" variant="outline" className="h-7 gap-1 text-xs"
-                            onClick={async () => {
-                              try {
-                                await approveCommission(c.id);
-                                await load();
-                                toast({ title: t('commissions.approvedToast') });
-                              } catch (error: any) {
-                                toast({
-                                  variant: 'destructive',
-                                  title: t('common.error'),
-                                  description: error?.message,
-                                });
-                              }
-                            }}
+                            onClick={() => act(() => approveCommission(c.id), t('commissions.approvedToast'))}
                           >
                             <CheckCircle2 className="h-3 w-3" /> {t('commissions.approve')}
                           </Button>
                         )}
-                        {c.status === 'Approved' && (
+                        {c.status === 'Approved' && access.can('commissions.pay') && (
                           <Button
                             size="sm" className="h-7 gap-1 text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
-                            onClick={async () => {
-                              try {
-                                await payCommission(c.id);
-                                await load();
-                                toast({ title: t('commissions.paidToast') });
-                              } catch (error: any) {
-                                toast({
-                                  variant: 'destructive',
-                                  title: t('common.error'),
-                                  description: error?.message,
-                                });
-                              }
-                            }}
+                            onClick={() => act(() => payCommission(c.id), t('commissions.paidToast'))}
                           >
                             <BadgeDollarSign className="h-3 w-3" /> {t('commissions.markPaid')}
                           </Button>
@@ -283,33 +288,52 @@ export function CommissionsPageV2() {
                       </div>
                     </TableCell>
                   </TableRow>
-                ))}
+                  );
+                })}
               </TableBody>
             </Table>
           </div>
         </TabsContent>
 
-        {/* Rules tab */}
+        {/* Rules tab: one company's rules */}
         <TabsContent value="rules" className="space-y-4">
-          <RulesTab
-            companyId={selectedCompany.id}
-            rules={rules}
-            users={users}
-            onChanged={load}
-          />
+          <OneCompany permission="commissions.view">
+            <CompanySetup>
+              {(setup) => <RulesTab companyId={setup.companyId} rules={setup.rules} users={setup.users} onChanged={() => { setup.reload(); void load(); }} />}
+            </CompanySetup>
+          </OneCompany>
         </TabsContent>
 
-        {/* Eligibility tab */}
+        {/* Eligibility tab: one company's people */}
         <TabsContent value="eligibility" className="space-y-4">
-          <EligibilityTab
-            companyId={selectedCompany.id}
-            users={users}
-            onChanged={load}
-          />
+          <OneCompany permission="commissions.view">
+            <CompanySetup>
+              {(setup) => <EligibilityTab companyId={setup.companyId} users={setup.users} onChanged={setup.reload} />}
+            </CompanySetup>
+          </OneCompany>
         </TabsContent>
       </Tabs>
     </SectionPageShell>
   );
+}
+
+/** The open company's rules and people (inside `OneCompany` in a group, the chosen company). */
+function CompanySetup({ children }: {
+  children: (setup: { companyId: string; rules: CommissionRule[]; users: User[]; reload: () => void }) => React.ReactNode;
+}) {
+  const { selectedCompany } = useCompany();
+  const companyId = selectedCompany?.id ?? '';
+  const [rules, setRules] = React.useState<CommissionRule[]>([]);
+  const [users, setUsers] = React.useState<User[]>([]);
+  const reload = React.useCallback(async () => {
+    if (!companyId) return;
+    const [r, u] = await Promise.allSettled([getCommissionRules(companyId), getUsersByCompany(companyId)]);
+    if (r.status === 'fulfilled') setRules(r.value);
+    if (u.status === 'fulfilled') setUsers(u.value);
+  }, [companyId]);
+  React.useEffect(() => { void reload(); }, [reload]);
+  if (!companyId) return null;
+  return <>{children({ companyId, rules, users, reload: () => void reload() })}</>;
 }
 
 function SummaryCard({ icon, label, value, sub }: {

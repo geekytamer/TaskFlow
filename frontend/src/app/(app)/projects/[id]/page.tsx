@@ -37,11 +37,20 @@ import { ProjectActions } from '@/modules/projects/components/project-actions';
 import { getCurrentLocale } from '@/lib/locale';
 import { BilingualNameFields, namesOf, namesPayload, type BilingualNames } from '@/components/bilingual-name-fields';
 import { displayName } from '@/lib/display-name';
+import { InRecordCompany } from '@/modules/groups/components/in-record-company';
 
-export default function ProjectDetailsPage() {
+/** In a group: the project opens in its own company (its people, clients, rules). */
+export default function ProjectDetailsRoute() {
+  const id = useParams().id as string;
+  return (
+    <InRecordCompany resolve={() => getProjectById(id).then((p) => p?.companyId ?? null)}>
+      <ProjectDetailsPage id={id} />
+    </InRecordCompany>
+  );
+}
+
+function ProjectDetailsPage({ id }: { id: string }) {
   const router = useRouter();
-  const params = useParams();
-  const id = params.id as string;
 
   const { selectedCompany, currentUser, refreshProjects } = useCompany();
   const seesAllProjects = useSeesAllProjects();
