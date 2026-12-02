@@ -71,6 +71,23 @@ for (const engine of ['legacy', 'shadow', 'v2']) {
     assert.deepEqual((await call(me, 'get', '/me/leave')).body.records, []);
   });
 
+  test(`not where HR is switched off, the person left, or the group has no register (${engine})`, async () => {
+    const { store, group, a, b, mk, call } = setup(engine);
+    const me = mk([group, a, b]);
+    const inA = store.createEmployee({ companyId: a.id, name: 'Me', userId: me.id });
+    const ask = () => call(me, 'post', '/me/leave-requests', { employeeId: inA.id, startDate: '2026-12-20', endDate: '2026-12-21' });
+    store.updateCompany(a.id, { disabledModules: ['hr'] });
+    assert.equal((await ask()).status, 404);
+    assert.deepEqual((await call(me, 'get', '/me/leave')).body.records, []);
+    store.updateCompany(a.id, { disabledModules: [] });
+    store.updateUser(me.id, { companyIds: [group.id, b.id], companyRoles: [group, b].map((x) => ({ companyId: x.id, role: 'Employee' })) });
+    assert.equal((await ask()).status, 404, 'no longer a member there');
+    const inGroup = store.createEmployee({ companyId: group.id, name: 'Me', userId: me.id });
+    store.setCompanyUmbrella(group.id, true);
+    assert.equal((await call(me, 'post', '/me/leave-requests', { employeeId: inGroup.id, startDate: '2026-12-20', endDate: '2026-12-21' })).status, 404);
+    assert.equal(store.listLeaveRequests(a.id).length + store.listLeaveRequests(group.id).length, 0);
+  });
+
   test(`deciding stays with HR and approvers (${engine})`, async () => {
     const { store, a, mk, call } = setup(engine);
     const me = mk([a]);

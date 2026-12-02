@@ -219,15 +219,21 @@ export function registerHrRoutes(app: Express, ctx: RouteContext): void {
   // ─── My leave: a person's own requests on their own HR record(s) ───────────
   // The record is linked to the login by HR; asking needs no HR rights, and a
   // request always starts Pending, so it goes to the company's approvers.
+  // Only where the person still works (a member), HR is on, and the company keeps its own register.
+  const myRecords = (req: AuthedRequest) => {
+    const member = new Set(store.getUserById(req.user!.id)?.companyIds ?? []);
+    return store.employeesOfUser(req.user!.id).filter((e) => member.has(e.companyId)
+      && store.isModuleEnabled(e.companyId, 'hr') && !store.isUmbrellaCompany(e.companyId));
+  };
   const myRecord = (req: AuthedRequest, employeeId: unknown) => {
-    const record = typeof employeeId === 'string' ? store.employeesOfUser(req.user!.id).find((e) => e.id === employeeId) : undefined;
+    const record = typeof employeeId === 'string' ? myRecords(req).find((e) => e.id === employeeId) : undefined;
     if (!record) throw new HttpError(404, 'This is not one of your employee records.');
     return record;
   };
   app.get('/me/leave', authMiddleware, handler((req, res) => {
     const year = new Date().getFullYear();
     res.json({
-      records: store.employeesOfUser(req.user!.id).map((e) => ({
+      records: myRecords(req).map((e) => ({
         employeeId: e.id,
         name: e.name,
         companyId: e.companyId,

@@ -29,7 +29,8 @@ const STATUS_TEXT: Record<LeaveRequestStatus, [string, string]> = {
 
 const EMPTY = { employeeId: '', leaveTypeId: '', startDate: '', endDate: '', reason: '' };
 
-export function MyLeaveCard({ onChanged }: { onChanged?: () => void }) {
+/** `refreshKey` changes when the page's own list changed (an approval there may be one of mine). */
+export function MyLeaveCard({ onChanged, refreshKey = 0 }: { onChanged?: () => void; refreshKey?: number }) {
   const { language } = useI18n();
   const { toast } = useToast();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
@@ -45,7 +46,7 @@ export function MyLeaveCard({ onChanged }: { onChanged?: () => void }) {
       setRecords([]);
     }
   }, []);
-  React.useEffect(() => { void load(); }, [load]);
+  React.useEffect(() => { void load(); }, [load, refreshKey]);
 
   if (records.length === 0) return null;
   const several = records.length > 1;
