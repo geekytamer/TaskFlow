@@ -76,7 +76,8 @@ export function CompanyScopeProvider({ children }: { children: React.ReactNode }
   const key = selectedId ? `${selectedId}:${section}` : null;
   const current = selectedId && key ? chosen[key] ?? stored(selectedId, section) : { scope: 'tree' as CompanyScope, filter: [] as string[] };
   // Staff fixed to the group always see the whole group: the choice is the super admin's.
-  const scope: CompanyScope = lockedCompanyId ? 'tree' : current.scope;
+  const fixedHere = Boolean(lockedCompanyId) && lockedCompanyId === selectedId;
+  const scope: CompanyScope = fixedHere ? 'tree' : current.scope;
   const { filter } = current;
   const choose = React.useCallback((k: string, patch: Partial<{ scope: CompanyScope; filter: string[] }>, base: { scope: CompanyScope; filter: string[] }) => {
     setChosen((prev) => ({ ...prev, [k]: { ...(prev[k] ?? base), ...patch } }));
@@ -89,7 +90,7 @@ export function CompanyScopeProvider({ children }: { children: React.ReactNode }
     // A remembered company that left the tree, or that I lost, is forgotten.
     const liveFilter = filter.filter((id) => treeCompanyIds.includes(id));
     return {
-      locked: Boolean(lockedCompanyId),
+      locked: fixedHere,
       isGroup,
       inTree: isGroup && scope === 'tree',
       section,
@@ -111,7 +112,7 @@ export function CompanyScopeProvider({ children }: { children: React.ReactNode }
       companyName: (id) => names.get(id) ?? id,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [companies, selectedId, key, scope, filter.join(','), choose, lockedCompanyId]);
+  }, [companies, selectedId, key, scope, filter.join(','), choose, fixedHere]);
 
   return <CompanyScopeContext.Provider value={value}>{children}</CompanyScopeContext.Provider>;
 }
