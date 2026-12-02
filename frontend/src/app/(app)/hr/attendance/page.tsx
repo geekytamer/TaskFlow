@@ -17,5 +17,6 @@ export default function AttendanceRoute() {
     );
   }
 
-  return <AttendancePage />;
+  // It reads ?tab= from the address: useSearchParams needs a Suspense boundary to build.
+  return <React.Suspense fallback={null}><AttendancePage /></React.Suspense>;
 }

@@ -38,7 +38,7 @@ export const FIELD_MAP = {
     idType: 'personal_ids', idNumber: 'personal_ids',
   },
   /** One payslip inside a payroll run. */
-  payslip: { basic: 'salary', allowances: 'salary', deductions: 'salary', net: 'salary' },
+  payslip: { basic: 'salary', allowances: 'salary', deductions: 'salary', net: 'salary', attendanceSuggested: 'salary', attendanceApplied: 'salary', attendanceDetail: 'salary' },
   /** One employee's line of the end-of-service gratuity report. */
   gratuity_line: { monthlyWage: 'salary', dailyWage: 'salary', entitlement: 'salary' },
   /** CRM contact: an influencer's rate card; where we pay the contact. */

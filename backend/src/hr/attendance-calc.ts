@@ -25,6 +25,16 @@ export interface AttendanceRules {
   /** Leaving this early or less is not early. */
   earlyGraceMinutes: number;
   holidays: Array<{ date: string; name: string }>;
+  /** Weekdays with other hours (a short Thursday): weekday "0"…"6" → start and end. */
+  dayHours?: Record<string, { start: string; end: string }>;
+  /** Payroll: suggest taking unexcused absent days off pay. */
+  deductAbsence?: boolean;
+  /** Payroll: suggest taking unexcused late and early minutes off pay. */
+  deductLateEarly?: boolean;
+  /** A day's pay from the basic salary, or basic plus allowances. */
+  payBasis?: 'basic' | 'gross';
+  /** A day's pay is the month over 30 days, or over the month's working days. */
+  dayDivisor?: 'thirty' | 'workdays';
 }
 
 export const DEFAULT_RULES: AttendanceRules = {
@@ -36,7 +46,39 @@ export const DEFAULT_RULES: AttendanceRules = {
   lateFrom: 'start',
   earlyGraceMinutes: 0,
   holidays: [],
+  deductAbsence: false,
+  deductLateEarly: false,
+  payBasis: 'basic',
+  dayDivisor: 'thirty',
 };
+
+export interface PayDeduction {
+  amount: number;
+  absentDays: number;
+  lateMinutes: number;
+  earlyMinutes: number;
+  dayPay: number;
+  minutePay: number;
+}
+
+/**
+ * What attendance would take off a month's pay: unexcused absent days at a
+ * day's pay, and late plus early minutes at a minute's pay (a day's pay over
+ * the person's working minutes in a day). Leave, permissions, holidays, days
+ * with no data and days that need review cost nothing. A suggestion only:
+ * payroll applies it when someone says so.
+ */
+export function payDeduction(rules: AttendanceRules, totals: Totals, monthPay: number, dayMinutes: number): PayDeduction {
+  const divisor = rules.dayDivisor === 'workdays' ? Math.max(1, totals.workDays) : 30;
+  const dayPay = monthPay > 0 ? monthPay / divisor : 0;
+  const minutePay = dayMinutes > 0 ? dayPay / dayMinutes : 0;
+  const absentDays = rules.deductAbsence ? totals.absent : 0;
+  const lateMinutes = rules.deductLateEarly ? totals.lateMinutes : 0;
+  const earlyMinutes = rules.deductLateEarly ? totals.earlyMinutes : 0;
+  const amount = Math.min(monthPay, absentDays * dayPay + (lateMinutes + earlyMinutes) * minutePay);
+  const r3 = (n: number) => Math.round(n * 1000) / 1000;
+  return { amount: r3(Math.max(0, amount)), absentDays, lateMinutes, earlyMinutes, dayPay: r3(dayPay), minutePay: Math.round(minutePay * 1e6) / 1e6 };
+}
 
 /** A person's own hours, any of them in place of the company's. */
 export interface PersonSchedule {
@@ -45,6 +87,8 @@ export interface PersonSchedule {
   start?: string | null;
   end?: string | null;
   breakMinutes?: number | null;
+  /** The person has their own start and end: the company's short days are not theirs. */
+  ownHours?: boolean;
   /** Employed from / until (YYYY-MM-DD): days outside are not counted. */
   from?: string | null;
   until?: string | null;
@@ -142,10 +186,16 @@ export function workOutDays(input: {
 }): { days: DayResult[]; totals: Totals } {
   const { rules, person } = input;
   const workDays = person.workDays?.length ? person.workDays : rules.workDays;
-  const start = toMinutes(person.start) ?? toMinutes(rules.start) ?? 8 * 60;
-  const end = toMinutes(person.end) ?? toMinutes(rules.end) ?? 17 * 60;
+  const dayStart = toMinutes(person.start) ?? toMinutes(rules.start) ?? 8 * 60;
+  const dayEnd = toMinutes(person.end) ?? toMinutes(rules.end) ?? 17 * 60;
   const breakMinutes = person.breakMinutes ?? rules.breakMinutes;
-  const scheduled = workedMinutes(start, end, breakMinutes);
+  /** That weekday's hours: the company's short day, unless the person keeps their own. */
+  const hoursOn = (date: string) => {
+    const other = person.ownHours ? undefined : rules.dayHours?.[String(weekday(date))];
+    const start = toMinutes(other?.start) ?? dayStart;
+    const end = toMinutes(other?.end) ?? dayEnd;
+    return { start, end, scheduled: workedMinutes(start, end, breakMinutes) };
+  };
   const byDate = new Map(input.records.map((r) => [r.date, r]));
   const holidayOf = new Map(rules.holidays.map((h) => [h.date, h.name]));
   const onLeave = (d: string) => input.leave.some((l) => l.from <= d && d <= l.to);
@@ -160,6 +210,7 @@ export function workOutDays(input: {
     const outMin = fromDevice ? toMinutes(rec?.lastOut) : null;
     const punches = fromDevice ? rec?.punchCount ?? 0 : 0;
     const holiday = holidayOf.get(date);
+    const { start, end, scheduled } = hoursOn(date);
     const working = workDays.includes(weekday(date)) && !holiday;
 
     // A day off or a holiday: only noted when someone worked it.

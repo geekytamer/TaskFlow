@@ -31,6 +31,7 @@ import { BankReconciliationStore } from '../finance/bank-reconciliation';
 import { FixedAssetStore } from '../finance/fixed-assets';
 import { buildWpsFile } from '../hr/wps';
 import { AttendanceBook, ATTENDANCE_BOOK_SCHEMA } from '../hr/attendance-book';
+import { EmployeeFiles, EMPLOYEE_FILES_SCHEMA } from '../hr/employee-files';
 import { QualityStore } from '../inventory/quality';
 import { ColdChainStore } from '../inventory/cold-chain';
 import { ShipmentStore } from '../logistics/shipments';
@@ -775,6 +776,8 @@ export class DataStore {
   readonly flexi: FlexiStore;
   readonly quality: QualityStore;
   readonly attendanceBook: AttendanceBook;
+  /** A person's own papers on their employee record (hr/employee-files.ts). */
+  readonly employeeFiles: EmployeeFiles;
   readonly coldChain: ColdChainStore;
   readonly shipments: ShipmentStore;
   readonly approvals: ApprovalStore;
@@ -849,6 +852,7 @@ export class DataStore {
     });
     this.quality = new QualityStore(this.db);
     this.attendanceBook = new AttendanceBook(this.db, this);
+    this.employeeFiles = new EmployeeFiles(this.db, this);
     this.coldChain = new ColdChainStore(this.db);
     this.shipments = new ShipmentStore(this.db);
     this.approvals = new ApprovalStore(this.db);
@@ -6269,6 +6273,17 @@ export class DataStore {
           this.db.exec(ATTENDANCE_BOOK_SCHEMA);
         },
       },
+      {
+        // A person's files on their employee record (contract, passport, ID...), and what attendance takes off pay.
+        id: '183_employee_files_pay_deductions',
+        run: () => {
+          this.db.exec(EMPLOYEE_FILES_SCHEMA);
+          const slips = (this.db.prepare('PRAGMA table_info(payslips)').all() as any[]).map((c) => c.name);
+          for (const [col, type] of [['attendanceSuggested', 'REAL'], ['attendanceApplied', 'REAL'], ['attendanceDetail', 'TEXT']]) {
+            if (!slips.includes(col)) this.db.exec(`ALTER TABLE payslips ADD COLUMN ${col} ${type};`);
+          }
+        },
+      },
     ];
 
     migrations.forEach((migration) => {
@@ -10600,6 +10615,7 @@ export class DataStore {
       this.db.prepare('DELETE FROM attendance WHERE employeeId = ?').run(id);
       for (const p of this.db.prepare('SELECT id FROM attendance_permissions WHERE employeeId = ?').all(id) as Array<{ id: string }>) this.forgetApproval('attendance_permission', p.id);
       this.db.prepare('DELETE FROM attendance_permissions WHERE employeeId = ?').run(id);
+      this.employeeFiles.removeOfEmployee(id);
       this.db.prepare('UPDATE employees SET managerId = NULL WHERE managerId = ?').run(id);
       this.db.prepare('DELETE FROM employees WHERE id = ?').run(id);
     });
@@ -10799,6 +10815,7 @@ export class DataStore {
       allowances: Number(s.allowances) || 0,
       deductions: Number(s.deductions) || 0,
       net: Number(s.net) || 0,
+      ...this.attendancePayOf(s),
     }));
     return {
       id: row.id,
@@ -10810,6 +10827,73 @@ export class DataStore {
       totalNet: Number(slips.reduce((sum, s) => sum + s.net, 0).toFixed(2)),
       createdAt: new Date(row.createdAt),
     };
+  }
+
+  /** A payslip's attendance deduction columns, as the API shows them. */
+  private attendancePayOf(s: any): Pick<Payslip, 'attendanceSuggested' | 'attendanceApplied' | 'attendanceDetail'> {
+    let detail: Payslip['attendanceDetail'];
+    try { detail = s.attendanceDetail ? JSON.parse(s.attendanceDetail) : undefined; } catch { detail = undefined; }
+    return {
+      attendanceSuggested: s.attendanceSuggested === null || s.attendanceSuggested === undefined ? undefined : Number(s.attendanceSuggested),
+      attendanceApplied: s.attendanceApplied === null || s.attendanceApplied === undefined ? undefined : Number(s.attendanceApplied),
+      attendanceDetail: detail,
+    };
+  }
+
+  /** Fill a draft run's attendance suggestions from the month's attendance (applied amounts stay as payroll set them). */
+  private suggestAttendancePay(runId: string, companyId: string, period: string): void {
+    const suggestions = this.attendanceBook.payDeductions(companyId, period);
+    const update = this.db.prepare('UPDATE payslips SET attendanceSuggested = ?, attendanceDetail = ? WHERE id = ?');
+    for (const slip of this.db.prepare('SELECT id, employeeId FROM payslips WHERE runId = ?').all(runId) as Array<{ id: string; employeeId: string }>) {
+      const d = suggestions.get(slip.employeeId);
+      update.run(d ? d.amount : null, d ? JSON.stringify({ absentDays: d.absentDays, lateMinutes: d.lateMinutes, earlyMinutes: d.earlyMinutes, dayPay: d.dayPay, minutePay: d.minutePay }) : null, slip.id);
+    }
+  }
+
+  private requireDraftRun(id: string): PayrollRun {
+    const run = this.getPayrollRunById(id);
+    if (!run) throw new HttpError(404, 'Payroll run not found.');
+    if (run.status !== 'draft') throw new HttpError(409, 'Only a draft payroll run can change.');
+    return run;
+  }
+
+  /** Work the attendance suggestions out again (after a late device import or a permission approved). */
+  refreshAttendancePay(runId: string): PayrollRun {
+    const run = this.requireDraftRun(runId);
+    this.suggestAttendancePay(run.id, run.companyId, run.period);
+    return this.getPayrollRunById(runId)!;
+  }
+
+  /**
+   * Apply attendance deductions to payslips: an amount per payslip (null takes
+   * it back off), or `'suggested'` for the suggestion. Net follows.
+   */
+  applyAttendancePay(runId: string, changes: Array<{ payslipId: string; amount: number | null | 'suggested' }>): PayrollRun {
+    const run = this.requireDraftRun(runId);
+    const slips = new Map(run.payslips.map((p) => [p.id, p]));
+    const update = this.db.prepare('UPDATE payslips SET attendanceApplied = ?, deductions = ?, net = ? WHERE id = ?');
+    this.db.transaction(() => {
+      for (const change of changes) {
+        const slip = slips.get(change.payslipId);
+        if (!slip) throw new HttpError(400, 'A payslip is not in this run.');
+        const amount = change.amount === 'suggested' ? slip.attendanceSuggested ?? null : change.amount;
+        if (amount !== null && (!Number.isFinite(amount) || amount < 0)) throw new HttpError(400, 'An attendance deduction is zero or more.');
+        const fixed = slip.deductions - (slip.attendanceApplied ?? 0);
+        const applied = amount === null ? null : Math.round(amount * 1000) / 1000;
+        if (applied !== null && applied > slip.basic + slip.allowances - fixed) throw new HttpError(400, `The deduction for ${slip.employeeName} is more than their pay.`);
+        const deductions = Math.round((fixed + (applied ?? 0)) * 1000) / 1000;
+        update.run(applied, deductions, Number((slip.basic + slip.allowances - deductions).toFixed(2)), slip.id);
+      }
+    })();
+    const after = this.getPayrollRunById(runId)!;
+    // Approvers decide the figures that are paid: a change asks again.
+    if (after.totalNet !== run.totalNet) this.reapprove(run.companyId, 'payroll_run', run.id, run.totalNet, after.totalNet, true);
+    this.createActivityEvent({
+      companyId: run.companyId, entityType: 'payroll_run', entityId: run.id, action: 'updated',
+      summary: `Attendance deductions set on ${changes.length} payslip(s) of ${run.period}.`,
+      metadata: { period: run.period, payslips: changes.length },
+    });
+    return this.getPayrollRunById(runId)!;
   }
 
   /** One employee record's payslips on approved or paid runs (a draft can still change), newest period first. */
@@ -10878,6 +10962,7 @@ export class DataStore {
       }
     });
     trx();
+    this.suggestAttendancePay(id, companyId, period);
     this.createActivityEvent({
       companyId, entityType: 'payroll_run', entityId: id, action: 'created',
       summary: `Payroll run created for ${period} (${employees.length} employees).`,

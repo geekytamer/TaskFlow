@@ -7,7 +7,8 @@ import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import {
   getPayrollRuns, createPayrollRun, deletePayrollRun, downloadWps, setPayrollRunStatus, WpsDownloadError,
-  type PayrollRun,
+  applyAttendancePay, refreshAttendancePay,
+  type PayrollRun, type Payslip,
 } from '@/services/hrService';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -23,7 +24,7 @@ import {
 import {
   Collapsible, CollapsibleContent, CollapsibleTrigger,
 } from '@/components/ui/collapsible';
-import { Plus, Trash2, Download, ChevronRight, Wallet } from 'lucide-react';
+import { Plus, Trash2, Download, ChevronRight, Wallet, RefreshCw, Check } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { usePermissions } from '@/context/permissions-context';
 import { HiddenValue } from '@/components/hidden-value';
@@ -40,6 +41,46 @@ import { useApprovalStatuses } from '@/modules/approvals/hooks/use-approval-stat
 
 function money(n: number) {
   return n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+/**
+ * A payslip's attendance deduction: what attendance suggests (absent days,
+ * late and early minutes) and what payroll applied. On a draft, payroll
+ * types the amount it takes, or leaves it empty for none.
+ */
+function AttendanceCell({ slip, editable, onApply }: { slip: Payslip; editable: boolean; onApply: (amount: number | null) => Promise<void> }) {
+  const { language } = useI18n();
+  const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
+  const [value, setValue] = React.useState(slip.attendanceApplied != null ? String(slip.attendanceApplied) : '');
+  React.useEffect(() => { setValue(slip.attendanceApplied != null ? String(slip.attendanceApplied) : ''); }, [slip.attendanceApplied]);
+  const d = slip.attendanceDetail;
+  const why = d ? [
+    d.absentDays ? tr(`${d.absentDays} absent day(s)`, `${d.absentDays} يوم غياب`) : '',
+    d.lateMinutes ? tr(`${d.lateMinutes} min late`, `${d.lateMinutes} د تأخير`) : '',
+    d.earlyMinutes ? tr(`${d.earlyMinutes} min early`, `${d.earlyMinutes} د انصراف مبكر`) : '',
+  ].filter(Boolean).join(' · ') : '';
+  const save = () => {
+    const next = value.trim() === '' ? null : Number(value);
+    if (next !== null && (!Number.isFinite(next) || next < 0)) return;
+    if (next === (slip.attendanceApplied ?? null)) return;
+    void onApply(next);
+  };
+  return (
+    <div className="flex flex-col items-end gap-0.5">
+      {editable ? (
+        <Input type="number" min={0} step="0.001" className="h-8 w-28 text-end tabular-nums" value={value}
+          aria-label={tr(`Attendance deduction for ${slip.employeeName}`, `خصم الحضور لـ ${slip.employeeName}`)}
+          placeholder="0" onChange={(e) => setValue(e.target.value)} onBlur={save} onKeyDown={(e) => { if (e.key === 'Enter') save(); }} />
+      ) : (
+        <span className="tabular-nums">{slip.attendanceApplied != null ? money(slip.attendanceApplied) : '—'}</span>
+      )}
+      {slip.attendanceSuggested != null && (
+        <span className="text-xs text-muted-foreground" title={why || undefined}>
+          {tr('Suggested', 'المقترح')} {money(slip.attendanceSuggested)}{why ? ` · ${why}` : ''}
+        </span>
+      )}
+    </div>
+  );
 }
 
 /** A run moves forward only: draft → approved (wages posted to the ledger) → paid. */
@@ -93,6 +134,17 @@ function RunCard({ run, onDelete, onChanged, approval, can }: { run: PayrollRun;
     finally { setDownloading(false); }
   };
 
+  // Attendance deductions: shown where the company suggests them, changed on a draft only.
+  const hasAttendance = run.payslips.some((p) => p.attendanceSuggested != null || p.attendanceApplied != null);
+  const editAttendance = run.status === 'draft' && can('payroll.edit') && run.payslips.every((p) => p.net != null);
+  const [applying, setApplying] = React.useState(false);
+  const attendance = async (fn: () => Promise<unknown>) => {
+    setApplying(true);
+    try { await fn(); onChanged(); }
+    catch (e: any) { toast({ variant: 'destructive', title: tr('Could not change the deductions', 'تعذر تعديل الخصومات'), description: e?.message }); }
+    finally { setApplying(false); }
+  };
+
   return (
     <Card>
       <Collapsible open={open} onOpenChange={setOpen}>
@@ -126,7 +178,25 @@ function RunCard({ run, onDelete, onChanged, approval, can }: { run: PayrollRun;
           </div>
         </CardHeader>
         <CollapsibleContent>
-          <CardContent>
+          <CardContent className="space-y-3">
+            {editAttendance && (
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <span className="text-muted-foreground">{tr('Attendance deductions:', 'خصومات الحضور:')}</span>
+                {hasAttendance && (
+                  <Button size="sm" variant="outline" disabled={applying} onClick={() => attendance(() => applyAttendancePay(run.id, { all: 'suggested' }))}>
+                    <Check className="me-1.5 h-4 w-4" />{tr('Apply the suggestions', 'تطبيق المقترح')}
+                  </Button>
+                )}
+                {run.payslips.some((p) => p.attendanceApplied != null) && (
+                  <Button size="sm" variant="ghost" disabled={applying} onClick={() => attendance(() => applyAttendancePay(run.id, { all: null }))}>
+                    {tr('Clear', 'إلغاء الخصومات')}
+                  </Button>
+                )}
+                <Button size="sm" variant="ghost" disabled={applying} onClick={() => attendance(() => refreshAttendancePay(run.id))}>
+                  <RefreshCw className="me-1.5 h-4 w-4" />{tr('Work out again from attendance', 'إعادة الحساب من الحضور')}
+                </Button>
+              </div>
+            )}
             <div className="rounded-lg border">
               <Table>
                 <TableHeader>
@@ -134,6 +204,7 @@ function RunCard({ run, onDelete, onChanged, approval, can }: { run: PayrollRun;
                     <TableHead>{tr('Employee', 'الموظف')}</TableHead>
                     <TableHead className="text-end">{tr('Basic', 'الأساسي')}</TableHead>
                     <TableHead className="text-end">{tr('Allowances', 'البدلات')}</TableHead>
+                    {hasAttendance && <TableHead className="text-end">{tr('Attendance', 'خصم الحضور')}</TableHead>}
                     <TableHead className="text-end">{tr('Deductions', 'الاستقطاعات')}</TableHead>
                     <TableHead className="text-end">{tr('Net', 'الصافي')}</TableHead>
                   </TableRow>
@@ -144,6 +215,12 @@ function RunCard({ run, onDelete, onChanged, approval, can }: { run: PayrollRun;
                       <TableCell className="font-medium">{p.employeeName}</TableCell>
                       <TableCell className="text-end tabular-nums">{pay(p.basic)}</TableCell>
                       <TableCell className="text-end tabular-nums">{pay(p.allowances)}</TableCell>
+                      {hasAttendance && (
+                        <TableCell className="text-end">
+                          <AttendanceCell slip={p} editable={editAttendance && !applying}
+                            onApply={(amount) => attendance(() => applyAttendancePay(run.id, { payslips: [{ payslipId: p.id, amount }] }))} />
+                        </TableCell>
+                      )}
                       <TableCell className="text-end tabular-nums">{pay(p.deductions)}</TableCell>
                       <TableCell className="text-end tabular-nums font-semibold">{pay(p.net)}</TableCell>
                     </TableRow>
@@ -326,7 +403,8 @@ export function PayrollPage() {
         </Card>
       )}
 
-      {loading ? (
+      {/* A reload after a change keeps the runs on screen (an open run stays open). */}
+      {loading && runs.length === 0 ? (
         <Skeleton className="h-40 w-full rounded-lg" />
       ) : runs.length === 0 ? (
         <div className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed py-16 text-center">

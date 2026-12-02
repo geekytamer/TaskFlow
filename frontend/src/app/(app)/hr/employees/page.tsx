@@ -17,5 +17,6 @@ export default function EmployeesRoute() {
     );
   }
 
-  return <EmployeesPage />;
+  // It reads ?files= from the address: useSearchParams needs a Suspense boundary to build.
+  return <React.Suspense fallback={null}><EmployeesPage /></React.Suspense>;
 }

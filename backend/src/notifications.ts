@@ -36,6 +36,7 @@ export const NOTIFICATION_META: Record<
   low_stock: { category: 'inventory', priority: 'normal' },
   expiry_warning: { category: 'inventory', priority: 'normal' },
   paper_expiry: { category: 'finance', priority: 'critical' },
+  employee_file: { category: 'finance', priority: 'critical' },
   po_approval: { category: 'finance', priority: 'critical' },
   po_approval_result: { category: 'finance', priority: 'normal' },
   approval_needed: { category: 'finance', priority: 'critical' },
@@ -78,6 +79,7 @@ export const NOTIFICATION_MODULES: Record<NotificationType, string> = {
   low_stock: 'inventory',
   expiry_warning: 'inventory',
   paper_expiry: 'documents',
+  employee_file: 'hr',
   po_approval: 'purchasing',
   po_approval_result: 'purchasing',
   // Approvals cover many modules; they ride on settings, which is always on.

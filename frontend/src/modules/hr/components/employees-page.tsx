@@ -14,7 +14,8 @@ import { useCompany } from '@/context/company-context';
 import { useI18n } from '@/context/i18n-context';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
-import { Plus, Trash2, Pencil, X, Search } from 'lucide-react';
+import { Plus, Trash2, Pencil, X, Search, FileText } from 'lucide-react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { usePermissions } from '@/context/permissions-context';
 import { HiddenValue } from '@/components/hidden-value';
 import { BilingualNameFields, namesOf, namesPayload, type BilingualNames } from '@/components/bilingual-name-fields';
@@ -27,7 +28,9 @@ import {
   deleteEmployee,
   getDepartments,
   getEmployees,
+  getEmployeeFilesOverview,
   updateEmployee,
+  type PersonFiles,
   type Department,
   type Employee,
   type EmployeeStatus,
@@ -40,6 +43,7 @@ import { CompanyLabel } from '@/modules/groups/components/company-cell';
 import { MissingCompanies } from '@/modules/groups/components/missing-companies';
 import { useCompanyAccess } from '@/modules/groups/hooks/use-company-access';
 import { mergeMissing, openCompanies } from '../lib/open-companies';
+import { EmployeeFilesDialog, FILE_TYPE_LABELS } from './employee-files';
 import { attendanceFormOf, attendancePayload, EmployeeAttendanceFields, type AttendanceForm } from './employee-attendance-fields';
 
 const EMPLOYMENT_TYPES: EmploymentType[] = ['Full-time', 'Part-time', 'Contractor', 'Intern'];
@@ -143,10 +147,47 @@ export function EmployeesPage() {
 
   React.useEffect(() => { void load(); }, [load]);
 
+  // Files: read where the person may see ID papers; a company that refuses is simply left out here.
+  const filesIds = readable.filter((id) => accessIn(id).field('personal_ids').view);
+  const filesKey = filesIds.join(',');
+  const [filesOf, setFilesOf] = React.useState<Map<string, PersonFiles>>(new Map());
+  const loadFiles = React.useCallback(async () => {
+    if (accessWait || !filesKey) { setFilesOf(new Map()); return; }
+    const { rows } = await fanOut(filesKey.split(','), (id) => getEmployeeFilesOverview(id));
+    setFilesOf(new Map(rows.map((p) => [p.employeeId, p])));
+  }, [accessWait, filesKey]);
+  React.useEffect(() => { void loadFiles(); }, [loadFiles]);
+  const searchParams = useSearchParams();
+  const router = useRouter();
+  const [filesFor, setFilesFor] = React.useState<Employee | null>(null);
+  // A notification opens a person's files: ?files=<employee id>.
+  const askedFiles = searchParams.get('files');
+  React.useEffect(() => {
+    if (!askedFiles || !employees.length) return;
+    const e = employees.find((x) => x.id === askedFiles);
+    if (e) setFilesFor(e);
+  }, [askedFiles, employees]);
+  const closeFiles = (open: boolean) => {
+    if (open) return;
+    setFilesFor(null);
+    if (askedFiles) router.replace('/hr/employees');
+  };
+  const people = [...filesOf.values()];
+  const toReview = people.reduce((n, p) => n + p.pending, 0);
+  const missingPapers = people.filter((p) => p.missing.length > 0).length;
+  const expiringPapers = people.filter((p) => p.expiring.length > 0).length;
+  const [filesFilter, setFilesFilter] = React.useState<'' | 'review' | 'missing' | 'expiring'>('');
+  const matchesFiles = (e: Employee) => {
+    const f = filesOf.get(e.id);
+    if (!filesFilter) return true;
+    if (!f) return false;
+    return filesFilter === 'review' ? f.pending > 0 : filesFilter === 'missing' ? f.missing.length > 0 : f.expiring.length > 0;
+  };
+
   const needle = query.trim().toLowerCase();
-  const shown = needle
+  const shown = (needle
     ? employees.filter((e) => [displayName(e, language), e.name, e.jobTitle, e.email].filter(Boolean).join(' ').toLowerCase().includes(needle))
-    : employees;
+    : employees).filter(matchesFiles);
   const deptName = (id?: string) => departments.find((d) => d.id === id)?.name ?? '—';
   const managerName = (id?: string) => displayName(employees.find((e) => e.id === id), language) || '—';
 
@@ -331,6 +372,20 @@ export function EmployeesPage() {
         </Card>
       )}
 
+      {filesIds.length > 0 && (toReview > 0 || missingPapers > 0 || expiringPapers > 0) && (
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <span className="flex items-center gap-1.5 text-muted-foreground"><FileText className="h-4 w-4" />{tr('Employee files:', 'ملفات الموظفين:')}</span>
+          {([
+            ['review', toReview, tr(`${toReview} to review`, `${toReview} للمراجعة`)],
+            ['missing', missingPapers, tr(`${missingPapers} missing papers`, `${missingPapers} بأوراق ناقصة`)],
+            ['expiring', expiringPapers, tr(`${expiringPapers} expiring`, `${expiringPapers} قرب الانتهاء`)],
+          ] as const).filter(([, n]) => n > 0).map(([key, , label]) => (
+            <Button key={key} size="sm" variant={filesFilter === key ? 'default' : 'outline'} className="h-7"
+              onClick={() => setFilesFilter((cur) => (cur === key ? '' : key))}>{label}</Button>
+          ))}
+        </div>
+      )}
+
       <div className="relative max-w-sm">
         <Search className="pointer-events-none absolute start-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
         <Input aria-label={tr('Search employees', 'ابحث في الموظفين')} value={query} onChange={(e) => setQuery(e.target.value)} className="ps-8" placeholder={tr('Name, job title or email', 'الاسم أو المسمى أو البريد')} />
@@ -371,6 +426,22 @@ export function EmployeesPage() {
                   <TableCell className="text-end">{e.annualLeaveAllowance}</TableCell>
                   <TableCell className="text-end">
                     <div className="flex justify-end gap-1">
+                      {accessIn(e.companyId).field('personal_ids').view && (() => {
+                        const f = filesOf.get(e.id);
+                        const warn = f && (f.pending > 0 || f.expiring.length > 0);
+                        const hint = f ? [
+                          f.pending ? tr(`${f.pending} to review`, `${f.pending} للمراجعة`) : '',
+                          f.missing.length ? tr(`Missing: ${f.missing.map((t) => FILE_TYPE_LABELS[t][0]).join(', ')}`, `ناقص: ${f.missing.map((t) => FILE_TYPE_LABELS[t][1]).join('، ')}`) : '',
+                          f.expiring.length ? tr(`${f.expiring.length} expiring`, `${f.expiring.length} قرب الانتهاء`) : '',
+                        ].filter(Boolean).join(' · ') : '';
+                        return (
+                          <Button variant="ghost" size="sm" className="relative" title={hint || undefined}
+                            aria-label={tr(`Files of ${displayName(e, language)}`, `ملفات ${displayName(e, language)}`)} onClick={() => setFilesFor(e)}>
+                            <FileText className="h-4 w-4" />
+                            {warn && <span className="absolute end-1 top-1 h-2 w-2 rounded-full bg-amber-500" />}
+                          </Button>
+                        );
+                      })()}
                       {canIn(e.companyId, 'hr.edit') && <Button variant="ghost" size="sm" aria-label={tr(`Edit ${displayName(e, language)}`, `تعديل ${displayName(e, language)}`)} onClick={() => openEdit(e)}><Pencil className="h-4 w-4" /></Button>}
                       {canIn(e.companyId, 'hr.delete') && <Button variant="ghost" size="sm" aria-label={tr(`Delete ${displayName(e, language)}`, `حذف ${displayName(e, language)}`)} className="text-muted-foreground hover:text-destructive" onClick={() => handleDelete(e)}><Trash2 className="h-4 w-4" /></Button>}
                     </div>
@@ -571,6 +642,15 @@ export function EmployeesPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      <EmployeeFilesDialog
+        employee={filesFor ? { id: filesFor.id, name: displayName(filesFor, language) } : null}
+        open={!!filesFor}
+        onOpenChange={closeFiles}
+        canAdd={!!filesFor && canIn(filesFor.companyId, 'hr.edit') && accessIn(filesFor.companyId).field('personal_ids').edit}
+        canReview={!!filesFor && canIn(filesFor.companyId, 'hr.approve') && accessIn(filesFor.companyId).field('personal_ids').edit}
+        canDelete={!!filesFor && canIn(filesFor.companyId, 'hr.delete') && accessIn(filesFor.companyId).field('personal_ids').edit}
+        onChanged={() => void loadFiles()}
+      />
     </div>
   );
 }

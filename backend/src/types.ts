@@ -1995,7 +1995,8 @@ export type NotificationType =
   | 'thread_assigned'
   | 'response_overdue'
   | 'whatsapp_assigned'
-  | 'paper_expiry';
+  | 'paper_expiry'
+  | 'employee_file';
 
 export interface Notification {
   id: string;
@@ -2401,6 +2402,12 @@ export interface Payslip {
   allowances: number;
   deductions: number;
   net: number;
+  /** What attendance suggests taking off (absent days, late and early minutes); not in net until applied. */
+  attendanceSuggested?: number;
+  /** The attendance deduction payroll applied: part of `deductions` and so of net. */
+  attendanceApplied?: number;
+  /** How the suggestion was worked out. */
+  attendanceDetail?: { absentDays: number; lateMinutes: number; earlyMinutes: number; dayPay: number; minutePay: number };
 }
 
 export interface PayrollRun {
