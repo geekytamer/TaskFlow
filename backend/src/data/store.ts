@@ -1,4 +1,5 @@
 import { canAccessCompany, HttpError } from '../http';
+import { parseWorkScope, type WorkScope } from '../companies/work-scope';
 import { UMBRELLA_REFUSAL } from '../companies/umbrella';
 import { type Names, resolveNames, scriptSide } from '../names';
 import { kindFromGreenType } from '../services/whatsappKinds';
@@ -7226,6 +7227,7 @@ export class DataStore {
         row.costRatePerHour === null || row.costRatePerHour === undefined
           ? undefined
           : Number(row.costRatePerHour),
+      workScope: parseWorkScope(row.workScope),
     };
   }
 
@@ -7399,6 +7401,16 @@ export class DataStore {
   /** The tree alone (id and parent), without the rest of each row (logos are data URIs). */
   companyTreeNodes(): Array<{ id: string; parentCompanyId: string | null }> {
     return this.db.prepare('SELECT id, parentCompanyId FROM companies').all() as Array<{ id: string; parentCompanyId: string | null }>;
+  }
+
+  /** Saves where a person works (memberships are changed by the caller). */
+  setUserWorkScope(userId: string, scope: WorkScope | null): void {
+    this.db.prepare('UPDATE users SET workScope = ? WHERE id = ?').run(scope ? JSON.stringify(scope) : null, userId);
+  }
+
+  /** People whose working scope is the group under this top company. */
+  usersWithGroupScope(groupId: string): string[] {
+    return (this.db.prepare("SELECT id FROM users WHERE json_valid(workScope) AND json_extract(workScope, '$.kind') = 'group' AND json_extract(workScope, '$.groupId') = ?").all(groupId) as Array<{ id: string }>).map((r) => r.id);
   }
 
   setCompanyParent(childId: string, parentId: string | null, actorId: string | null): Company {

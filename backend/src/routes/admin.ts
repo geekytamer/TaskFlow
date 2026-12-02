@@ -4,7 +4,7 @@ import { type NumberingEntityType } from '../types';
 import { HttpError } from '../http';
 import { asRecord, enumValue, optionalNumber, optionalString, requiredDateInput, requiredNumber, requiredString } from '../validation';
 import type { RouteContext } from './context';
-import { handler } from './shared';
+import { handler, type AuthedRequest } from './shared';
 import type { Express } from 'express';
 
 
@@ -29,7 +29,13 @@ const numberingEntityTypeSet: Record<NumberingEntityType, true> = {
 const numberingEntityTypes = Object.keys(numberingEntityTypeSet) as NumberingEntityType[];
 
 /** Admin panel, companies and company-wide settings. */
-export function registerAdminRoutes(app: Express, ctx: RouteContext): void {
+export interface AdminRouteDeps {
+  /** People on a group scope follow a company moving in or out of the group. */
+  followTreeMove: (req: AuthedRequest, groupIds: string[]) => Promise<void>;
+  topOf: (companyId: string) => string;
+}
+
+export function registerAdminRoutes(app: Express, ctx: RouteContext, deps: AdminRouteDeps): void {
   const { store, authMiddleware, requireCompanyAccess, requireCompanyRoles, requireSuperAdmin, uploadedImage } = ctx;
 
   app.get('/admin/overview', authMiddleware, handler((req, res) => {
@@ -182,14 +188,17 @@ export function registerAdminRoutes(app: Express, ctx: RouteContext): void {
   app.put(
     '/companies/:id/parent',
     authMiddleware,
-    handler((req, res) => {
+    handler(async (req, res) => {
       requireSuperAdmin(req);
       const body = asRecord(req.body, 'body');
       const parent = body.parentCompanyId;
       if (parent !== null && (typeof parent !== 'string' || !parent)) {
         throw new HttpError(400, 'parentCompanyId must be a company id or null.');
       }
-      res.json(store.setCompanyParent(req.params.id, parent as string | null, req.user!.id));
+      const oldTop = store.getCompanyById(req.params.id) ? deps.topOf(req.params.id) : null;
+      const moved = store.setCompanyParent(req.params.id, parent as string | null, req.user!.id);
+      await deps.followTreeMove(req, [oldTop, deps.topOf(moved.id), moved.id].filter((x): x is string => Boolean(x)));
+      res.json(store.getCompanyById(moved.id));
     }),
   );
 
