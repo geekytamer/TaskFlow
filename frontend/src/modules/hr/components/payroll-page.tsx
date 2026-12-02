@@ -28,6 +28,14 @@ import { cn } from '@/lib/utils';
 import { usePermissions } from '@/context/permissions-context';
 import { HiddenValue } from '@/components/hidden-value';
 import { ApprovalChip } from '@/modules/approvals/components/approval-chip';
+import { useCompanyScope } from '@/context/company-scope-context';
+import { fanOut, latest, type MissingCompany } from '@/lib/fan-out';
+import { issuingCompanies } from '@/lib/umbrella';
+import { CompanyLabel } from '@/modules/groups/components/company-cell';
+import { MissingCompanies } from '@/modules/groups/components/missing-companies';
+import { useCompanyAccess } from '@/modules/groups/hooks/use-company-access';
+import { mergeMissing, openCompanies } from '../lib/open-companies';
+import { companiesToRun } from '../lib/my-hr';
 import { useApprovalStatuses } from '@/modules/approvals/hooks/use-approval-statuses';
 
 function money(n: number) {
@@ -35,11 +43,10 @@ function money(n: number) {
 }
 
 /** A run moves forward only: draft → approved (wages posted to the ledger) → paid. */
-function RunCard({ run, onDelete, onChanged, approval }: { run: PayrollRun; onDelete: (id: string) => void; onChanged: () => void; approval?: React.ReactNode }) {
+function RunCard({ run, onDelete, onChanged, approval, can }: { run: PayrollRun; onDelete: (id: string) => void; onChanged: () => void; approval?: React.ReactNode; can: (key: string) => boolean }) {
   const { language } = useI18n();
   const { toast } = useToast();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
-  const { can } = usePermissions();
   const [open, setOpen] = React.useState(false);
   const [downloading, setDownloading] = React.useState(false);
   // A payslip figure the server left out (salary hidden from this role) says "Hidden".
@@ -93,7 +100,7 @@ function RunCard({ run, onDelete, onChanged, approval }: { run: PayrollRun; onDe
           <CollapsibleTrigger className="flex items-center gap-3 text-start">
             <ChevronRight className={cn('h-4 w-4 text-muted-foreground transition-transform', open && 'rotate-90')} />
             <div>
-              <CardTitle className="text-base">{run.period}</CardTitle>
+              <CardTitle className="text-base">{run.period}<CompanyLabel companyId={run.companyId} className="ms-2 inline text-sm font-normal text-muted-foreground" /></CardTitle>
               <CardDescription>
                 {run.payslips.length} {tr('employees', 'موظف')} · {tr('Net', 'الصافي')} {money(run.totalNet)}
               </CardDescription>
@@ -151,41 +158,95 @@ function RunCard({ run, onDelete, onChanged, approval }: { run: PayrollRun; onDe
   );
 }
 
+/**
+ * Payroll for one company, or for a whole group on one screen (wave 4). A run
+ * stays per legal company: its own payslips, approval, ledger posting and WPS
+ * file. "Run payroll" makes the period's run in every company the person may
+ * run it in that has none yet; one company failing does not stop the others.
+ */
 export function PayrollPage() {
-  const { selectedCompany } = useCompany();
+  const { selectedCompany, companies } = useCompany();
+  const { inTree, companyIds, companyName } = useCompanyScope();
   const { language } = useI18n();
   const { toast } = useToast();
   const confirm = useConfirm();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
-  const companyId = selectedCompany?.id;
-  const canRun = usePermissions().can('payroll.create');
+  const { accessOf, answered, loading: accessLoading } = useCompanyAccess();
+  const own = usePermissions();
+  const canIn = React.useCallback(
+    (companyId: string, key: string) => (inTree ? accessOf(companyId).can(key) : own.can(key)),
+    [inTree, accessOf, own],
+  );
+  // The group with no register of its own pays no one: never read or offered.
+  const scopeKey = companyIds.join(',');
+  const scopedIds = React.useMemo(
+    () => issuingCompanies(inTree ? scopeKey.split(',').filter(Boolean) : selectedCompany ? [selectedCompany.id] : [], companies, 'payroll.view'),
+    [inTree, scopeKey, selectedCompany, companies],
+  );
+  // A company the person cannot open (a super admin outside it, a refusal, the module off) is named, never read, offered or counted.
+  const { open: payIds, closed } = React.useMemo(
+    () => (inTree ? openCompanies(scopedIds, '/hr/payroll', answered, accessOf) : { open: scopedIds, closed: [] as MissingCompany[] }),
+    [inTree, scopedIds, answered, accessOf],
+  );
+  // On a group, read once every company has answered, so no closed company is asked first.
+  const accessWait = inTree && accessLoading;
+  const payKey = payIds.join(',');
+  const createIds = payIds.filter((id) => canIn(id, 'payroll.create'));
 
   const [runs, setRuns] = React.useState<PayrollRun[]>([]);
   const approvalStatus = useApprovalStatuses('payroll_run', runs);
+  const [missing, setMissing] = React.useState<MissingCompany[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [period, setPeriod] = React.useState(() => new Date().toISOString().slice(0, 7));
   const [running, setRunning] = React.useState(false);
+  const ticket = React.useRef(latest()).current;
 
   const load = React.useCallback(async () => {
-    if (!companyId) return;
+    if (accessWait) return;
+    const ids = payKey.split(',').filter(Boolean);
+    const mine = ticket.next();
     setLoading(true);
-    try { setRuns(await getPayrollRuns(companyId)); }
-    catch { setRuns([]); }
-    finally { setLoading(false); }
-  }, [companyId]);
+    try {
+      const got = await fanOut(ids, (id) => getPayrollRuns(id));
+      if (!ticket.isCurrent(mine)) return;
+      setRuns(got.rows.sort((a, b) => b.period.localeCompare(a.period) || companyName(a.companyId).localeCompare(companyName(b.companyId))));
+      setMissing(got.missing);
+    } finally {
+      if (ticket.isCurrent(mine)) setLoading(false);
+    }
+  }, [accessWait, payKey, ticket, companyName]);
 
-  React.useEffect(() => { load(); }, [load]);
+  React.useEffect(() => { void load(); }, [load]);
+
+  // Read companies only: one that refused its runs is named, not offered.
+  const readable = payIds.filter((id) => !missing.some((m) => m.companyId === id));
+  const toRun = companiesToRun(period, createIds.filter((id) => readable.includes(id)), runs);
 
   const run = async () => {
-    if (!companyId) return;
+    if (toRun.length === 0) return;
+    if (toRun.length > 1 && !(await confirm({
+      title: tr(`Run payroll for ${period}?`, `تشغيل رواتب ${period}؟`),
+      description: tr(`A separate run is made in each of: ${toRun.map(companyName).join(', ')}.`, `يُنشأ مسيّر منفصل في كل من: ${toRun.map(companyName).join('، ')}.`),
+      confirmText: tr('Run payroll', 'تشغيل المسيّر'), cancelText: tr('Cancel', 'إلغاء'),
+    }))) return;
     setRunning(true);
-    try {
-      await createPayrollRun(companyId, period);
-      toast({ title: tr('Payroll run created', 'تم إنشاء مسير الرواتب') });
-      load();
-    } catch (e: any) {
-      toast({ variant: 'destructive', title: tr('Error', 'خطأ'), description: e?.message || tr('Could not run payroll.', 'تعذر تشغيل مسير الرواتب.') });
-    } finally { setRunning(false); }
+    const failed: Array<{ companyId: string; message: string }> = [];
+    // One company at a time; a refusal in one does not stop the rest.
+    for (const companyId of toRun) {
+      try { await createPayrollRun(companyId, period); }
+      catch (e: any) { failed.push({ companyId, message: e?.message || '' }); }
+    }
+    setRunning(false);
+    await load();
+    const made = toRun.length - failed.length;
+    if (made > 0) toast({ title: made > 1 ? tr(`${made} payroll runs created`, `أُنشئ ${made} مسيّرات رواتب`) : tr('Payroll run created', 'تم إنشاء مسير الرواتب') });
+    if (failed.length) {
+      toast({
+        variant: 'destructive',
+        title: tr('Could not run payroll everywhere', 'تعذر تشغيل المسيّر في كل الشركات'),
+        description: <ul className="mt-1 list-disc space-y-0.5 ps-4">{failed.map((f) => <li key={f.companyId}>{inTree ? `${companyName(f.companyId)}: ` : ''}{f.message || tr('Could not run payroll.', 'تعذر تشغيل مسير الرواتب.')}</li>)}</ul>,
+      });
+    }
   };
 
   const remove = async (id: string) => {
@@ -195,9 +256,14 @@ export function PayrollPage() {
       confirmText: tr('Delete', 'حذف'),
     });
     if (!ok) return;
-    try { await deletePayrollRun(id); load(); }
+    try { await deletePayrollRun(id); void load(); }
     catch (e: any) { toast({ variant: 'destructive', title: tr('Error', 'خطأ'), description: e?.message }); }
   };
+
+  const statusLabel = (status: PayrollRun['status']) =>
+    ({ draft: tr('Draft', 'مسودة'), approved: tr('Approved', 'معتمد'), paid: tr('Paid', 'مدفوع') } as Record<string, string>)[status] ?? status;
+  // The period across the group: each company's run, or that it has none yet.
+  const periodRows = inTree && readable.length > 1 ? readable.map((companyId) => ({ companyId, run: runs.find((r) => r.companyId === companyId && r.period === period) })) : [];
 
   return (
     <div className="flex flex-col gap-6">
@@ -209,17 +275,56 @@ export function PayrollPage() {
         </p>
       </div>
 
+      {inTree && <MissingCompanies missing={mergeMissing(closed, missing)} />}
+
       <div className="flex flex-wrap items-end gap-3 rounded-lg border bg-card p-4">
         <div className="grid gap-1.5">
-          <Label className="text-xs">{tr('Pay period', 'فترة الدفع')}</Label>
-          <Input type="month" value={period} onChange={(e) => setPeriod(e.target.value)} className="w-48" />
+          <Label htmlFor="payroll-period" className="text-xs">{tr('Pay period', 'فترة الدفع')}</Label>
+          <Input id="payroll-period" type="month" value={period} onChange={(e) => e.target.value && setPeriod(e.target.value)} className="w-48" />
         </div>
-        {canRun && (
-          <Button data-tutorial="payroll-run" onClick={run} disabled={running}>
-            <Plus className="me-2 h-4 w-4" />{running ? tr('Running…', 'جارٍ التشغيل…') : tr('Run payroll', 'تشغيل مسير الرواتب')}
+        {createIds.length > 0 && (
+          <Button data-tutorial="payroll-run" onClick={run} disabled={running || loading || toRun.length === 0}>
+            <Plus className="me-2 h-4 w-4" />
+            {running ? tr('Running…', 'جارٍ التشغيل…')
+              : inTree && toRun.length > 1 ? tr(`Run payroll (${toRun.length} companies)`, `تشغيل المسيّر (${toRun.length} شركات)`)
+              : tr('Run payroll', 'تشغيل مسير الرواتب')}
           </Button>
         )}
+        {createIds.length > 0 && !loading && toRun.length === 0 && (
+          <p className="text-sm text-muted-foreground">{tr('This period has already been run.', 'تم تشغيل هذه الفترة بالفعل.')}</p>
+        )}
       </div>
+
+      {periodRows.length > 0 && !loading && (
+        <Card>
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base">{tr(`${period} by company`, `${period} حسب الشركة`)}</CardTitle>
+            <CardDescription>{tr('Each company pays its own registered staff, with its own approval and WPS file.', 'كل شركة تدفع لموظفيها المسجّلين فيها، بموافقتها وملف حماية أجورها.')}</CardDescription>
+          </CardHeader>
+          <CardContent className="p-0">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{tr('Company', 'الشركة')}</TableHead>
+                  <TableHead>{tr('Status', 'الحالة')}</TableHead>
+                  <TableHead className="text-end">{tr('Employees', 'الموظفون')}</TableHead>
+                  <TableHead className="text-end">{tr('Net', 'الصافي')}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {periodRows.map(({ companyId, run: r }) => (
+                  <TableRow key={companyId}>
+                    <TableCell className="font-medium">{companyName(companyId)}</TableCell>
+                    <TableCell>{r ? <Badge variant={r.status === 'paid' ? 'default' : 'secondary'}>{statusLabel(r.status)}</Badge> : <span className="text-muted-foreground">{tr('Not run yet', 'لم يُشغّل بعد')}</span>}</TableCell>
+                    <TableCell className="text-end tabular-nums">{r ? r.payslips.length : '—'}</TableCell>
+                    <TableCell className="text-end tabular-nums">{r ? money(r.totalNet) : '—'}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+      )}
 
       {loading ? (
         <Skeleton className="h-40 w-full rounded-lg" />
@@ -233,7 +338,16 @@ export function PayrollPage() {
         </div>
       ) : (
         <div className="flex flex-col gap-3">
-          {runs.map((r) => <RunCard key={r.id} run={r} onDelete={remove} onChanged={load} approval={<ApprovalChip docType="payroll_run" row={approvalStatus.statusOf(r.id)} onChanged={() => { void load(); }} />} />)}
+          {runs.map((r) => (
+            <RunCard
+              key={r.id}
+              run={r}
+              can={(key) => canIn(r.companyId, key)}
+              onDelete={remove}
+              onChanged={() => { void load(); }}
+              approval={<ApprovalChip docType="payroll_run" row={approvalStatus.statusOf(r.id)} onChanged={() => { void load(); }} />}
+            />
+          ))}
         </div>
       )}
     </div>

@@ -3,7 +3,8 @@ import test from 'node:test';
 import { closedSections, framePerCompany, sectionCompanies } from './group-aware';
 
 test('pages that merge a whole group, settings and single records are not framed', () => {
-  for (const path of ['/', '/tasks', '/projects', '/contacts', '/clients', '/suppliers', '/sales', '/purchases', '/purchases/requisitions', '/finance', '/approvals', '/crm/commissions', '/hr/leave']) {
+  for (const path of ['/', '/tasks', '/projects', '/contacts', '/clients', '/suppliers', '/sales', '/purchases', '/purchases/requisitions', '/finance', '/approvals', '/crm/commissions', '/hr/leave',
+    '/hr/me', '/hr/employees', '/hr/attendance', '/hr/payroll']) {
     assert.equal(framePerCompany(path), false, path);
   }
   for (const path of ['/settings/people', '/admin', '/academy', '/projects/abc', '/contacts/abc', '/inventory/warehouses/w1',
@@ -13,7 +14,7 @@ test('pages that merge a whole group, settings and single records are not framed
 });
 
 test('every other page is shown once per company of the group', () => {
-  for (const path of ['/inventory/counts', '/hr/employees', '/crm/pipeline', '/purchases/rfq']) {
+  for (const path of ['/inventory/counts', '/shipments', '/crm/pipeline', '/purchases/rfq']) {
     assert.equal(framePerCompany(path), true, path);
   }
   // Inventory renders its own sections under one group catalogue.

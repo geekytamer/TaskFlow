@@ -14,7 +14,7 @@ import { useCompany } from '@/context/company-context';
 import { useI18n } from '@/context/i18n-context';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
-import { Plus, Trash2, Pencil, X } from 'lucide-react';
+import { Plus, Trash2, Pencil, X, Search } from 'lucide-react';
 import { usePermissions } from '@/context/permissions-context';
 import { HiddenValue } from '@/components/hidden-value';
 import { BilingualNameFields, namesOf, namesPayload, type BilingualNames } from '@/components/bilingual-name-fields';
@@ -33,6 +33,13 @@ import {
   type EmployeeStatus,
   type EmploymentType,
 } from '@/services/hrService';
+import { useCompanyScope } from '@/context/company-scope-context';
+import { fanOut, latest, type MissingCompany } from '@/lib/fan-out';
+import { issuingCompanies } from '@/lib/umbrella';
+import { CompanyLabel } from '@/modules/groups/components/company-cell';
+import { MissingCompanies } from '@/modules/groups/components/missing-companies';
+import { useCompanyAccess } from '@/modules/groups/hooks/use-company-access';
+import { mergeMissing, openCompanies } from '../lib/open-companies';
 
 const EMPLOYMENT_TYPES: EmploymentType[] = ['Full-time', 'Part-time', 'Contractor', 'Intern'];
 const STATUSES: EmployeeStatus[] = ['Active', 'On Leave', 'Terminated'];
@@ -57,16 +64,48 @@ const emptyForm = (): Form => ({
   bankCode: '', idType: 'civil_id', idNumber: '',
 });
 
+/**
+ * The staff of one company, or of a whole group in one list (wave 4). A person
+ * is registered in one company (their record's), where they are counted and
+ * paid; each row and each action is checked against that company's rights.
+ */
 export function EmployeesPage() {
-  const { selectedCompany } = useCompany();
+  const { selectedCompany, companies } = useCompany();
+  const { inTree, companyIds, companyName } = useCompanyScope();
   const { language } = useI18n();
   const { toast } = useToast();
   const confirm = useConfirm();
   const [editingDept, setEditingDept] = React.useState<Department | null>(null);
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
-  const { can, field } = usePermissions();
-  const canCreate = can('hr.create');
-  const canManage = can('hr.edit');
+  const own = usePermissions();
+  const { accessOf, answered, loading: accessLoading } = useCompanyAccess();
+  // On one company its own permissions answer; on a group, each company's.
+  const accessIn = (companyId: string) => (inTree ? accessOf(companyId) : own);
+  const canIn = (companyId: string, key: string) => accessIn(companyId).can(key);
+  // The group with no register of its own has no staff: never read or offered.
+  const scopeKey = companyIds.join(',');
+  const scopedIds = React.useMemo(
+    () => issuingCompanies(inTree ? scopeKey.split(',').filter(Boolean) : selectedCompany ? [selectedCompany.id] : [], companies, 'hr.view'),
+    [inTree, scopeKey, selectedCompany, companies],
+  );
+  // A company the person cannot open (a super admin outside it, a refusal, the module off) is named, never read, offered or counted.
+  const { open: hrIds, closed } = React.useMemo(
+    () => (inTree ? openCompanies(scopedIds, '/hr/employees', answered, accessOf) : { open: scopedIds, closed: [] as MissingCompany[] }),
+    [inTree, scopedIds, answered, accessOf],
+  );
+  // On a group, read once every company has answered, so no closed company is asked first.
+  const accessWait = inTree && accessLoading;
+  const hrKey = hrIds.join(',');
+  const [missing, setMissing] = React.useState<MissingCompany[]>([]);
+  const readable = hrIds.filter((id) => !missing.some((m) => m.companyId === id));
+  const createIds = readable.filter((id) => canIn(id, 'hr.create'));
+  const deptEditIds = readable.filter((id) => canIn(id, 'hr.edit'));
+  const canCreate = createIds.length > 0;
+  const canManage = deptEditIds.length > 0 || canCreate;
+  const ticket = React.useRef(latest()).current;
+  const [query, setQuery] = React.useState('');
+  /** The company a new employee or department is made in. */
+  const [targetCompanyId, setTargetCompanyId] = React.useState('');
 
   const [employees, setEmployees] = React.useState<Employee[]>([]);
   const [departments, setDepartments] = React.useState<Department[]>([]);
@@ -81,27 +120,39 @@ export function EmployeesPage() {
   const [saving, setSaving] = React.useState(false);
 
   const load = React.useCallback(async () => {
-    if (!selectedCompany) return;
+    if (accessWait) return;
+    const ids = hrKey.split(',').filter(Boolean);
+    const mine = ticket.next();
     setLoading(true);
     try {
       const [emps, depts] = await Promise.all([
-        getEmployees(selectedCompany.id),
-        getDepartments(selectedCompany.id),
+        fanOut(ids, (id) => getEmployees(id)),
+        fanOut(ids, (id) => getDepartments(id)),
       ]);
-      setEmployees(emps);
-      setDepartments(depts);
+      if (!ticket.isCurrent(mine)) return;
+      setEmployees(emps.rows.sort((a, b) => a.name.localeCompare(b.name)));
+      setDepartments(depts.rows);
+      // A company is named once, whichever list it failed on.
+      const seen = new Set<string>();
+      setMissing([...emps.missing, ...depts.missing].filter((m) => !seen.has(m.companyId) && Boolean(seen.add(m.companyId))));
     } finally {
-      setLoading(false);
+      if (ticket.isCurrent(mine)) setLoading(false);
     }
-  }, [selectedCompany]);
+  }, [accessWait, hrKey, ticket]);
 
   React.useEffect(() => { void load(); }, [load]);
 
+  const needle = query.trim().toLowerCase();
+  const shown = needle
+    ? employees.filter((e) => [displayName(e, language), e.name, e.jobTitle, e.email].filter(Boolean).join(' ').toLowerCase().includes(needle))
+    : employees;
   const deptName = (id?: string) => departments.find((d) => d.id === id)?.name ?? '—';
   const managerName = (id?: string) => displayName(employees.find((e) => e.id === id), language) || '—';
 
-  const openCreate = () => { setEditing(null); setForm(emptyForm()); setNames(namesOf(null)); setDialogOpen(true); };
+  const pickTarget = (ids: string[]) => setTargetCompanyId((cur) => (ids.includes(cur) ? cur : ids[0] ?? ''));
+  const openCreate = () => { pickTarget(createIds); setEditing(null); setForm(emptyForm()); setNames(namesOf(null)); setDialogOpen(true); };
   const openEdit = (e: Employee) => {
+    setTargetCompanyId(e.companyId);
     setEditing(e);
     setNames(namesOf(e));
     setForm({
@@ -125,17 +176,23 @@ export function EmployeesPage() {
    * would be a change the person may not make. A group they may see but not
    * change is shown read-only and not sent either.
    */
+  // The record's company decides, as the server does (a new one: the company it is made in).
+  const formCompanyId = editing?.companyId ?? targetCompanyId;
   const group = (key: 'salary' | 'bank_details' | 'personal_ids', prop: keyof Employee) => {
+    const field = (k: string) => (formCompanyId ? accessIn(formCompanyId).field(k) : { view: false, edit: false });
     // Seen through the role, or present because the record is the person's own.
     const shown = editing ? field(key).view || prop in editing : field(key).edit;
     return { shown, editable: shown && field(key).edit };
   };
+  const formDepartments = departments.filter((d) => d.companyId === formCompanyId);
+  // A manager is someone of the same company: no record points to another company's.
+  const formManagers = employees.filter((e) => e.companyId === formCompanyId && e.id !== editing?.id);
   const salaryGroup = group('salary', 'basicSalary');
   const bankGroup = group('bank_details', 'iban');
   const idGroup = group('personal_ids', 'idNumber');
 
   const handleSave = async () => {
-    if (!selectedCompany || !nameReady) return;
+    if (!formCompanyId || !nameReady) return;
     setSaving(true);
     const payload = {
       ...namesPayload(names, language),
@@ -169,7 +226,7 @@ export function EmployeesPage() {
         await updateEmployee(editing.id, payload);
         toast({ title: tr('Employee updated', 'تم تحديث الموظف') });
       } else {
-        await createEmployee(selectedCompany.id, payload);
+        await createEmployee(formCompanyId, payload);
         toast({ title: tr('Employee added', 'تمت إضافة الموظف') });
       }
       setDialogOpen(false);
@@ -197,10 +254,10 @@ export function EmployeesPage() {
   };
 
   const handleAddDept = async () => {
-    if (!selectedCompany || !newDept.trim()) return;
+    if (!newDept.trim() || (!editingDept && !targetCompanyId)) return;
     try {
       if (editingDept) await updateDepartment(editingDept.id, newDept.trim());
-      else await createDepartment(selectedCompany.id, newDept.trim());
+      else await createDepartment(targetCompanyId, newDept.trim());
       setEditingDept(null);
       setNewDept('');
       setDeptDialogOpen(false);
@@ -236,6 +293,8 @@ export function EmployeesPage() {
         )}
       </div>
 
+      {inTree && <MissingCompanies missing={mergeMissing(closed, missing)} />}
+
       {canManage && (
         <Card>
           <CardHeader className="pb-3">
@@ -246,22 +305,32 @@ export function EmployeesPage() {
             <div className="flex flex-wrap items-center gap-2">
               {departments.map((d) => (
                 <Badge key={d.id} variant="outline" className="gap-1 py-1">
-                  <button type="button" className="hover:underline" title={tr('Rename', 'إعادة تسمية')}
-                    onClick={() => { setEditingDept(d); setNewDept(d.name); setDeptDialogOpen(true); }}>
-                    {d.name}
-                  </button>
-                  <button type="button" onClick={() => handleDeleteDept(d)} className="ms-1 text-muted-foreground hover:text-destructive" aria-label={tr(`Delete ${d.name}`, `حذف ${d.name}`)}>
-                    <X className="h-3 w-3" />
-                  </button>
+                  {canIn(d.companyId, 'hr.edit') ? (
+                    <button type="button" className="hover:underline" title={tr('Rename', 'إعادة تسمية')}
+                      onClick={() => { setEditingDept(d); setNewDept(d.name); setDeptDialogOpen(true); }}>
+                      {d.name}
+                    </button>
+                  ) : <span>{d.name}</span>}
+                  <CompanyLabel companyId={d.companyId} className="text-[10px] font-normal text-muted-foreground" />
+                  {canIn(d.companyId, 'hr.delete') && (
+                    <button type="button" onClick={() => handleDeleteDept(d)} className="ms-1 text-muted-foreground hover:text-destructive" aria-label={tr(`Delete ${d.name}`, `حذف ${d.name}`)}>
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
                 </Badge>
               ))}
-              <Button size="sm" variant="outline" onClick={() => { setEditingDept(null); setNewDept(''); setDeptDialogOpen(true); }}>
+              {canCreate && <Button size="sm" variant="outline" onClick={() => { pickTarget(createIds); setEditingDept(null); setNewDept(''); setDeptDialogOpen(true); }}>
                 <Plus className="me-1.5 h-3.5 w-3.5" />{tr('Add department', 'أضف قسماً')}
-              </Button>
+              </Button>}
             </div>
           </CardContent>
         </Card>
       )}
+
+      <div className="relative max-w-sm">
+        <Search className="pointer-events-none absolute start-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+        <Input aria-label={tr('Search employees', 'ابحث في الموظفين')} value={query} onChange={(e) => setQuery(e.target.value)} className="ps-8" placeholder={tr('Name, job title or email', 'الاسم أو المسمى أو البريد')} />
+      </div>
 
       <Card className="flex-1">
         <CardContent className="p-0">
@@ -281,13 +350,14 @@ export function EmployeesPage() {
             <TableBody>
               {loading ? (
                 <TableRow><TableCell colSpan={8} className="h-24 text-center text-muted-foreground">{tr('Loading…', 'جارٍ التحميل…')}</TableCell></TableRow>
-              ) : employees.length === 0 ? (
-                <TableRow><TableCell colSpan={8} className="h-24 text-center text-muted-foreground">{tr('No employees yet.', 'لا يوجد موظفون بعد.')}</TableCell></TableRow>
-              ) : employees.map((e) => (
+              ) : shown.length === 0 ? (
+                <TableRow><TableCell colSpan={8} className="h-24 text-center text-muted-foreground">{employees.length === 0 ? tr('No employees yet.', 'لا يوجد موظفون بعد.') : tr('No one matches the search.', 'لا أحد يطابق البحث.')}</TableCell></TableRow>
+              ) : shown.map((e) => (
                 <TableRow key={e.id}>
                   <TableCell className="font-medium">
                     <bdi>{displayName(e, language)}</bdi>
                     {e.email && <div className="text-xs text-muted-foreground">{e.email}</div>}
+                    <CompanyLabel companyId={e.companyId} />
                   </TableCell>
                   <TableCell>{e.jobTitle || '—'}</TableCell>
                   <TableCell>{deptName(e.departmentId)}</TableCell>
@@ -296,12 +366,10 @@ export function EmployeesPage() {
                   <TableCell><Badge variant="outline" className={STATUS_STYLES[e.status]}>{e.status}</Badge></TableCell>
                   <TableCell className="text-end">{e.annualLeaveAllowance}</TableCell>
                   <TableCell className="text-end">
-                    {canManage && (
-                      <div className="flex justify-end gap-1">
-                        <Button variant="ghost" size="sm" onClick={() => openEdit(e)}><Pencil className="h-4 w-4" /></Button>
-                        <Button variant="ghost" size="sm" className="text-muted-foreground hover:text-destructive" onClick={() => handleDelete(e)}><Trash2 className="h-4 w-4" /></Button>
-                      </div>
-                    )}
+                    <div className="flex justify-end gap-1">
+                      {canIn(e.companyId, 'hr.edit') && <Button variant="ghost" size="sm" aria-label={tr(`Edit ${displayName(e, language)}`, `تعديل ${displayName(e, language)}`)} onClick={() => openEdit(e)}><Pencil className="h-4 w-4" /></Button>}
+                      {canIn(e.companyId, 'hr.delete') && <Button variant="ghost" size="sm" aria-label={tr(`Delete ${displayName(e, language)}`, `حذف ${displayName(e, language)}`)} className="text-muted-foreground hover:text-destructive" onClick={() => handleDelete(e)}><Trash2 className="h-4 w-4" /></Button>}
+                    </div>
                   </TableCell>
                 </TableRow>
               ))}
@@ -316,8 +384,22 @@ export function EmployeesPage() {
             <DialogTitle>{editing ? tr('Edit Employee', 'تعديل الموظف') : tr('New Employee', 'موظف جديد')}</DialogTitle>
           </DialogHeader>
           <div className="grid gap-3 sm:grid-cols-2">
+            {inTree && (editing || createIds.length > 1) && (
+              <div className="space-y-1 sm:col-span-2">
+                <Label htmlFor="employee-company">{tr('Registered in', 'مسجّل في')}</Label>
+                {editing ? (
+                  <p className="text-sm font-medium">{companyName(editing.companyId)}</p>
+                ) : (
+                  <Select value={targetCompanyId} onValueChange={(v) => { setTargetCompanyId(v); setForm((p) => ({ ...p, departmentId: '', managerId: '' })); }}>
+                    <SelectTrigger id="employee-company"><SelectValue placeholder={tr('Choose a company', 'اختر شركة')} /></SelectTrigger>
+                    <SelectContent>{createIds.map((id) => <SelectItem key={id} value={id}>{companyName(id)}</SelectItem>)}</SelectContent>
+                  </Select>
+                )}
+                <p className="text-xs text-muted-foreground">{tr('The company that pays them and counts their leave.', 'الشركة التي تدفع راتبه وتحتسب إجازاته.')}</p>
+              </div>
+            )}
             <div className="sm:col-span-2">
-              <BilingualNameFields value={names} onChange={setNames} companyId={selectedCompany?.id} kind="name" idPrefix="employee-name" />
+              <BilingualNameFields value={names} onChange={setNames} companyId={formCompanyId || undefined} kind="name" idPrefix="employee-name" />
             </div>
             <div className="space-y-1">
               <Label>{tr('Email', 'البريد')}</Label>
@@ -337,7 +419,7 @@ export function EmployeesPage() {
                 <SelectTrigger><SelectValue placeholder={tr('None', 'بدون')} /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="none">{tr('None', 'بدون')}</SelectItem>
-                  {departments.map((d) => <SelectItem key={d.id} value={d.id}>{d.name}</SelectItem>)}
+                  {formDepartments.map((d) => <SelectItem key={d.id} value={d.id}>{d.name}</SelectItem>)}
                 </SelectContent>
               </Select>
             </div>
@@ -347,7 +429,7 @@ export function EmployeesPage() {
                 <SelectTrigger><SelectValue placeholder={tr('None', 'بدون')} /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="none">{tr('None', 'بدون')}</SelectItem>
-                  {employees.filter((e) => e.id !== editing?.id).map((e) => <SelectItem key={e.id} value={e.id}>{displayName(e, language)}</SelectItem>)}
+                  {formManagers.map((e) => <SelectItem key={e.id} value={e.id}>{displayName(e, language)}</SelectItem>)}
                 </SelectContent>
               </Select>
             </div>
@@ -450,7 +532,7 @@ export function EmployeesPage() {
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setDialogOpen(false)}>{tr('Cancel', 'إلغاء')}</Button>
-            <Button onClick={handleSave} disabled={saving || !nameReady}>{tr('Save', 'حفظ')}</Button>
+            <Button onClick={handleSave} disabled={saving || !nameReady || !formCompanyId}>{tr('Save', 'حفظ')}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -458,6 +540,15 @@ export function EmployeesPage() {
       <Dialog open={deptDialogOpen} onOpenChange={(v) => { setDeptDialogOpen(v); if (!v) setEditingDept(null); }}>
         <DialogContent className="sm:max-w-sm">
           <DialogHeader><DialogTitle>{editingDept ? tr('Rename Department', 'إعادة تسمية القسم') : tr('Add Department', 'إضافة قسم')}</DialogTitle></DialogHeader>
+          {inTree && !editingDept && createIds.length > 1 && (
+            <div className="space-y-1">
+              <Label htmlFor="department-company">{tr('Company', 'الشركة')}</Label>
+              <Select value={targetCompanyId} onValueChange={setTargetCompanyId}>
+                <SelectTrigger id="department-company"><SelectValue placeholder={tr('Choose a company', 'اختر شركة')} /></SelectTrigger>
+                <SelectContent>{createIds.map((id) => <SelectItem key={id} value={id}>{companyName(id)}</SelectItem>)}</SelectContent>
+              </Select>
+            </div>
+          )}
           <div className="space-y-1">
             <Label>{tr('Name', 'الاسم')}</Label>
             <Input
@@ -470,7 +561,7 @@ export function EmployeesPage() {
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setDeptDialogOpen(false)}>{tr('Cancel', 'إلغاء')}</Button>
-            <Button onClick={handleAddDept} disabled={!newDept.trim()}>{editingDept ? tr('Save', 'حفظ') : tr('Add', 'إضافة')}</Button>
+            <Button onClick={handleAddDept} disabled={!newDept.trim() || (!editingDept && !targetCompanyId)}>{editingDept ? tr('Save', 'حفظ') : tr('Add', 'إضافة')}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

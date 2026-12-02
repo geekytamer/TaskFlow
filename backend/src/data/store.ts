@@ -10658,6 +10658,27 @@ export class DataStore {
     };
   }
 
+  /** One employee record's payslips on approved or paid runs (a draft can still change), newest period first. */
+  payslipsOfEmployee(employeeId: string): Array<Payslip & { period: string; status: PayrollRunStatus }> {
+    const rows = this.db.prepare(
+      `SELECT p.*, r.period AS period, r.status AS status FROM payslips p JOIN payroll_runs r ON r.id = p.runId
+       WHERE p.employeeId = ? AND r.status IN ('approved', 'paid') ORDER BY r.period DESC, r.createdAt DESC`,
+    ).all(employeeId) as any[];
+    return rows.map((s) => ({
+      id: s.id,
+      runId: s.runId,
+      companyId: s.companyId,
+      employeeId: s.employeeId,
+      employeeName: s.employeeName,
+      basic: Number(s.basic) || 0,
+      allowances: Number(s.allowances) || 0,
+      deductions: Number(s.deductions) || 0,
+      net: Number(s.net) || 0,
+      period: s.period,
+      status: s.status as PayrollRunStatus,
+    }));
+  }
+
   listPayrollRuns(companyId: string): PayrollRun[] {
     const rows = this.db
       .prepare('SELECT * FROM payroll_runs WHERE companyId = ? ORDER BY period DESC, createdAt DESC')

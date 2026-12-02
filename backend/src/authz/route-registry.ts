@@ -379,6 +379,8 @@ export const ROUTES: readonly RouteDecl[] = [
   { method: 'DELETE', path: '/attendance/:id', permission: 'hr.delete', legacyRoles: MGMT },
   { method: 'GET', path: '/me/leave', permission: 'self', note: 'your own HR records (linked to your login): leave balance, leave types and requests' },
   { method: 'POST', path: '/me/leave-requests', permission: 'self', note: 'a Pending request on your own live HR record; approval stays with the company' },
+  { method: 'GET', path: '/me/attendance', permission: 'self', note: 'your own attendance days on your own live HR records, read only' },
+  { method: 'GET', path: '/me/payslips', permission: 'self', note: 'your own payslips on approved or paid runs, where payroll is on' },
   { method: 'GET', path: '/companies/:companyId/leave-types', permission: 'hr.view', legacyRoles: ALL },
   { method: 'POST', path: '/companies/:companyId/leave-types', permission: 'hr.create', legacyRoles: MGMT },
   { method: 'PUT', path: '/leave-types/:id', permission: 'hr.edit', legacyRoles: MGMT },
