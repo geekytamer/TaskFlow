@@ -325,7 +325,7 @@ export function GroupOverview() {
                           <p className="truncate text-sm font-medium">{alert.title}</p>
                           <p className="truncate text-xs text-muted-foreground">{alert.detail}</p>
                         </div>
-                        {alert.route && canEnter(companyId) && (
+                        {alert.route && !lockedCompanyId && canEnter(companyId) && (
                           <Button size="sm" variant="ghost" className="shrink-0 gap-1" onClick={() => enterCompany(companyId, alert.route)}>
                             {tr('Open', 'فتح')}
                             <ArrowRight className="h-3.5 w-3.5 rtl:-scale-x-100" aria-hidden="true" />

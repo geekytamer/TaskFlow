@@ -124,7 +124,7 @@ export function GroupPeoplePanel() {
                 </button>
                 {superAdmin ? (
                   <Select
-                    value={scopeValue(p.workScope)}
+                    value={p.workScope?.kind === 'group' && p.workScope.groupId !== groupId ? 'other' : scopeValue(p.workScope)}
                     onValueChange={(value) => act(`${p.id}:scope`, () => setWorkScope(p.id, scopeFromValue(value, groupId)), tr('Saved where they work', 'تم حفظ مكان العمل'))}
                     disabled={busy !== null}
                   >
@@ -132,6 +132,9 @@ export function GroupPeoplePanel() {
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
+                      {p.workScope?.kind === 'group' && p.workScope.groupId !== groupId && (
+                        <SelectItem value="other" disabled>{tr('Another group', 'مجموعة أخرى')}</SelectItem>
+                      )}
                       <SelectItem value="none">{tr('Not set yet (chooses the company)', 'غير محدد (يختار الشركة)')}</SelectItem>
                       {ROLES.map((r) => <SelectItem key={r} value={`group:${r}`}>{tr(`Whole group · ${roleName(r)}`, `المجموعة كاملة · ${roleName(r)}`)}</SelectItem>)}
                       {p.memberships.map((m) => <SelectItem key={m.companyId} value={`company:${m.companyId}`}>{tr(`${name(m.companyId)} only`, `${name(m.companyId)} فقط`)}</SelectItem>)}

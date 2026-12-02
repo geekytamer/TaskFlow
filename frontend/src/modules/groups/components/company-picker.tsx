@@ -48,7 +48,7 @@ export function useCreateTarget(permission: string) {
   // A group with no register of its own is never where a legal record goes, on its own pages either.
   const preferred = selectedCompany?.isUmbrella && writesLegalRecord(permission) ? '' : selectedCompany?.id ?? '';
   const only = filter.length === 1 ? filter[0] : '';
-  const target = !inTree ? selectedCompany?.id ?? ''
+  const target = !inTree ? preferred
     : choices.includes(only) ? only
     : choices.includes(picked) ? picked
     : choices.includes(preferred) ? preferred : choices[0] ?? '';

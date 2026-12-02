@@ -11,13 +11,11 @@ import { GroupPeoplePanel } from '@/modules/groups/components/group-people';
 
 /** People of this company; in a group, also everyone across the group, once. */
 export default function PeopleRoute() {
-  const { isGroup, locked } = useCompanyScope();
+  const { isGroup } = useCompanyScope();
   const canManage = usePermissions().can('people.manage');
   const { language } = useI18n();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
   if (!isGroup || !canManage) return <AccessRoute permission="people.view_roles"><PeoplePage /></AccessRoute>;
-  // Staff fixed to the group see the group's people, without the company/group choice.
-  if (locked) return <AccessRoute permission="people.view_roles"><div className="mx-auto w-full max-w-5xl"><GroupPeoplePanel /></div></AccessRoute>;
   return (
     <AccessRoute permission="people.view_roles">
       <Tabs defaultValue="group" className="mx-auto w-full max-w-5xl">

@@ -42,7 +42,7 @@ const SETTLE_MS = 500;
 const REDIRECTED_KEY = 'taskflow_academy_redirected';
 
 export function AcademyProvider({ children }: { children: React.ReactNode }) {
-  const { selectedCompany, companies, setSelectedCompany, currentUser } = useCompany();
+  const { selectedCompany, companies, setSelectedCompany, currentUser, lockedCompanyId } = useCompany();
   const pathname = usePathname();
   const router = useRouter();
   // A company that switched the Academy off has no training locks (the server agrees).
@@ -173,9 +173,10 @@ export function AcademyProvider({ children }: { children: React.ReactNode }) {
   }, [switchTo]);
 
   const leavePractice = React.useCallback(() => {
-    const real = companies.find((c) => !c.isTraining);
+    // Back to the company the person works in, when the super admin fixed it.
+    const real = companies.find((c) => c.id === lockedCompanyId) ?? companies.find((c) => !c.isTraining);
     if (real) setSelectedCompany(real);
-  }, [companies, setSelectedCompany]);
+  }, [companies, setSelectedCompany, lockedCompanyId]);
 
   const reset = React.useCallback(async () => {
     const next = await resetAcademy();
