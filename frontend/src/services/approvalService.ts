@@ -3,11 +3,11 @@ import { apiFetch } from '@/lib/api-client';
 /** Approvals (spec 2026-11-03-approvals-design). */
 export type ApprovalDocType =
   | 'purchase_order' | 'expense' | 'vendor_bill' | 'vendor_payment' | 'invoice' | 'credit_note'
-  | 'quotation' | 'payroll_run' | 'document' | 'purchase_requisition' | 'leave_request';
+  | 'quotation' | 'payroll_run' | 'document' | 'purchase_requisition' | 'leave_request' | 'attendance_permission';
 /** The document types a policy can be set for (wave 1 and wave 2), in the order Settings lists them. */
 export const POLICY_DOC_TYPES: ApprovalDocType[] = [
   'purchase_requisition', 'purchase_order', 'vendor_bill', 'vendor_payment', 'expense',
-  'quotation', 'invoice', 'credit_note', 'payroll_run', 'leave_request', 'document',
+  'quotation', 'invoice', 'credit_note', 'payroll_run', 'leave_request', 'attendance_permission', 'document',
 ];
 /** Leave is measured in days, not money: its bands are numbers of days. */
 export const amountIsDays = (t: ApprovalDocType) => t === 'leave_request';
@@ -26,7 +26,7 @@ export interface StepCondition { field: ConditionField; op: 'is' | 'is_not'; val
 export const CONDITION_FIELDS: Record<ApprovalDocType, ConditionField[]> = {
   purchase_order: ['supplier'], vendor_bill: ['supplier'], vendor_payment: ['supplier'],
   expense: ['category', 'project'], invoice: ['client'], quotation: ['client'], credit_note: ['client'],
-  purchase_requisition: ['department', 'supplier'], leave_request: ['leaveType'], document: ['template'], payroll_run: [],
+  purchase_requisition: ['department', 'supplier'], leave_request: ['leaveType'], document: ['template'], payroll_run: [], attendance_permission: [],
 };
 /** Typed text (matched ignoring case); the others are this company's records. A group sign-off takes only these. */
 export const TEXT_FIELDS: ConditionField[] = ['category', 'department'];
@@ -126,6 +126,7 @@ export const docTypeLabel = (t: ApprovalDocType, tr: (en: string, ar: string) =>
   vendor_payment: tr('Payment', 'دفعة'), invoice: tr('Invoice', 'فاتورة'), credit_note: tr('Credit note', 'إشعار دائن'),
   quotation: tr('Quotation', 'عرض سعر'), payroll_run: tr('Payroll run', 'مسير رواتب'), document: tr('Document', 'مستند'),
   purchase_requisition: tr('Purchase requisition', 'طلب شراء داخلي'), leave_request: tr('Leave request', 'طلب إجازة'),
+  attendance_permission: tr('Permission (late / early)', 'استئذان (تأخير / انصراف مبكر)'),
 }[t]);
 
 /** What waits for approval on each kind of document. */
@@ -139,6 +140,7 @@ export const docTypeGate = (t: ApprovalDocType, tr: (en: string, ar: string) => 
   payroll_run: tr('Approved before it is approved for payment', 'يُعتمد قبل اعتماده للدفع'), document: tr('Approved before it is finalised', 'يُعتمد قبل اعتماده نهائيًا'),
   purchase_requisition: tr('Approved before it can become a purchase order', 'يُعتمد قبل أن يتحول إلى أمر شراء'),
   leave_request: tr('Approved before the leave is granted', 'تُعتمد قبل منح الإجازة'),
+  attendance_permission: tr('Approved before the late arrival or early leave is excused', 'يُعتمد قبل أن يُعفى التأخير أو الانصراف المبكر'),
 }[t]);
 
 export const roleLabel = (r: string, tr: (en: string, ar: string) => string) =>
@@ -149,4 +151,5 @@ export const docLink = (t: ApprovalDocType): string => ({
   purchase_order: '/purchases', expense: '/finance?tab=expenses', vendor_bill: '/finance?tab=payables', vendor_payment: '/finance?tab=payables',
   invoice: '/finance?tab=invoices', credit_note: '/finance?tab=invoices', quotation: '/sales?tab=quotations', payroll_run: '/hr/payroll',
   document: '/documents', purchase_requisition: '/purchases/requisitions', leave_request: '/hr/leave',
+  attendance_permission: '/hr/attendance?tab=permissions',
 }[t]);

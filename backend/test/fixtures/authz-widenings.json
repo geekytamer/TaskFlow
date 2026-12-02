@@ -138,16 +138,33 @@
     "GET /vendor-bills/:id/pdf"
   ],
   "hr:attendance.read": [
+    "GET /companies/:companyId/attendance-permissions",
+    "GET /companies/:companyId/attendance-settings",
+    "GET /companies/:companyId/attendance/imports",
+    "GET /companies/:companyId/attendance/summary",
     "GET /companies/:companyId/hr/gratuity"
   ],
+  "hr:create": [
+    "POST /companies/:companyId/attendance-permissions",
+    "POST /companies/:companyId/attendance/import"
+  ],
   "hr:delete": [
+    "DELETE /attendance-permissions/:id",
     "DELETE /departments/:id",
     "DELETE /employees/:id",
     "DELETE /leave-requests/:id",
     "DELETE /leave-types/:id"
   ],
   "hr:hr.gratuity.read": [
-    "GET /companies/:companyId/attendance"
+    "GET /companies/:companyId/attendance",
+    "GET /companies/:companyId/attendance-permissions",
+    "GET /companies/:companyId/attendance-settings",
+    "GET /companies/:companyId/attendance/imports",
+    "GET /companies/:companyId/attendance/summary"
+  ],
+  "hr:write": [
+    "PUT /attendance-permissions/:id/status",
+    "PUT /companies/:companyId/attendance-settings"
   ],
   "inventory:create": [
     "PATCH /deliveries/:id/status",

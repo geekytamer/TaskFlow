@@ -40,6 +40,7 @@ import { CompanyLabel } from '@/modules/groups/components/company-cell';
 import { MissingCompanies } from '@/modules/groups/components/missing-companies';
 import { useCompanyAccess } from '@/modules/groups/hooks/use-company-access';
 import { mergeMissing, openCompanies } from '../lib/open-companies';
+import { attendanceFormOf, attendancePayload, EmployeeAttendanceFields, type AttendanceForm } from './employee-attendance-fields';
 
 const EMPLOYMENT_TYPES: EmploymentType[] = ['Full-time', 'Part-time', 'Contractor', 'Intern'];
 const STATUSES: EmployeeStatus[] = ['Active', 'On Leave', 'Terminated'];
@@ -150,11 +151,13 @@ export function EmployeesPage() {
   const managerName = (id?: string) => displayName(employees.find((e) => e.id === id), language) || '—';
 
   const pickTarget = (ids: string[]) => setTargetCompanyId((cur) => (ids.includes(cur) ? cur : ids[0] ?? ''));
-  const openCreate = () => { pickTarget(createIds); setEditing(null); setForm(emptyForm()); setNames(namesOf(null)); setDialogOpen(true); };
+  const [attendanceForm, setAttendanceForm] = React.useState<AttendanceForm>(() => attendanceFormOf(null));
+  const openCreate = () => { pickTarget(createIds); setEditing(null); setForm(emptyForm()); setAttendanceForm(attendanceFormOf(null)); setNames(namesOf(null)); setDialogOpen(true); };
   const openEdit = (e: Employee) => {
     setTargetCompanyId(e.companyId);
     setEditing(e);
     setNames(namesOf(e));
+    setAttendanceForm(attendanceFormOf(e));
     setForm({
       email: e.email ?? '', phone: e.phone ?? '', jobTitle: e.jobTitle ?? '',
       departmentId: e.departmentId ?? '', managerId: e.managerId ?? '',
@@ -206,6 +209,7 @@ export function EmployeesPage() {
       hireDate: form.hireDate || undefined,
       annualLeaveAllowance: Number(form.annualLeaveAllowance || 0),
       notes: form.notes.trim() || undefined,
+      ...attendancePayload(attendanceForm),
       ...(salaryGroup.editable ? {
         basicSalary: Number(form.basicSalary || 0),
         allowances: Number(form.allowances || 0),
@@ -459,6 +463,8 @@ export function EmployeesPage() {
               <Label>{tr('Notes', 'ملاحظات')}</Label>
               <Textarea value={form.notes} onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))} />
             </div>
+
+            <EmployeeAttendanceFields value={attendanceForm} onChange={setAttendanceForm} />
 
             <div className="sm:col-span-2 mt-1 border-t pt-3">
               <p className="text-sm font-semibold text-muted-foreground">{tr('Payroll', 'الرواتب')}</p>

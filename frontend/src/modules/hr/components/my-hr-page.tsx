@@ -16,11 +16,13 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { useI18n } from '@/context/i18n-context';
 import {
-  getMyAttendance, getMyPayslips,
-  type AttendanceStatus, type MyAttendanceRecord, type MyPayslipsRecord, type PayrollRunStatus,
+  getMyAttendanceSummary, getMyPayslips,
+  type MyMonthRecord, type MyPayslipsRecord, type PayrollRunStatus,
 } from '@/services/hrService';
 import { MyLeaveCard } from './my-leave-card';
-import { attendanceTotals, monthRange } from '../lib/my-hr';
+import { MyPermissionsCard } from './my-permissions-card';
+import { DayRows } from './attendance-days';
+import { hm } from '../lib/attendance-month';
 
 const money = (n: number) => n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
@@ -28,7 +30,8 @@ export function MyHrPage() {
   const { language } = useI18n();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
   const [month, setMonth] = React.useState(() => new Date().toISOString().slice(0, 7));
-  const [attendance, setAttendance] = React.useState<MyAttendanceRecord[] | null>(null);
+  const [attendance, setAttendance] = React.useState<MyMonthRecord[] | null>(null);
+  const [version, setVersion] = React.useState(0);
   const [payslips, setPayslips] = React.useState<MyPayslipsRecord[] | null>(null);
   const [failed, setFailed] = React.useState(false);
 
@@ -39,18 +42,11 @@ export function MyHrPage() {
   }, []);
   React.useEffect(() => {
     let active = true;
-    getMyAttendance(monthRange(month))
+    getMyAttendanceSummary(month)
       .then((r) => { if (active) setAttendance(r.records); })
       .catch(() => { if (active) { setAttendance([]); setFailed(true); } });
     return () => { active = false; };
-  }, [month]);
-
-  const statusLabel: Record<AttendanceStatus, string> = {
-    present: tr('Present', 'حاضر'),
-    absent: tr('Absent', 'غائب'),
-    leave: tr('Leave', 'إجازة'),
-    holiday: tr('Holiday', 'عطلة'),
-  };
+  }, [month, version]);
   const runLabel: Record<PayrollRunStatus, string> = { draft: tr('Draft', 'مسودة'), approved: tr('Approved', 'معتمد'), paid: tr('Paid', 'مدفوع') };
   const loading = attendance === null || payslips === null;
   // The same linked records answer every card: none means HR has not linked the login yet.
@@ -72,14 +68,15 @@ export function MyHrPage() {
         </div>
       )}
 
-      <MyLeaveCard />
+      <MyLeaveCard onChanged={() => setVersion((v) => v + 1)} />
+      <MyPermissionsCard onChanged={() => setVersion((v) => v + 1)} />
 
       {!unlinked && (
         <Card>
           <CardHeader className="flex flex-row flex-wrap items-end justify-between gap-3 space-y-0 pb-3">
             <div>
               <CardTitle className="text-base">{tr('My attendance', 'حضوري')}</CardTitle>
-              <CardDescription>{tr('As recorded by HR.', 'كما سجّلته الموارد البشرية.')}</CardDescription>
+              <CardDescription>{tr('From the fingerprint device and HR’s records, with your approved leave and permissions.', 'من جهاز البصمة وسجلات الموارد البشرية، مع إجازاتك واستئذاناتك المعتمدة.')}</CardDescription>
             </div>
             <div className="grid gap-1">
               <Label htmlFor="my-attendance-month" className="text-xs">{tr('Month', 'الشهر')}</Label>
@@ -88,42 +85,27 @@ export function MyHrPage() {
           </CardHeader>
           <CardContent className="space-y-4">
             {attendance === null ? <Skeleton className="h-24 w-full" /> : attendance.map((r) => {
-              const totals = attendanceTotals(r.days);
+              const t = r.totals;
               return (
                 <div key={r.employeeId} className="space-y-2">
                   <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
-                    <span className="text-muted-foreground">{tr('Registered in', 'مسجّل في')} <span className="font-medium text-foreground">{r.companyName}</span></span>
-                    <span className="flex flex-wrap gap-3 tabular-nums">
-                      <span>{statusLabel.present}: <b>{totals.present}</b></span>
-                      <span>{statusLabel.absent}: <b>{totals.absent}</b></span>
-                      <span>{statusLabel.leave}: <b>{totals.leave}</b></span>
-                      <span>{tr('Hours', 'الساعات')}: <b>{totals.hours}</b></span>
+                    <span className="text-muted-foreground">
+                      {tr('Registered in', 'مسجّل في')} <span className="font-medium text-foreground">{r.companyName}</span>
+                      {r.schedule && <span> · {r.schedule.start}–{r.schedule.end}</span>}
+                      {r.mode === 'field' && <span> · {tr('Field staff', 'ميداني')}</span>}
                     </span>
+                    {t && (
+                      <span className="flex flex-wrap gap-3 tabular-nums">
+                        <span>{tr('Present', 'حاضر')}: <b>{t.present}</b>/{t.workDays}</span>
+                        <span>{tr('Absent', 'غائب')}: <b>{t.absent}</b></span>
+                        <span>{tr('Leave', 'إجازة')}: <b>{t.leave}</b></span>
+                        <span>{tr('Late', 'تأخير')}: <b>{t.lateDays}</b>{t.lateMinutes ? ` (${hm(t.lateMinutes)})` : ''}</span>
+                        <span>{tr('Early', 'انصراف مبكر')}: <b>{t.earlyDays}</b>{t.earlyMinutes ? ` (${hm(t.earlyMinutes)})` : ''}</span>
+                        {t.excusedDays > 0 && <span>{tr('Excused', 'معفى')}: <b>{t.excusedDays}</b></span>}
+                      </span>
+                    )}
                   </div>
-                  {r.days.length === 0 ? (
-                    <p className="rounded-md border border-dashed py-4 text-center text-sm text-muted-foreground">{tr('Nothing recorded this month.', 'لا شيء مسجّل هذا الشهر.')}</p>
-                  ) : (
-                    <div className="rounded-md border">
-                      <Table>
-                        <TableHeader>
-                          <TableRow>
-                            <TableHead>{tr('Date', 'التاريخ')}</TableHead>
-                            <TableHead>{tr('Status', 'الحالة')}</TableHead>
-                            <TableHead className="text-end">{tr('Hours', 'الساعات')}</TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {r.days.map((d) => (
-                            <TableRow key={d.id}>
-                              <TableCell className="tabular-nums">{new Date(`${d.date}T00:00:00`).toLocaleDateString()}</TableCell>
-                              <TableCell>{statusLabel[d.status] ?? d.status}{d.note ? <span className="block text-xs text-muted-foreground">{d.note}</span> : null}</TableCell>
-                              <TableCell className="text-end tabular-nums">{d.status === 'present' ? d.hours : '—'}</TableCell>
-                            </TableRow>
-                          ))}
-                        </TableBody>
-                      </Table>
-                    </div>
-                  )}
+                  <DayRows days={r.days} />
                 </div>
               );
             })}

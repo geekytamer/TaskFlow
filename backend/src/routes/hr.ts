@@ -1,4 +1,8 @@
 import { WpsDataError } from '../hr/wps';
+import { parseTime, parseWorkDays } from '../hr/attendance-book';
+import { datesBetween } from '../hr/attendance-calc';
+import { readDeviceReport } from '../hr/device-report';
+import { XlsError } from '../hr/xls';
 import { subtreeIds, topOf } from '../companies/tree';
 import type { Employee, PayrollRun } from '../types';
 import { HttpError, canAccessCompany } from '../http';
@@ -78,6 +82,33 @@ export function registerHrRoutes(app: Express, ctx: RouteContext): void {
     for (const field of ['salary', 'personal_ids', 'bank_details'] as const) requireFieldEdit(req, companyId, field);
   };
 
+  /**
+   * How the person's attendance is taken, checked: fingerprint or field, the
+   * device number (one person per number in a company), and their own hours
+   * (empty = the company's).
+   */
+  const checkAttendanceFields = (companyId: string, body: Record<string, unknown>, employeeId?: string) => {
+    const out: Record<string, unknown> = {};
+    if (body.attendanceMode !== undefined) out.attendanceMode = enumValue(body.attendanceMode, 'attendanceMode', ['biometric', 'field']);
+    if (body.deviceId !== undefined) {
+      const id = body.deviceId === null ? '' : String(body.deviceId).trim();
+      if (id.length > 32) throw new HttpError(400, 'The device number is 32 characters at most.');
+      const holder = id ? store.listEmployees(companyId).find((e) => e.deviceId === id && e.id !== employeeId) : undefined;
+      if (holder) throw new HttpError(409, `Device number ${id} is already ${holder.name}'s.`, { code: 'DEVICE_ID_TAKEN' });
+      out.deviceId = id || undefined;
+    }
+    if (body.workDays !== undefined) out.workDays = body.workDays === null || (Array.isArray(body.workDays) && !body.workDays.length) ? undefined : parseWorkDays(body.workDays);
+    for (const key of ['workStart', 'workEnd'] as const) {
+      if (body[key] !== undefined) out[key] = body[key] === null || body[key] === '' ? undefined : parseTime(body[key], key);
+    }
+    if (body.breakMinutes !== undefined) {
+      const n = body.breakMinutes === null || body.breakMinutes === '' ? undefined : Number(body.breakMinutes);
+      if (n !== undefined && (!Number.isInteger(n) || n < 0 || n > 240)) throw new HttpError(400, 'breakMinutes is a whole number of minutes from 0 to 240.');
+      out.breakMinutes = n;
+    }
+    return out;
+  };
+
   app.get('/companies/:companyId/employees', authMiddleware, handler((req, res) => {
     requireCompanyAccess(req, req.params.companyId);
     // The old PAYROLL_PAY_READ was asked here: payroll off hides pay (moduleLock).
@@ -92,7 +123,8 @@ export function registerHrRoutes(app: Express, ctx: RouteContext): void {
     if (!name) throw new HttpError(400, 'Employee name is required.');
     requireFieldEdits(req, req.params.companyId, 'employee', req.body, 'create');
     requireUserLink(req, req.params.companyId, req.body);
-    res.status(201).json(employeeFor(req, store.createEmployee({ ...req.body, ...sides, companyId: req.params.companyId, name })));
+    const attendance = checkAttendanceFields(req.params.companyId, body);
+    res.status(201).json(employeeFor(req, store.createEmployee({ ...req.body, ...attendance, ...sides, companyId: req.params.companyId, name })));
   }));
   app.get('/employees/:id', authMiddleware, handler((req, res) => {
     const employee = store.getEmployeeById(req.params.id);
@@ -107,7 +139,7 @@ export function registerHrRoutes(app: Express, ctx: RouteContext): void {
     requireFieldEdits(req, employee.companyId, 'employee', req.body, employee);
     requireUserLink(req, employee.companyId, req.body, employee);
     const body = asRecord(req.body ?? {}, 'body');
-    const changes = { ...body, ...parseNameSides(body) };
+    const changes = { ...body, ...checkAttendanceFields(employee.companyId, body, employee.id), ...parseNameSides(body) };
     if (changes.nameAr === undefined) delete changes.nameAr;
     if (changes.nameEn === undefined) delete changes.nameEn;
     requireNamesLeft(changes, employee);
@@ -155,6 +187,105 @@ export function registerHrRoutes(app: Express, ctx: RouteContext): void {
     if (!record) throw new HttpError(404, 'Attendance record not found.');
     requireCompanyRoles(req, record.companyId, companyManagementRoles);
     store.deleteAttendance(req.params.id);
+    res.status(204).end();
+  }));
+
+  // ─── Fingerprint attendance: rules, device reports, the month worked out ──
+  const isoDay = (value: unknown, fallback: string) => {
+    const day = optionalString(value);
+    if (day === undefined) return fallback;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(Date.parse(day))) throw new HttpError(400, 'Dates are YYYY-MM-DD.');
+    return day;
+  };
+  /** A range from ?month=YYYY-MM or ?from&to (this month by default), never longer than a year. */
+  const rangeOf = (query: Record<string, unknown>) => {
+    const month = optionalString(query.month);
+    if (month !== undefined) {
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new HttpError(400, 'month is YYYY-MM.');
+      const [y, m] = month.split('-').map(Number);
+      return { from: `${month}-01`, to: `${month}-${String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, '0')}` };
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    const to = isoDay(query.to, today);
+    const from = isoDay(query.from, `${to.slice(0, 7)}-01`);
+    if (from > to) throw new HttpError(400, 'The start is after the end.');
+    if (datesBetween(from, to).length > 366) throw new HttpError(400, 'Ask for a year at most.');
+    return { from, to };
+  };
+
+  app.get('/companies/:companyId/attendance-settings', authMiddleware, handler((req, res) => {
+    requireCompanyRoles(req, req.params.companyId, companyManagementRoles);
+    res.json(store.attendanceBook.rules(req.params.companyId));
+  }));
+  app.put('/companies/:companyId/attendance-settings', authMiddleware, handler((req, res) => {
+    requireCompanyRoles(req, req.params.companyId, companyManagementRoles);
+    res.json(store.attendanceBook.setRules(req.params.companyId, asRecord(req.body, 'body')));
+  }));
+  app.post('/companies/:companyId/attendance/import', authMiddleware, handler((req, res) => {
+    requireCompanyRoles(req, req.params.companyId, companyManagementRoles);
+    const body = asRecord(req.body, 'body');
+    const file = typeof body.file === 'string' ? Buffer.from(body.file.replace(/^data:[^,]*,/, ''), 'base64') : null;
+    if (!file || !file.length) throw new HttpError(400, 'Attach the device report (.xls).');
+    let link: Record<string, string> | undefined;
+    if (body.link !== undefined) {
+      const raw = asRecord(body.link, 'link');
+      link = Object.fromEntries(Object.entries(raw).map(([deviceId, employeeId]) => [String(deviceId).trim(), requiredString(employeeId, 'link')]));
+    }
+    let report;
+    try { report = readDeviceReport(file); }
+    catch (error) {
+      if (error instanceof XlsError) throw new HttpError(400, error.message, { code: 'DEVICE_FILE' });
+      throw new HttpError(400, 'This file could not be read as a device report.', { code: 'DEVICE_FILE' });
+    }
+    res.json(store.attendanceBook.importReport(req.params.companyId, report, {
+      dryRun: body.dryRun !== false, link, fileName: optionalString(body.fileName), actorName: req.user?.name,
+    }));
+  }));
+  app.get('/companies/:companyId/attendance/imports', authMiddleware, handler((req, res) => {
+    requireCompanyRoles(req, req.params.companyId, companyManagementRoles);
+    res.json(store.attendanceBook.imports(req.params.companyId));
+  }));
+  app.get('/companies/:companyId/attendance/summary', authMiddleware, handler((req, res) => {
+    requireCompanyRoles(req, req.params.companyId, companyManagementRoles);
+    const { from, to } = rangeOf(req.query as Record<string, unknown>);
+    res.json(store.attendanceBook.summary(req.params.companyId, from, to, optionalString(req.query.employeeId)));
+  }));
+
+  // Permissions to arrive late or leave early, recorded by HR for someone.
+  app.get('/companies/:companyId/attendance-permissions', authMiddleware, handler((req, res) => {
+    requireCompanyRoles(req, req.params.companyId, companyManagementRoles);
+    res.json(store.listAttendancePermissions(req.params.companyId, {
+      employeeId: optionalString(req.query.employeeId),
+      status: optionalString(req.query.status),
+      from: optionalString(req.query.from),
+      to: optionalString(req.query.to),
+    }));
+  }));
+  const permissionInput = (body: Record<string, unknown>) => ({
+    date: requiredString(body.date, 'date'),
+    kind: enumValue(body.kind, 'kind', ['late', 'early']) as 'late' | 'early',
+    time: requiredString(body.time, 'time'),
+    reason: optionalString(body.reason) ?? null,
+  });
+  app.post('/companies/:companyId/attendance-permissions', authMiddleware, handler((req, res) => {
+    requireCompanyRoles(req, req.params.companyId, companyManagementRoles);
+    const body = asRecord(req.body, 'body');
+    res.status(201).json(withActor(req, () => store.createAttendancePermission({
+      companyId: req.params.companyId, employeeId: requiredString(body.employeeId, 'employeeId'), ...permissionInput(body),
+    })));
+  }));
+  app.put('/attendance-permissions/:id/status', authMiddleware, handler((req, res) => {
+    const permission = store.getAttendancePermissionById(req.params.id);
+    if (!permission) throw new HttpError(404, 'Permission not found.');
+    requireCompanyRoles(req, permission.companyId, companyManagementRoles);
+    const status = enumValue(req.body?.status, 'status', ['Pending', 'Approved', 'Rejected', 'Cancelled']) as any;
+    res.json(withActor(req, () => store.setAttendancePermissionStatus(req.params.id, status, { userId: req.user?.id, name: req.user?.name }, optionalString(req.body?.reviewNote))));
+  }));
+  app.delete('/attendance-permissions/:id', authMiddleware, handler((req, res) => {
+    const permission = store.getAttendancePermissionById(req.params.id);
+    if (!permission) throw new HttpError(404, 'Permission not found.');
+    requireCompanyRoles(req, permission.companyId, companyManagementRoles);
+    store.deleteAttendancePermission(req.params.id);
     res.status(204).end();
   }));
 
@@ -269,12 +400,6 @@ export function registerHrRoutes(app: Express, ctx: RouteContext): void {
 
   // ─── My attendance and payslips: the same records, read only ───────────────
   const recordView = (e: Employee) => ({ employeeId: e.id, name: e.name, companyId: e.companyId, companyName: store.getCompanyById(e.companyId)?.name ?? '' });
-  const isoDay = (value: unknown, fallback: string) => {
-    const day = optionalString(value);
-    if (day === undefined) return fallback;
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new HttpError(400, 'Dates are YYYY-MM-DD.');
-    return day;
-  };
   app.get('/me/attendance', authMiddleware, handler((req, res) => {
     // This month by default; a range never longer than a year.
     const today = new Date().toISOString().slice(0, 10);
@@ -302,6 +427,37 @@ export function registerHrRoutes(app: Express, ctx: RouteContext): void {
           .map(({ id, runId, period, status, basic, allowances, deductions, net }) => ({ id, runId, period, status, basic, allowances, deductions, net })),
       })),
     });
+  }));
+
+  // My month worked out, and my permissions to be late or leave early.
+  app.get('/me/attendance-summary', authMiddleware, handler((req, res) => {
+    const { from, to } = rangeOf(req.query as Record<string, unknown>);
+    res.json({
+      from,
+      to,
+      records: myRecords(req).map((e) => {
+        const summary = store.attendanceBook.summary(e.companyId, from, to, e.id);
+        const person = summary.people[0];
+        return { ...recordView(e), mode: person?.mode ?? 'biometric', schedule: person?.schedule, totals: person?.totals, days: person?.days ?? [] };
+      }),
+    });
+  }));
+  app.get('/me/attendance-permissions', authMiddleware, handler((req, res) => {
+    res.json({
+      records: myRecords(req).map((e) => ({ ...recordView(e), permissions: store.listAttendancePermissions(e.companyId, { employeeId: e.id }).slice(0, 100) })),
+    });
+  }));
+  app.post('/me/attendance-permissions', authMiddleware, handler((req, res) => {
+    const body = asRecord(req.body, 'body');
+    const record = myRecord(req, body.employeeId);
+    res.status(201).json(withActor(req, () => store.createAttendancePermission({ companyId: record.companyId, employeeId: record.id, ...permissionInput(body) })));
+  }));
+  app.post('/me/attendance-permissions/:id/cancel', authMiddleware, handler((req, res) => {
+    const permission = store.getAttendancePermissionById(req.params.id);
+    const mine = permission ? myRecords(req).some((e) => e.id === permission.employeeId) : false;
+    if (!permission || !mine) throw new HttpError(404, 'This is not one of your permissions.');
+    if (permission.status !== 'Pending') throw new HttpError(409, 'Only a permission still waiting can be cancelled.');
+    res.json(withActor(req, () => store.setAttendancePermissionStatus(permission.id, 'Cancelled', { userId: req.user?.id, name: req.user?.name })));
   }));
 
   app.get('/companies/:companyId/leave-types', authMiddleware, handler((req, res) => {

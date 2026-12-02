@@ -2376,6 +2376,15 @@ export interface Employee {
   /** Identity document WPS files carry: Omani Civil ID (also resident cards) or passport. */
   idType?: 'civil_id' | 'passport';
   idNumber?: string;
+  /** How attendance is taken: fingerprint (default) or field staff, present on every working day. */
+  attendanceMode?: 'biometric' | 'field';
+  /** The person's number on the fingerprint device. */
+  deviceId?: string;
+  /** Own working hours; empty means the company's. Weekdays 0 = Sunday. */
+  workDays?: number[];
+  workStart?: string;
+  workEnd?: string;
+  breakMinutes?: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -2417,7 +2426,34 @@ export interface AttendanceRecord {
   status: AttendanceStatus;
   hours: number;
   note?: string;
+  /** From the fingerprint device: first and last punch of the day and how many there were. */
+  firstIn?: string;
+  lastOut?: string;
+  punchCount?: number;
+  /** 'device' when imported from the fingerprint report; 'manual' (or older records: none) by hand. */
+  source?: 'device' | 'manual';
   createdAt: Date;
+}
+
+export type AttendancePermissionStatus = 'Pending' | 'Approved' | 'Rejected' | 'Cancelled';
+
+/** Leave to arrive late or go early on one day ("permission"); approved, it is not counted against the person. */
+export interface AttendancePermission {
+  id: string;
+  companyId: string;
+  employeeId: string;
+  date: string;
+  kind: 'late' | 'early';
+  /** Late: arriving by this time. Early: leaving from this time. "HH:MM". */
+  time: string;
+  reason?: string;
+  status: AttendancePermissionStatus;
+  reviewedByUserId?: string;
+  reviewedByName?: string;
+  reviewedAt?: Date;
+  reviewNote?: string;
+  createdAt: Date;
+  updatedAt: Date;
 }
 
 export interface LeaveType {
