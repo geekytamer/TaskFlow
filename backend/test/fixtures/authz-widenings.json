@@ -337,6 +337,7 @@
     "DELETE /vendor-bills/:id"
   ],
   "vendor-bills:pay": [
+    "GET /vendor-bills/:id/payee",
     "POST /companies/:companyId/intercompany/match-payment"
   ],
   "vendor-bills:read": [

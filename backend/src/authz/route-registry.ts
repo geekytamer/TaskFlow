@@ -281,6 +281,7 @@ export const ROUTES: readonly RouteDecl[] = [
   { method: 'POST', path: '/companies/:companyId/finance/vendor-bills', permission: 'vendor-bills.create', legacyRoles: MGMT },
   { method: 'PATCH', path: '/vendor-bills/:id/status', permission: 'vendor-bills.edit', legacyRoles: MGMT },
   { method: 'PUT', path: '/vendor-bills/:id', permission: 'vendor-bills.edit', legacyRoles: MGMT },
+  { method: 'GET', path: '/vendor-bills/:id/payee', permission: 'vendor-bills.pay', legacyRoles: MGMT },
   { method: 'GET', path: '/vendor-bills/:id/payments', permission: 'vendor-bills.pay', legacyRoles: MGMT },
   { method: 'POST', path: '/vendor-bills/:id/payments', permission: 'vendor-bills.pay', legacyRoles: MGMT },
   { method: 'DELETE', path: '/vendor-bills/:id/payments/:paymentId', permission: 'vendor-bills.delete', legacyRoles: MGMT },

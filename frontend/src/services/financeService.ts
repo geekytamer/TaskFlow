@@ -1191,6 +1191,14 @@ export interface VendorBillPaymentInput {
   paidAt?: Date;
 }
 
+/** Who a vendor bill pays and their payment details (hidden without payout_details). */
+export interface VendorBillPayee {
+  contact: { id: string; name: string; payoutAccounts?: import('./contactService').PayoutAccount[] } | null;
+}
+export async function getVendorBillPayee(billId: string): Promise<VendorBillPayee> {
+  return apiFetch<VendorBillPayee>(`/vendor-bills/${billId}/payee`);
+}
+
 export async function getVendorBillPayments(billId: string): Promise<VendorBillPayment[]> {
   const payments = await apiFetch<VendorBillPayment[]>(`/vendor-bills/${billId}/payments`);
   return payments.map(mapVendorBillPayment);
