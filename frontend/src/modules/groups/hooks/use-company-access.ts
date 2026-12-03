@@ -10,6 +10,7 @@ import * as React from 'react';
 import { useCompany } from '@/context/company-context';
 import { useCompanyScope } from '@/context/company-scope-context';
 import { usePermissions } from '@/context/permissions-context';
+import { subtree } from '@/lib/company-tree';
 import { ApiError, DATA_CHANGED_EVENT, getStoredToken, type DataChangedDetail } from '@/lib/api-client';
 import { AUTHZ_TOPICS, isAuthzChange } from '@/lib/authz-change';
 import { LIVE_EVENT, type LiveDetail } from '@/lib/live';
@@ -52,10 +53,12 @@ export interface TreeAccess {
 }
 
 /** Asked for the whole tree, so narrowing or widening the filter answers at once. */
-export function useTreeAccess(enabled: boolean): TreeAccess {
+export function useTreeAccess(enabled: boolean, withSeparate = false): TreeAccess {
   const { treeCompanyIds } = useCompanyScope();
-  const { companies } = useCompany();
-  const key = enabled ? treeCompanyIds.join(',') : '';
+  const { companies, selectedCompany } = useCompany();
+  // A page that shows the separate companies too (papers) asks about them as well.
+  const ids = withSeparate && selectedCompany ? subtree(companies, selectedCompany.id) : treeCompanyIds;
+  const key = enabled ? ids.join(',') : '';
   const [known, setKnown] = React.useState<Known>({});
   const [gaveUp, setGaveUp] = React.useState(false);
   const [attempt, setAttempt] = React.useState(0);
