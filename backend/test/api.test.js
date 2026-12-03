@@ -1305,6 +1305,7 @@ test('health endpoint reports status and applied migrations', async () => {
     '181_group_links',
     '182_attendance_device',
     '183_employee_files_pay_deductions',
+    '184_separate_company',
   ]);
 });
 

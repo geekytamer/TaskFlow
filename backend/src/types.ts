@@ -29,6 +29,8 @@ export interface Company {
   parentCompanyId?: string;
   /** A group with no register or bank of its own (companies/umbrella.ts). */
   isUmbrella?: boolean;
+  /** In a group, but its work (tasks, finance, sales...) stays its own: spec 2026-12-03. */
+  keepsSeparate?: boolean;
 }
 
 export interface CompanyBranding {

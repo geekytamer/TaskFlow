@@ -13,10 +13,12 @@
 import * as React from 'react';
 import { usePathname } from 'next/navigation';
 import { useCompany } from '@/context/company-context';
-import { isGroupCompany, requestCompanyIds, scopeCompanyIds, subtree, type CompanyScope } from '@/lib/company-tree';
+import { isGroupCompany, requestCompanyIds, scopeCompanyIds, sharedSubtree, subtree, type CompanyScope } from '@/lib/company-tree';
 import { sectionOf } from '@/lib/company-section';
 
 const SCOPE_KEY = 'taskflow_scope_';
+/** Sections where a company that keeps its own work still shows with its group. */
+const SHARED_WITH_SEPARATE = new Set(['hr']);
 const FILTER_KEY = 'taskflow_scope_filter_';
 
 interface CompanyScopeContextType {
@@ -36,6 +38,11 @@ interface CompanyScopeContextType {
   requestIds: string[];
   /** The selected company and everything under it that this person can see. */
   treeCompanyIds: string[];
+  /**
+   * Like companyIds, with the companies that keep their own work too: for what
+   * such a company shares with its group (its papers).
+   */
+  companyIdsWithSeparate: string[];
   /** The company filter; empty = the whole tree. */
   filter: string[];
   setFilter: (companyIds: string[]) => void;
@@ -85,7 +92,9 @@ export function CompanyScopeProvider({ children }: { children: React.ReactNode }
 
   const value = React.useMemo<CompanyScopeContextType>(() => {
     const isGroup = Boolean(selectedId) && isGroupCompany(companies, selectedId!);
-    const treeCompanyIds = selectedId ? subtree(companies, selectedId) : [];
+    // A company that keeps its own work shows with its group in HR only (spec 2026-12-03).
+    const withSeparate = SHARED_WITH_SEPARATE.has(section);
+    const treeCompanyIds = selectedId ? (withSeparate ? subtree(companies, selectedId) : sharedSubtree(companies, selectedId)) : [];
     const names = new Map(companies.map((c) => [c.id, c.name]));
     // A remembered company that left the tree, or that I lost, is forgotten.
     const liveFilter = filter.filter((id) => treeCompanyIds.includes(id));
@@ -105,7 +114,8 @@ export function CompanyScopeProvider({ children }: { children: React.ReactNode }
         choose(key, { filter: ids }, { scope, filter });
         write(`${FILTER_KEY}${key}`, ids.join(','));
       },
-      companyIds: selectedId ? scopeCompanyIds(companies, selectedId, scope, liveFilter) : [],
+      companyIds: selectedId ? scopeCompanyIds(companies, selectedId, scope, liveFilter, withSeparate) : [],
+      companyIdsWithSeparate: selectedId ? scopeCompanyIds(companies, selectedId, scope, filter, true) : [],
       requestIds: selectedId ? requestCompanyIds(companies, selectedId, scope, liveFilter) : [],
       treeCompanyIds,
       filter: liveFilter,
@@ -123,7 +133,7 @@ export function useCompanyScope(): CompanyScopeContextType {
     // Above the provider (the login screen): one company, no scope.
     return {
       locked: false, isGroup: false, inTree: false, section: 'home', scope: 'self', setScope: () => {},
-      companyIds: [], requestIds: [], treeCompanyIds: [], filter: [], setFilter: () => {}, companyName: (id) => id,
+      companyIds: [], companyIdsWithSeparate: [], requestIds: [], treeCompanyIds: [], filter: [], setFilter: () => {}, companyName: (id) => id,
     };
   }
   return context;

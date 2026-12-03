@@ -40,7 +40,7 @@ import { createUser, updateUser } from '@/services/userService';
 import Link from 'next/link';
 import type { Position, User, UserRole } from '@/lib/types';
 import { MultiSelect, type MultiSelectItem } from '@/components/ui/multi-select';
-import { subtree } from '@/lib/company-tree';
+import { sharedSubtree } from '@/lib/company-tree';
 import { Building, BadgeDollarSign } from 'lucide-react';
 import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
@@ -165,7 +165,7 @@ export function AddUserSheet({
    */
   const groupScope = isEditMode && userToEdit?.workScope?.kind === 'group' ? userToEdit.workScope : null;
   const groupCompanyIds = React.useMemo(
-    () => new Set(groupScope ? subtree(companies, groupScope.groupId) : []),
+    () => new Set(groupScope ? sharedSubtree(companies, groupScope.groupId) : []),
     [companies, groupScope],
   );
   const groupName = groupScope ? companies.find((c) => c.id === groupScope.groupId)?.name ?? '' : '';

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isGroupCompany, requestCompanyIds, scopeCompanyIds, subtree, treeOrder } from './company-tree';
+import { isGroupCompany, requestCompanyIds, scopeCompanyIds, subtree, sharedSubtree, treeOrder } from './company-tree';
 
 const companies = [
   { id: 'g' },
@@ -55,4 +55,18 @@ test('the whole group is asked for without a list, so the server can name what I
   assert.deepEqual(requestCompanyIds(companies, 'g', 'tree', ['gone']), [], 'a stale filter is the whole group');
   assert.deepEqual(requestCompanyIds(companies, 'g', 'tree', ['b']), ['b']);
   assert.deepEqual(requestCompanyIds(companies, 'g', 'self', ['b']), ['g']);
+});
+
+test('a company that keeps its own work stays out of the group pages, except where asked', () => {
+  const companies = [
+    { id: 'g' },
+    { id: 'a', parentCompanyId: 'g' },
+    { id: 'peak', parentCompanyId: 'g', keepsSeparate: true },
+    { id: 'peak1', parentCompanyId: 'peak' },
+  ];
+  assert.deepEqual(sharedSubtree(companies, 'g'), ['g', 'a']);
+  assert.deepEqual(sharedSubtree(companies, 'peak'), ['peak', 'peak1'], 'opened on its own it is whole');
+  assert.deepEqual(scopeCompanyIds(companies, 'g', 'tree', []), ['g', 'a']);
+  assert.deepEqual(scopeCompanyIds(companies, 'g', 'tree', [], true), ['g', 'a', 'peak', 'peak1']);
+  assert.deepEqual(requestCompanyIds(companies, 'g', 'tree', ['peak']), []);
 });

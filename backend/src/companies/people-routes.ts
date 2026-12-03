@@ -28,7 +28,7 @@ export function registerGroupPeopleRoutes(
   };
   const treeOf = (groupId: string) => {
     if (!store.getCompanyById(groupId)) throw new HttpError(404, 'Company not found.');
-    return new Set(subtreeIds(store.companyTreeNodes(), groupId));
+    return new Set(store.sharedTreeIds(groupId));
   };
   const keepOne = (list: unknown[]) => {
     if (!list.length) throw new HttpError(400, 'A person keeps at least one company. Remove them from the company list instead.', { code: 'LAST_COMPANY' });
@@ -70,7 +70,7 @@ export function registerGroupPeopleRoutes(
     // Only companies this person can open: someone seen only through a company
     // they can't open stays out, like that company's name.
     const reachable = new Set(ctx.accessibleCompanyIds(req.user!));
-    const tree = subtreeIds(store.companyTreeNodes(), groupId).filter((id) => superAdmin || reachable.has(id));
+    const tree = store.sharedTreeIds(groupId).filter((id) => superAdmin || reachable.has(id));
     const inTree = new Set(tree);
     const companies = tree.map((id) => ({ id, name: store.getCompanyById(id)?.name ?? id }));
     const manageable = tree.filter((id) => superAdmin || allowsRule(req, id, 'USERS_WRITE'));

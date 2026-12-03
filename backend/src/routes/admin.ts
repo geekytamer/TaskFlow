@@ -202,6 +202,24 @@ export function registerAdminRoutes(app: Express, ctx: RouteContext, deps: Admin
     }),
   );
 
+  /**
+   * A company inside a group that keeps its own work (spec 2026-12-03): out of
+   * the group's shared work, staff and admins; still in its structure, papers,
+   * HR and dealings between companies. Group staff follow, as after a move.
+   */
+  app.put(
+    '/companies/:id/keeps-separate',
+    authMiddleware,
+    handler(async (req, res) => {
+      requireSuperAdmin(req);
+      const on = asRecord(req.body, 'body').keepsSeparate;
+      if (typeof on !== 'boolean') throw new HttpError(400, 'keepsSeparate must be true or false.');
+      const company = store.setCompanyKeepsSeparate(req.params.id, on, req.user!.id);
+      const notFollowed = await deps.followTreeMove(req, [deps.topOf(company.id)]);
+      res.json(notFollowed.length ? { ...store.getCompanyById(company.id), notFollowed } : store.getCompanyById(company.id));
+    }),
+  );
+
   app.put(
     '/companies/:id',
     authMiddleware,

@@ -30,7 +30,8 @@ const MAX_BYTES = 20 * 1024 * 1024;
 
 export function PapersPanel() {
   const { selectedCompany, companies } = useCompany();
-  const { inTree, companyIds, companyName } = useCompanyScope();
+  // A company that keeps its own work still shows its papers with its group.
+  const { inTree, companyIdsWithSeparate: companyIds, companyName } = useCompanyScope();
   const { language } = useI18n();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
   const { toast } = useToast();

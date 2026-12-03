@@ -25,6 +25,14 @@ export async function createCompany(companyData: Omit<Company, 'id'>): Promise<C
   });
 }
 
+/** A company inside a group that keeps its own work (super admin). */
+export async function setCompanyKeepsSeparate(companyId: string, keepsSeparate: boolean): Promise<Company> {
+  return apiFetch<Company>(`/companies/${companyId}/keeps-separate`, {
+    method: 'PUT',
+    body: JSON.stringify({ keepsSeparate }),
+  });
+}
+
 export async function updateCompany(
   companyId: string,
   companyData: Partial<Omit<Company, 'id'>>,

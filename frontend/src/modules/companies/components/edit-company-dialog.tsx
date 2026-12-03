@@ -15,7 +15,7 @@ import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { ImageUpload } from '@/components/ui/image-upload';
 import { useToast } from '@/hooks/use-toast';
-import { updateCompany } from '@/services/companyService';
+import { setCompanyKeepsSeparate, updateCompany } from '@/services/companyService';
 import type { Company } from '../types';
 import { CompanyMark } from './company-mark';
 import { useI18n } from '@/context/i18n-context';
@@ -38,6 +38,7 @@ export function EditCompanyDialog({
     legalName: '', taxNumber: '', registrationNumber: '', phone: '', email: '', city: '', country: '', taxDetails: '',
     disabledModules: [] as string[],
     isUmbrella: false,
+    keepsSeparate: false,
   });
   const [saving, setSaving] = React.useState(false);
   const { toast } = useToast();
@@ -65,6 +66,7 @@ export function EditCompanyDialog({
         taxDetails: company.taxDetails || '',
         disabledModules: company.disabledModules ?? [],
         isUmbrella: Boolean(company.isUmbrella),
+        keepsSeparate: Boolean(company.keepsSeparate),
       });
     }
   }, [company]);
@@ -73,7 +75,7 @@ export function EditCompanyDialog({
     if (!company || form.name.trim().length < 2) return;
     setSaving(true);
     try {
-      const updated = await updateCompany(company.id, {
+      let updated = await updateCompany(company.id, {
         name: form.name.trim(),
         website: form.website.trim(),
         address: form.address.trim(),
@@ -90,6 +92,9 @@ export function EditCompanyDialog({
         ...(isSuperAdmin ? { disabledModules: form.disabledModules } : {}),
         ...(isSuperAdmin && (topGroup || company.isUmbrella) ? { isUmbrella: form.isUmbrella } : {}),
       });
+      if (isSuperAdmin && company.parentCompanyId && form.keepsSeparate !== Boolean(company.keepsSeparate)) {
+        updated = await setCompanyKeepsSeparate(company.id, form.keepsSeparate);
+      }
       onSaved(updated);
       onOpenChange(false);
       toast({ title: t('companyEdit.updated') });
@@ -137,6 +142,20 @@ export function EditCompanyDialog({
                 </p>
               </div>
               <Switch id="company-umbrella" checked={form.isUmbrella} onCheckedChange={(isUmbrella) => setForm((c) => ({ ...c, isUmbrella }))} />
+            </div>
+          )}
+          {isSuperAdmin && company?.parentCompanyId && (
+            <div className="flex items-start justify-between gap-4 rounded-md border p-3">
+              <div className="space-y-1">
+                <Label htmlFor="company-separate">{tr('Keeps its own work', 'شركة منفصلة في المجموعة')}</Label>
+                <p className="text-xs text-muted-foreground">
+                  {tr(
+                    'Stays in the group with its papers, HR and dealings between companies, but its tasks, finance, quotations and contacts are not mixed with the group, and group staff don\'t work in it.',
+                    'تبقى في المجموعة بأوراقها ومواردها البشرية والتعامل بين الشركات، لكن مهامها وماليتها وعروض أسعارها وجهات اتصالها لا تختلط مع المجموعة، وموظفو المجموعة لا يعملون فيها.',
+                  )}
+                </p>
+              </div>
+              <Switch id="company-separate" checked={form.keepsSeparate} onCheckedChange={(keepsSeparate) => setForm((c) => ({ ...c, keepsSeparate }))} />
             </div>
           )}
           {isSuperAdmin && (
