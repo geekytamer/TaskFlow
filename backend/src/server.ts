@@ -3568,9 +3568,30 @@ export function createServer(options: CreateServerOptions = {}) {
     '/users/:id',
     authMiddleware,
     handler(async (req, res) => {
-      res.json(await updateUserFromRequest(req, req.params.id, req.body));
+      res.json(await updateUserFromRequest(req, req.params.id, keepGroupCompanies(req.params.id, req.body)));
     }),
   );
+
+  /**
+   * A person on a group scope works in every company of the group: the edit
+   * window may change their role in one, but leaving one out does not remove
+   * it. Ending the scope (Work scope) is how someone leaves the group.
+   */
+  const keepGroupCompanies = (userId: string, body: unknown) => {
+    const person = store.getUserById(userId);
+    const scope = person?.workScope;
+    const payload = body && typeof body === 'object' ? (body as Record<string, unknown>) : null;
+    if (!person || scope?.kind !== 'group' || !payload || !Array.isArray(payload.companyRoles)) return body;
+    const tree = new Set(subtreeIds(store.companyTreeNodes(), scope.groupId));
+    const sent = new Set(payload.companyRoles.map((r) => (r && typeof r === 'object' ? (r as { companyId?: unknown }).companyId : undefined)));
+    const current = person.companyRoles?.length
+      ? person.companyRoles
+      : person.companyIds.map((companyId) => ({ companyId, role: person.role, positionId: person.positionId }));
+    const kept = current.filter((r) => tree.has(r.companyId) && !sent.has(r.companyId));
+    if (!kept.length) return body;
+    const companyIds = Array.isArray(payload.companyIds) ? [...new Set([...payload.companyIds, ...kept.map((r) => r.companyId)])] : payload.companyIds;
+    return { ...payload, companyRoles: [...payload.companyRoles, ...kept], ...(companyIds !== undefined ? { companyIds } : {}) };
+  };
 
   /**
    * Brings a person's memberships in line with a group scope: the role in
@@ -3598,8 +3619,9 @@ export function createServer(options: CreateServerOptions = {}) {
         role: scope.role,
         prevRole: sameGroup ? before.role : undefined,
         given: sameGroup ? before.given : [],
-        // Set again by the super admin: the whole group, removals included.
+        // A move keeps removals; set again by the super admin: the whole group, removals included.
         left: sameGroup && opts.followingMove ? before.left : [],
+        restore: !opts.followingMove,
       }, subtreeIds(store.companyTreeNodes(), scope.groupId));
       roles = plan.next;
       saved = { kind: 'group', groupId: scope.groupId, role: scope.role, given: plan.given, left: plan.left };

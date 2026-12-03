@@ -25,10 +25,12 @@ export const SCOPE_ROLES: readonly UserRole[] = ['Admin', 'Manager', 'Employee',
  * - One the scope gave and someone removed is not added back (`left`).
  * - The role is added in each other group company the person lacks; what the
  *   scope gave in a company no longer in the group goes.
+ * - `restore` (the super admin sets the scope again): nothing counts as
+ *   removed, so every group company the person lacks comes back.
  */
 export function planGroupScope(
   current: readonly CompanyRoleAssignment[],
-  scope: { role: UserRole; prevRole?: UserRole; given: readonly string[]; left?: readonly string[] },
+  scope: { role: UserRole; prevRole?: UserRole; given: readonly string[]; left?: readonly string[]; restore?: boolean },
   treeIds: readonly string[],
 ): { next: CompanyRoleAssignment[]; given: string[]; left: string[] } {
   const inTree = new Set(treeIds);
@@ -44,7 +46,9 @@ export function planGroupScope(
     }
   }
   const held = new Set(current.map((e) => e.companyId));
-  const left = new Set([...(scope.left ?? []), ...scope.given.filter((id) => !held.has(id))].filter((id) => inTree.has(id)));
+  const left = scope.restore
+    ? new Set<string>()
+    : new Set([...(scope.left ?? []), ...scope.given.filter((id) => !held.has(id))].filter((id) => inTree.has(id)));
   const now = new Set(next.map((e) => e.companyId));
   for (const id of treeIds) {
     if (now.has(id) || left.has(id)) continue;

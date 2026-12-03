@@ -169,3 +169,44 @@ for (const engine of ['legacy', 'shadow', 'v2']) {
     assert.equal(rolesOf(store, p)[a.id], undefined);
   });
 }
+
+test('setting the scope again brings back what had gone; a move still does not', () => {
+  const current = [{ companyId: 'g', role: 'Employee' }];
+  const again = planGroupScope(current, { role: 'Employee', given: ['g', 'a', 'b'], left: ['b'], restore: true }, ['g', 'a', 'b']);
+  assert.deepEqual(again.next.map((x) => x.companyId), ['g', 'a', 'b']);
+  assert.deepEqual(again.given, ['g', 'a', 'b']);
+  assert.deepEqual(again.left, []);
+  const move = planGroupScope(current, { role: 'Employee', given: ['g', 'a', 'b'], left: ['b'] }, ['g', 'a', 'b']);
+  assert.deepEqual(move.next.map((x) => x.companyId), ['g']);
+});
+
+for (const engine of ['legacy', 'shadow', 'v2']) {
+  test(`the super admin setting the group again restores every company (${engine})`, async () => {
+    const { store, group, a, b, mk, call, root } = setup(engine);
+    const p = mk([]);
+    await call(root, 'put', `/users/${p.id}/work-scope`, { scope: { kind: 'group', groupId: group.id, role: 'Employee' } });
+    // Memberships lost some other way (e.g. an old save).
+    store.updateUser(p.id, { companyRoles: [{ companyId: group.id, role: 'Employee' }], companyIds: [group.id] });
+    const res = await call(root, 'put', `/users/${p.id}/work-scope`, { scope: { kind: 'group', groupId: group.id, role: 'Employee' } });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.deepEqual(rolesOf(store, p), { [group.id]: 'Employee', [a.id]: 'Employee', [b.id]: 'Employee' });
+    assert.deepEqual(store.getUserById(p.id).workScope.left, []);
+  });
+
+  test(`editing a group person never drops the group's companies (${engine})`, async () => {
+    const { store, group, a, b, out, mk, call, root } = setup(engine);
+    const p = mk([out]);
+    await call(root, 'put', `/users/${p.id}/work-scope`, { scope: { kind: 'group', groupId: group.id, role: 'Employee' } });
+    // The edit window sends only some companies, and a new role in one of them.
+    const res = await call(root, 'put', `/users/${p.id}`, { companyRoles: [{ companyId: out.id, role: 'Employee' }, { companyId: a.id, role: 'Manager' }] });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.deepEqual(rolesOf(store, p), { [out.id]: 'Employee', [a.id]: 'Manager', [group.id]: 'Employee', [b.id]: 'Employee' });
+    // Outside the group the edit still removes as before.
+    await call(root, 'put', `/users/${p.id}`, { companyRoles: [{ companyId: a.id, role: 'Manager' }] });
+    assert.equal(rolesOf(store, p)[out.id], undefined);
+    assert.equal(rolesOf(store, p)[b.id], 'Employee');
+    // Ending the scope (null) is still how someone leaves the group.
+    await call(root, 'put', `/users/${p.id}/work-scope`, { scope: null });
+    assert.deepEqual(rolesOf(store, p), { [a.id]: 'Manager' });
+  });
+}

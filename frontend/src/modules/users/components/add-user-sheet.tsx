@@ -40,6 +40,7 @@ import { createUser, updateUser } from '@/services/userService';
 import Link from 'next/link';
 import type { Position, User, UserRole } from '@/lib/types';
 import { MultiSelect, type MultiSelectItem } from '@/components/ui/multi-select';
+import { subtree } from '@/lib/company-tree';
 import { Building, BadgeDollarSign } from 'lucide-react';
 import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
@@ -51,16 +52,19 @@ import { displayName } from '@/lib/display-name';
 
 const allUserRoles: UserRole[] = ['Admin', 'Manager', 'Employee', 'Accountant'];
 
-const buildAddUserSchema = (tr: (en: string, ar: string) => string) =>
+// `inGroup`: someone on a group scope already works in the group's companies,
+// so the list of other companies may be empty.
+const buildAddUserSchema = (tr: (en: string, ar: string) => string, inGroup = false) =>
   z.object({
     // Two-language name (spec 2026-11-10-bilingual-names-design): at least one side.
     nameAr: z.string(),
     nameEn: z.string(),
     email: z.string().email(tr('Please enter a valid email.', 'يرجى إدخال بريد إلكتروني صالح.')),
-    companyIds: z
-      .array(z.string())
-      .min(1, tr('Please select at least one company.', 'يرجى اختيار شركة واحدة على الأقل.')),
+    companyIds: z.array(z.string()),
   }).superRefine((v, ctx) => {
+    if (!inGroup && v.companyIds.length === 0) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['companyIds'], message: tr('Please select at least one company.', 'يرجى اختيار شركة واحدة على الأقل.') });
+    }
     const ar = v.nameAr.trim();
     const en = v.nameEn.trim();
     if (!ar && !en) {
@@ -111,7 +115,8 @@ export function AddUserSheet({
   }>({ eligible: false, rate: '', basis: 'Revenue', costRatePerHour: '' });
   const isEditMode = !!userToEdit;
 
-  const addUserSchema = React.useMemo(() => buildAddUserSchema(tr), [language]);
+  const inGroup = isEditMode && userToEdit?.workScope?.kind === 'group';
+  const addUserSchema = React.useMemo(() => buildAddUserSchema(tr, inGroup), [language, inGroup]);
 
   const form = useForm<AddUserFormValues>({
     resolver: zodResolver(addUserSchema),
@@ -153,6 +158,18 @@ export function AddUserSheet({
   // for a super admin too, so nothing about other companies shows or changes.
   const canChooseCompanies = scope === 'platform' && !!currentUser?.isSuperAdmin;
 
+  /**
+   * Someone on a group scope works in every company of the group through it:
+   * this window neither lists nor removes those companies (spec 2026-11-30,
+   * "one team"). Leaving the group is done by changing where they work.
+   */
+  const groupScope = isEditMode && userToEdit?.workScope?.kind === 'group' ? userToEdit.workScope : null;
+  const groupCompanyIds = React.useMemo(
+    () => new Set(groupScope ? subtree(companies, groupScope.groupId) : []),
+    [companies, groupScope],
+  );
+  const groupName = groupScope ? companies.find((c) => c.id === groupScope.groupId)?.name ?? '' : '';
+
   const manageableCompanies = React.useMemo(() => {
     if (!currentUser) return [];
     if (canChooseCompanies) return companies;
@@ -161,13 +178,15 @@ export function AddUserSheet({
     return canManageUsers ? [current] : [];
   }, [canChooseCompanies, companies, currentUser, selectedCompany, canManageUsers]);
 
-  const companyItems: MultiSelectItem[] = React.useMemo(() => 
-    manageableCompanies.map(c => ({ value: c.id, label: c.name, icon: Building })),
-  [manageableCompanies]);
+  const companyItems: MultiSelectItem[] = React.useMemo(() =>
+    manageableCompanies
+      .filter((c) => !(canChooseCompanies && groupCompanyIds.has(c.id)))
+      .map(c => ({ value: c.id, label: c.name, icon: Building })),
+  [manageableCompanies, canChooseCompanies, groupCompanyIds]);
 
   const manageableCompanyIds = React.useMemo(
-    () => new Set(manageableCompanies.map((company) => company.id)),
-    [manageableCompanies],
+    () => new Set(manageableCompanies.map((company) => company.id).filter((id) => !(canChooseCompanies && groupCompanyIds.has(id)))),
+    [manageableCompanies, canChooseCompanies, groupCompanyIds],
   );
 
   React.useEffect(() => {
@@ -389,6 +408,24 @@ export function AddUserSheet({
                 </FormItem>
               )}
             />
+            {groupScope && (
+              <FormItem>
+                <FormLabel>{tr('Group', 'المجموعة')}</FormLabel>
+                <div className="space-y-1 rounded-md border bg-muted/30 px-3 py-2 text-sm">
+                  <div className="flex items-center gap-2">
+                    <Building className="h-4 w-4 text-muted-foreground" />
+                    <span className="font-medium">{groupName || '—'}</span>
+                    <span className="text-muted-foreground">· {groupScope.role}</span>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    {tr(
+                      'Works in every company of the group with one role. To change it, change where they work in Settings → People.',
+                      'يعمل في كل شركات المجموعة بدور واحد. لتغييره غيّر «مكان العمل» من الإعدادات ← الأشخاص.',
+                    )}
+                  </p>
+                </div>
+              </FormItem>
+            )}
             {canChooseCompanies ? (
               <FormField
                 control={form.control}
