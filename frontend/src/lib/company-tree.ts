@@ -47,6 +47,28 @@ export function sharedSubtree(companies: readonly TreeCompany[], rootId: string)
   });
 }
 
+/**
+ * The groups a company can be moved under: top companies that gather others
+ * (or a group with no register of its own), never itself or one below it. A
+ * group with companies under it stays at the top, and a practice company
+ * never joins one. A parent inside a group, if it already has one, stays offered.
+ */
+export function groupChoices(
+  companies: readonly (TreeCompany & { isUmbrella?: boolean; isTraining?: boolean })[],
+  companyId: string,
+): string[] {
+  const self = companies.find((c) => c.id === companyId);
+  if (!self || self.isTraining) return [];
+  const hasChildren = (id: string) => companies.some((c) => c.parentCompanyId === id);
+  if (!self.parentCompanyId && (self.isUmbrella || hasChildren(companyId))) return [];
+  const own = new Set(subtree(companies, companyId));
+  const tops = companies
+    .filter((c) => !c.parentCompanyId && !c.isTraining && !own.has(c.id) && (c.isUmbrella || hasChildren(c.id)))
+    .map((c) => c.id);
+  const parent = self.parentCompanyId;
+  return parent && !tops.includes(parent) ? [parent, ...tops] : tops;
+}
+
 export const isGroupCompany = (companies: readonly TreeCompany[], id: string): boolean =>
   companies.some((c) => c.parentCompanyId === id);
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isGroupCompany, requestCompanyIds, scopeCompanyIds, subtree, sharedSubtree, treeOrder } from './company-tree';
+import { groupChoices, isGroupCompany, requestCompanyIds, scopeCompanyIds, subtree, sharedSubtree, treeOrder } from './company-tree';
 
 const companies = [
   { id: 'g' },
@@ -69,4 +69,24 @@ test('a company that keeps its own work stays out of the group pages, except whe
   assert.deepEqual(scopeCompanyIds(companies, 'g', 'tree', []), ['g', 'a']);
   assert.deepEqual(scopeCompanyIds(companies, 'g', 'tree', [], true), ['g', 'a', 'peak', 'peak1']);
   assert.deepEqual(requestCompanyIds(companies, 'g', 'tree', ['peak']), []);
+});
+
+test('a company can join a group at the top, never one under itself; a group stays at the top', () => {
+  const list = [
+    { id: 'g', isUmbrella: true },
+    { id: 'a', parentCompanyId: 'g' },
+    { id: 'h' },
+    { id: 'h1', parentCompanyId: 'h' },
+    { id: 'solo' },
+    { id: 'practice', isTraining: true },
+    { id: 'u', isUmbrella: true },
+  ];
+  assert.deepEqual(groupChoices(list, 'solo'), ['g', 'h', 'u']);
+  assert.deepEqual(groupChoices(list, 'a'), ['g', 'h', 'u']);
+  // A group can't sit under itself, and a practice company never joins one.
+  assert.deepEqual(groupChoices(list, 'h'), []);
+  assert.deepEqual(groupChoices(list, 'u'), []);
+  assert.deepEqual(groupChoices(list, 'practice'), []);
+  // Under a company inside a group: that parent stays offered.
+  assert.deepEqual(groupChoices([...list, { id: 'deep', parentCompanyId: 'a' }], 'deep'), ['a', 'g', 'h', 'u']);
 });

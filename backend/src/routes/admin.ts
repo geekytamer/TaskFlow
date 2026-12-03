@@ -184,7 +184,7 @@ export function registerAdminRoutes(app: Express, ctx: RouteContext, deps: Admin
     }),
   );
 
-  /** Moves a company in the tree: under a group company, or to the top with null. */
+  /** Moves a company in the tree: under a group company, or to the top with null. Optional keepsSeparate. */
   app.put(
     '/companies/:id/parent',
     authMiddleware,
@@ -195,8 +195,13 @@ export function registerAdminRoutes(app: Express, ctx: RouteContext, deps: Admin
       if (parent !== null && (typeof parent !== 'string' || !parent)) {
         throw new HttpError(400, 'parentCompanyId must be a company id or null.');
       }
+      // Optional: joins the group as a separate company (or a shared one) in the same step.
+      const keepsSeparate = body.keepsSeparate;
+      if (keepsSeparate !== undefined && typeof keepsSeparate !== 'boolean') {
+        throw new HttpError(400, 'keepsSeparate must be true or false.');
+      }
       const oldTop = store.getCompanyById(req.params.id) ? deps.topOf(req.params.id) : null;
-      const moved = store.setCompanyParent(req.params.id, parent as string | null, req.user!.id);
+      const moved = store.setCompanyParent(req.params.id, parent as string | null, req.user!.id, { keepsSeparate });
       const notFollowed = await deps.followTreeMove(req, [oldTop, deps.topOf(moved.id), moved.id].filter((x): x is string => Boolean(x)));
       res.json(notFollowed.length ? { ...store.getCompanyById(moved.id), notFollowed } : store.getCompanyById(moved.id));
     }),

@@ -46,6 +46,30 @@ for (const engine of ['legacy', 'shadow', 'v2']) {
     assert.equal(store.getCompanyById(peak.id).keepsSeparate, false);
   });
 
+  test(`a company moved into the group as separate never hands group staff a seat there (${engine})`, async () => {
+    const { store, group, a, mk, call, root } = setup(engine);
+    const solo = store.createCompany({ name: 'Solo' });
+    const staff = mk([]);
+    await call(root, 'put', `/users/${staff.id}/work-scope`, { scope: { kind: 'group', groupId: group.id, role: 'Employee' } });
+    const before = rolesOf(store, staff);
+    assert.equal(before[solo.id], undefined);
+    assert.equal((await call(root, 'put', `/companies/${solo.id}/parent`, { parentCompanyId: group.id, keepsSeparate: 'yes' })).status, 400);
+    const res = await call(root, 'put', `/companies/${solo.id}/parent`, { parentCompanyId: group.id, keepsSeparate: true });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.parentCompanyId, group.id);
+    assert.equal(res.body.keepsSeparate, true);
+    assert.deepEqual(rolesOf(store, staff), before, 'no seat given, not even for a moment');
+    assert.equal(store.groupOfCompany(solo.id), null);
+    // Out again: back at the top, on its own.
+    const out = await call(root, 'put', `/companies/${solo.id}/parent`, { parentCompanyId: null });
+    assert.equal(out.status, 200);
+    assert.equal(out.body.keepsSeparate, false);
+    // In as a shared company: staff get it.
+    assert.equal((await call(root, 'put', `/companies/${solo.id}/parent`, { parentCompanyId: group.id, keepsSeparate: false })).status, 200);
+    assert.equal(rolesOf(store, staff)[solo.id], 'Employee');
+    assert.ok(rolesOf(store, staff)[a.id]);
+  });
+
   test(`group staff leave a separate company and come back when it rejoins the work (${engine})`, async () => {
     const { store, group, a, peak, mk, call, root } = setup(engine);
     const staff = mk([]);
