@@ -35,6 +35,25 @@ export const subtreeIds = (companies: readonly TreeNode[], rootId: string): stri
   return out;
 };
 
+/**
+ * The subtree without the companies that keep their own work (spec
+ * 2026-12-03, "separate company"), nor what sits under them. The root always
+ * stays, so a separate company opened on its own is whole.
+ */
+export const sharedSubtreeIds = (companies: readonly TreeNode[], rootId: string, separate: ReadonlySet<string>): string[] => {
+  const all = subtreeIds(companies, rootId);
+  if (!separate.size) return all;
+  const byId = new Map(companies.map((c) => [c.id, c]));
+  return all.filter((id) => {
+    let current: string | null | undefined = id;
+    for (let hops = 0; current && current !== rootId && hops < 64; hops += 1) {
+      if (separate.has(current)) return false;
+      current = byId.get(current)?.parentCompanyId;
+    }
+    return true;
+  });
+};
+
 /** The top of the company's tree (itself when it has no parent). */
 export const topOf = (companies: readonly TreeNode[], id: string): string => {
   const byId = new Map(companies.map((c) => [c.id, c]));

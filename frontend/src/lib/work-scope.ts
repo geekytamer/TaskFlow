@@ -3,7 +3,7 @@
  * companies/work-scope.ts). Staff with a scope don't switch companies: a
  * whole-group person always opens the group, a one-company person that company.
  */
-import { subtree, type TreeCompany } from './company-tree';
+import { sharedSubtree, type TreeCompany } from './company-tree';
 
 export type WorkScope =
   | { kind: 'company'; companyId: string }
@@ -30,7 +30,7 @@ export function lockOf<T extends TreeCompany>(scope: WorkScope, isSuperAdmin: bo
   const companyId = lockedCompany(scope, isSuperAdmin, companies.map((c) => c.id));
   if (!companyId || !scope) return undefined;
   const closed = scope.kind === 'group'
-    ? subtree(companies, companyId).filter((id) => id !== companyId)
+    ? sharedSubtree(companies, companyId).filter((id) => id !== companyId)
     : companies.map((c) => c.id).filter((id) => id !== companyId);
   return { companyId, closed: new Set(closed) };
 }

@@ -921,6 +921,7 @@ export const ROUTES: readonly RouteDecl[] = [
   { method: 'POST', path: '/admin/impersonate/:userId', permission: 'super_admin' },
   { method: 'POST', path: '/companies', permission: 'super_admin' },
   { method: 'PUT', path: '/companies/:id/parent', permission: 'super_admin' },
+  { method: 'PUT', path: '/companies/:id/keeps-separate', permission: 'super_admin' },
   { method: 'PUT', path: '/users/:id/work-scope', permission: 'super_admin', note: 'where a person works: one company or a whole group (memberships follow the group)' },
   { method: 'DELETE', path: '/companies/:id', permission: 'super_admin' },
   { method: 'POST', path: '/positions', permission: 'super_admin' },

@@ -141,13 +141,15 @@ export function registerApprovalRoutes(app: Express, ctx: RouteContext, { docSum
     const nodes = store.companyTreeNodes();
     const byId = new Map(nodes.map((n) => [n.id, n]));
     const out: string[] = [];
-    for (let id: string | null = companyId; id && out.length < 32; id = byId.get(id)?.parentCompanyId ?? null) out.push(id);
+    // A company that keeps its own work takes nothing from the group above it.
+    const separate = store.separateCompanyIds();
+    for (let id: string | null = companyId; id && out.length < 32; id = separate.has(id) ? null : byId.get(id)?.parentCompanyId ?? null) out.push(id);
     return out;
   };
   const parseApprovers = (companyId: string, raw: unknown, where: string, groupSignOff = false): Approver[] => {
     if (!Array.isArray(raw) || raw.length === 0 || raw.length > 10) throw new HttpError(400, `${where}: name 1 to 10 approvers.`);
     const teamsHere = new Set(lineage(companyId));
-    const tree = new Set(subtreeIds(store.companyTreeNodes(), companyId));
+    const tree = new Set(store.sharedTreeIds(companyId));
     return raw.map((item, i) => {
       const a = asRecord(item, `${where}[${i}]`);
       const kind = enumValue(a.kind, `${where}[${i}].kind`, ['role', 'team', 'user', 'manager'] as const);
@@ -191,7 +193,7 @@ export function registerApprovalRoutes(app: Express, ctx: RouteContext, { docSum
       if (kind === 'user') {
         // A team is people of this company's group, never someone from elsewhere.
         const user = store.getUserById(value);
-        const tree = new Set(subtreeIds(store.companyTreeNodes(), lineage(req.params.companyId).at(-1)!));
+        const tree = new Set(store.sharedTreeIds(lineage(req.params.companyId).at(-1)!));
         const inGroup = user && [...tree].some((c) => (user.companyIds ?? []).includes(c) || user.companyRoles?.some((r) => r.companyId === c));
         if (!inGroup) throw new HttpError(400, `members[${i}]: that person does not work in this company or its group.`);
       }

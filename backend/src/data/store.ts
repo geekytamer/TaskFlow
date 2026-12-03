@@ -7,7 +7,7 @@ import { kindFromGreenType } from '../services/whatsappKinds';
 import { slaOf } from '../conversations/sla';
 import { currentPapers, newestFirst, reminderStep, type PaperDetails } from '../documents/papers';
 import { DocumentTextStore } from '../documents/text-store';
-import { childIds, subtreeIds, topOf, wouldCycle } from '../companies/tree';
+import { childIds, sharedSubtreeIds, subtreeIds, topOf, wouldCycle } from '../companies/tree';
 import { taskWeek, weekStartOf } from '../tasks/task-week';
 import path from 'path';
 import crypto from 'crypto';
@@ -6284,6 +6284,14 @@ export class DataStore {
           }
         },
       },
+      {
+        // A company in a group whose work stays its own (tasks, finance, sales...).
+        id: '184_separate_company',
+        run: () => {
+          const cols = (this.db.prepare('PRAGMA table_info(companies)').all() as any[]).map((c) => c.name);
+          if (!cols.includes('keepsSeparate')) this.db.exec('ALTER TABLE companies ADD COLUMN keepsSeparate INTEGER NOT NULL DEFAULT 0;');
+        },
+      },
     ];
 
     migrations.forEach((migration) => {
@@ -7298,7 +7306,34 @@ export class DataStore {
       trainingOwnerUserId: row.trainingOwnerUserId ?? undefined,
       parentCompanyId: row.parentCompanyId ?? undefined,
       isUmbrella: row.isUmbrella === 1,
+      keepsSeparate: row.keepsSeparate === 1,
     };
+  }
+
+  /** Companies in a group whose work stays their own. */
+  separateCompanyIds(): Set<string> {
+    return new Set((this.db.prepare('SELECT id FROM companies WHERE keepsSeparate = 1').all() as Array<{ id: string }>).map((r) => r.id));
+  }
+
+  /** The company and what is under it, separate companies (and theirs) left out. */
+  sharedTreeIds(rootId: string): string[] {
+    return sharedSubtreeIds(this.companyTreeNodes(), rootId, this.separateCompanyIds());
+  }
+
+  /**
+   * Marks a company inside a group as keeping its own work. It stays in the
+   * group's structure, papers, HR and dealings between companies, but leaves
+   * the group's shared work and the group's admins (holding group).
+   */
+  setCompanyKeepsSeparate(companyId: string, on: boolean, actorId: string | null): Company {
+    const company = this.getCompanyById(companyId);
+    if (!company) throw new HttpError(404, 'Company not found.');
+    if (on && !company.parentCompanyId) throw new HttpError(400, 'Only a company inside a group can keep its work separate.');
+    this.db.transaction(() => {
+      this.db.prepare('UPDATE companies SET keepsSeparate = ? WHERE id = ?').run(on ? 1 : 0, companyId);
+      this.syncHoldingGroup(topOf(this.companyTreeNodes(), companyId), actorId);
+    })();
+    return this.getCompanyById(companyId)!;
   }
 
   /** A group with no register of its own (companies/umbrella.ts). Reads the one column: route gates ask on every write. */
@@ -7483,6 +7518,8 @@ export class DataStore {
       // holding group: that group's people must not come back with a later move.
       const ownGroup = parentId !== null ? this.authz.holdingGroupForCompany(childId) : null;
       this.db.prepare('UPDATE companies SET parentCompanyId = ? WHERE id = ?').run(parentId, childId);
+      // Separate means separate within a group: a company at the top is simply on its own.
+      if (parentId === null) this.db.prepare('UPDATE companies SET keepsSeparate = 0 WHERE id = ?').run(childId);
       const companies = this.companyTreeNodes();
       const newTop = topOf(companies, childId);
       // The moved companies leave any group that isn't their new top's.
@@ -7502,7 +7539,9 @@ export class DataStore {
   /** Brings a top company's holding group in line with its subtree. */
   private syncHoldingGroup(topId: string, actorId: string | null) {
     const companies = this.companyTreeNodes();
-    const members = subtreeIds(companies, topId);
+    // A separate company is not run by the group's admins.
+    const separate = this.separateCompanyIds();
+    const members = sharedSubtreeIds(companies, topId, separate);
     const hasChildren = childIds(companies, topId).length > 0;
     const current = this.authz.holdingGroupForCompany(topId);
     if (!hasChildren) {
@@ -7510,6 +7549,9 @@ export class DataStore {
       return;
     }
     const groupId = this.authz.ensureHoldingGroupFor(topId, this.getCompanyById(topId)?.name ?? 'Group', actorId);
+    for (const id of subtreeIds(companies, topId)) {
+      if (!members.includes(id) && this.groupOfCompany(id) === groupId) this.authz.detachCompany(id, actorId);
+    }
     for (const id of members) {
       const now = this.groupOfCompany(id);
       if (now === groupId) continue;
@@ -19218,7 +19260,10 @@ export class DataStore {
   private ancestorsOf(companyId: string): string[] {
     const byId = new Map(this.companyTreeNodes().map((n) => [n.id, n]));
     const out: string[] = [];
-    for (let id = byId.get(companyId)?.parentCompanyId ?? null; id && out.length < 32 && !out.includes(id); id = byId.get(id)?.parentCompanyId ?? null) out.push(id);
+    // A company that keeps its own work follows its own approval steps only.
+    const separate = this.separateCompanyIds();
+    if (separate.has(companyId)) return out;
+    for (let id = byId.get(companyId)?.parentCompanyId ?? null; id && out.length < 32 && !out.includes(id); id = separate.has(id) ? null : byId.get(id)?.parentCompanyId ?? null) out.push(id);
     return out;
   }
 
@@ -26541,7 +26586,9 @@ export class DataStore {
   /** The companies of this one's group, practice companies aside. */
   private groupCompanyIds(companyId: string): string[] {
     const nodes = this.companyTreeNodes();
-    return subtreeIds(nodes, topOf(nodes, companyId)).filter((id) => !this.isTrainingCompany(id));
+    // A separate company's people are its own; the group's are not offered there.
+    if (this.separateCompanyIds().has(companyId)) return [companyId];
+    return sharedSubtreeIds(nodes, topOf(nodes, companyId), this.separateCompanyIds()).filter((id) => !this.isTrainingCompany(id));
   }
 
   /** People of the same group who are not in this company. */

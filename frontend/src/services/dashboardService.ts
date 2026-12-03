@@ -104,6 +104,11 @@ export interface GroupDashboard {
    * every company they may open a dashboard in. `missing` names the rest.
    */
   mine: GroupMyWork | null;
+  /**
+   * For the super admin: companies of the group that keep their own work,
+   * each on its own line and never in the totals above.
+   */
+  separate: GroupCompanyFigures[];
 }
 
 export interface GroupMyWork {
@@ -148,6 +153,9 @@ export async function getGroupDashboardPayload(
     money: Array.isArray(raw.money) ? raw.money : [],
     observations: Array.isArray(raw.observations) ? raw.observations : [],
     mine: mapMyWork(raw.mine),
+    separate: Array.isArray(raw.separate)
+      ? raw.separate.flatMap((part: any) => (Array.isArray(part?.perCompany) ? part.perCompany : []))
+      : [],
   };
 }
 

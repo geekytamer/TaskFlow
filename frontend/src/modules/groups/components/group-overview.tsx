@@ -286,6 +286,61 @@ export function GroupOverview({ data, loading, myWork }: {
             </CardContent>
           </Card>
 
+          {data.separate.length > 0 && (
+            <Card>
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base">{tr('Separate companies', 'شركات منفصلة')}</CardTitle>
+                <p className="text-sm text-muted-foreground">
+                  {tr(
+                    'In the group, but their work is their own: shown here for you only, never in the group totals.',
+                    'ضمن المجموعة لكن عملها خاص بها: تظهر هنا لك وحدك، ولا تدخل في أرقام المجموعة.',
+                  )}
+                </p>
+              </CardHeader>
+              <CardContent className="px-0 pb-0">
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[40rem] text-sm">
+                    <thead>
+                      <tr className="border-b text-xs uppercase tracking-wide text-muted-foreground">
+                        <th scope="col" className="px-4 py-2 text-start font-medium">{tr('Company', 'الشركة')}</th>
+                        {COLUMNS.slice(0, 4).map((column) => (
+                          <th key={column.metricId} scope="col" className="px-4 py-2 text-end font-medium">{tr(column.en, column.ar)}</th>
+                        ))}
+                        <th scope="col" className="px-4 py-2" />
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {data.separate.map((row) => (
+                        <tr key={row.id} className="border-b last:border-0 hover:bg-muted/40">
+                          <th scope="row" className="px-4 py-3 text-start font-medium">
+                            <span className="block truncate">{row.name}</span>
+                            {row.currencyCode && <span className="text-xs font-normal text-muted-foreground">{row.currencyCode}</span>}
+                          </th>
+                          {COLUMNS.slice(0, 4).map((column) => {
+                            const value = row.metrics.find((m) => m.id === column.metricId)?.value ?? 0;
+                            return (
+                              <td key={column.metricId} className={cn('px-4 py-3 text-end tabular-nums', value === 0 && 'text-muted-foreground')}>
+                                {column.money ? <CurrencyAmount value={value} currencyCode={row.currencyCode} /> : value}
+                              </td>
+                            );
+                          })}
+                          <td className="px-4 py-3 text-end">
+                            {canEnter(row.id) && (
+                              <Button size="sm" variant="ghost" className="gap-1" onClick={() => enterCompany(row.id)}>
+                                {tr('Open', 'فتح')}
+                                <ArrowRight className="h-3.5 w-3.5 rtl:-scale-x-100" aria-hidden="true" />
+                              </Button>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
           {data.payload.alerts.length > 0 && (
             <Card>
               <CardHeader className="pb-3">

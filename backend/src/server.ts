@@ -3582,7 +3582,7 @@ export function createServer(options: CreateServerOptions = {}) {
     const scope = person?.workScope;
     const payload = body && typeof body === 'object' ? (body as Record<string, unknown>) : null;
     if (!person || scope?.kind !== 'group' || !payload || !Array.isArray(payload.companyRoles)) return body;
-    const tree = new Set(subtreeIds(store.companyTreeNodes(), scope.groupId));
+    const tree = new Set(store.sharedTreeIds(scope.groupId));
     const sent = new Set(payload.companyRoles.map((r) => (r && typeof r === 'object' ? (r as { companyId?: unknown }).companyId : undefined)));
     const current = person.companyRoles?.length
       ? person.companyRoles
@@ -3622,7 +3622,7 @@ export function createServer(options: CreateServerOptions = {}) {
         // A move keeps removals; set again by the super admin: the whole group, removals included.
         left: sameGroup && opts.followingMove ? before.left : [],
         restore: !opts.followingMove,
-      }, subtreeIds(store.companyTreeNodes(), scope.groupId));
+      }, store.sharedTreeIds(scope.groupId));
       roles = plan.next;
       saved = { kind: 'group', groupId: scope.groupId, role: scope.role, given: plan.given, left: plan.left };
     }
@@ -8725,13 +8725,19 @@ export function createServer(options: CreateServerOptions = {}) {
       // A group company's dashboard can cover its whole tree; the filter only narrows it.
       if (req.query.scope === 'tree') {
         const asked = askedCompanyIds(req.query.companyIds);
-        const tree = subtreeIds(store.companyTreeNodes(), req.params.companyId).filter((id) => !asked || asked.has(id));
+        // A company that keeps its own work stays out of the group's figures and work.
+        const tree = store.sharedTreeIds(req.params.companyId).filter((id) => !asked || asked.has(id));
+        // The super admin sees each one as a line of its own, never in the totals.
+        const separate = req.user!.isSuperAdmin && !asked
+          ? subtreeIds(store.companyTreeNodes(), req.params.companyId).filter((id) => !tree.includes(id) && !store.isTrainingCompany(id))
+          : [];
         const days = req.query.days === undefined ? 30 : Number(req.query.days);
         if (!(INSIGHT_PERIODS as readonly number[]).includes(days)) throw new HttpError(400, 'days must be 30, 90 or 365.');
         return res.json({
           ...groupDashboard({ store, allowsRule, viewerOf, accessibleCompanyIds }, req, req.params.companyId, tree),
           // The person's own work across the same companies (group-dashboard.ts).
           mine: groupMyWork({ store, allowsKey, viewerOf, accessibleCompanyIds }, req, req.params.companyId, tree, days),
+          separate: separate.map((id) => groupDashboard({ store, allowsRule, viewerOf, accessibleCompanyIds }, req, id, [id])),
         });
       }
       // v2: company access and the declared dashboard.view decide, so a

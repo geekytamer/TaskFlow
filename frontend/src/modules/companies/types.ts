@@ -22,6 +22,8 @@ export interface Company {
   isTraining?: boolean;
   /** A group that only gathers its companies' registers: nothing legal is made in it. */
   isUmbrella?: boolean;
+  /** In a group, but its work (tasks, finance, sales...) stays its own. */
+  keepsSeparate?: boolean;
   trainingOwnerUserId?: string;
   /** The company's own look in the app; absent = TaskFlow's. */
   branding?: CompanyBranding;

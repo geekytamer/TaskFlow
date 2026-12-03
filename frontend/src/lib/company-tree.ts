@@ -7,6 +7,8 @@
 export interface TreeCompany {
   id: string;
   parentCompanyId?: string | null;
+  /** In a group, but its work stays its own (spec 2026-12-03). */
+  keepsSeparate?: boolean;
 }
 
 export type CompanyScope = 'tree' | 'self';
@@ -26,6 +28,25 @@ export function subtree(companies: readonly TreeCompany[], rootId: string): stri
   return out;
 }
 
+/**
+ * The subtree without the companies that keep their own work, nor what sits
+ * under them; the root always stays. What a group's shared pages show.
+ */
+export function sharedSubtree(companies: readonly TreeCompany[], rootId: string): string[] {
+  const separate = new Set(companies.filter((c) => c.keepsSeparate).map((c) => c.id));
+  const all = subtree(companies, rootId);
+  if (!separate.size) return all;
+  const byId = new Map(companies.map((c) => [c.id, c]));
+  return all.filter((id) => {
+    let current: string | null | undefined = id;
+    for (let hops = 0; current && current !== rootId && hops < 64; hops += 1) {
+      if (separate.has(current)) return false;
+      current = byId.get(current)?.parentCompanyId;
+    }
+    return true;
+  });
+}
+
 export const isGroupCompany = (companies: readonly TreeCompany[], id: string): boolean =>
   companies.some((c) => c.parentCompanyId === id);
 
@@ -39,9 +60,10 @@ export function scopeCompanyIds(
   selectedId: string,
   scope: CompanyScope,
   savedFilter: readonly string[],
+  withSeparate = false,
 ): string[] {
   if (scope === 'self' || !isGroupCompany(companies, selectedId)) return [selectedId];
-  const tree = subtree(companies, selectedId);
+  const tree = withSeparate ? subtree(companies, selectedId) : sharedSubtree(companies, selectedId);
   const wanted = new Set(savedFilter);
   const filtered = tree.filter((id) => wanted.has(id));
   return filtered.length ? filtered : tree;
@@ -79,6 +101,6 @@ export function requestCompanyIds(
   savedFilter: readonly string[],
 ): string[] {
   if (scope === 'self' || !isGroupCompany(companies, selectedId)) return [selectedId];
-  const tree = new Set(subtree(companies, selectedId));
+  const tree = new Set(sharedSubtree(companies, selectedId));
   return savedFilter.filter((id) => tree.has(id)).length ? scopeCompanyIds(companies, selectedId, scope, savedFilter) : [];
 }
