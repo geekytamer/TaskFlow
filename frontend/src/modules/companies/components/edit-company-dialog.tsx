@@ -15,7 +15,9 @@ import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { ImageUpload } from '@/components/ui/image-upload';
 import { useToast } from '@/hooks/use-toast';
-import { setCompanyKeepsSeparate, updateCompany } from '@/services/companyService';
+import { setCompanyKeepsSeparate, setCompanyParent, updateCompany } from '@/services/companyService';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { groupChoices } from '@/lib/company-tree';
 import type { Company } from '../types';
 import { CompanyMark } from './company-mark';
 import { useI18n } from '@/context/i18n-context';
@@ -39,6 +41,7 @@ export function EditCompanyDialog({
     disabledModules: [] as string[],
     isUmbrella: false,
     keepsSeparate: false,
+    parentId: '',
   });
   const [saving, setSaving] = React.useState(false);
   const { toast } = useToast();
@@ -48,6 +51,12 @@ export function EditCompanyDialog({
   const isSuperAdmin = Boolean(currentUser?.isSuperAdmin);
   // Only a group at the top can be a name over its companies' registers.
   const topGroup = Boolean(company && !company.parentCompanyId && companies.some((c) => c.parentCompanyId === company.id));
+  // The groups it can sit under (empty for a group itself or a practice company).
+  const choices = React.useMemo(() => (company ? groupChoices(companies, company.id) : []), [companies, company]);
+  const nameOf = (id: string) => companies.find((c) => c.id === id)?.name ?? id;
+  const wasIn = Boolean(company?.parentCompanyId);
+  const leaving = wasIn && !form.parentId;
+  const joining = !wasIn && Boolean(form.parentId);
 
   React.useEffect(() => {
     if (company) {
@@ -67,6 +76,7 @@ export function EditCompanyDialog({
         disabledModules: company.disabledModules ?? [],
         isUmbrella: Boolean(company.isUmbrella),
         keepsSeparate: Boolean(company.keepsSeparate),
+        parentId: company.parentCompanyId ?? '',
       });
     }
   }, [company]);
@@ -92,7 +102,10 @@ export function EditCompanyDialog({
         ...(isSuperAdmin ? { disabledModules: form.disabledModules } : {}),
         ...(isSuperAdmin && (topGroup || company.isUmbrella) ? { isUmbrella: form.isUmbrella } : {}),
       });
-      if (isSuperAdmin && company.parentCompanyId && form.keepsSeparate !== Boolean(company.keepsSeparate)) {
+      if (isSuperAdmin && form.parentId !== (company.parentCompanyId ?? '')) {
+        // Moved in, out or to another group: the separate choice goes with the move, in one step.
+        updated = await setCompanyParent(company.id, form.parentId || null, form.parentId ? form.keepsSeparate : undefined);
+      } else if (isSuperAdmin && company.parentCompanyId && form.keepsSeparate !== Boolean(company.keepsSeparate)) {
         updated = await setCompanyKeepsSeparate(company.id, form.keepsSeparate);
       }
       onSaved(updated);
@@ -144,7 +157,35 @@ export function EditCompanyDialog({
               <Switch id="company-umbrella" checked={form.isUmbrella} onCheckedChange={(isUmbrella) => setForm((c) => ({ ...c, isUmbrella }))} />
             </div>
           )}
-          {isSuperAdmin && company?.parentCompanyId && (
+          {isSuperAdmin && (choices.length > 0 || wasIn) && (
+            <div className="space-y-1 rounded-md border p-3">
+              <Label htmlFor="company-group">{tr('Belongs to a group', 'تتبع مجموعة')}</Label>
+              <Select value={form.parentId || 'none'} onValueChange={(v) => setForm((c) => ({ ...c, parentId: v === 'none' ? '' : v }))}>
+                <SelectTrigger id="company-group"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">{tr('On its own (not in a group)', 'شركة مستقلة (خارج أي مجموعة)')}</SelectItem>
+                  {choices.map((id) => <SelectItem key={id} value={id}>{nameOf(id)}</SelectItem>)}
+                </SelectContent>
+              </Select>
+              {joining && (
+                <p className="text-xs text-muted-foreground">
+                  {tr(
+                    'Joins the group. Choose below whether it shares the group\'s work or keeps its own: a separate company never lets group staff in.',
+                    'تدخل المجموعة. اختر تحت هل تشارك المجموعة شغلها أو تبقى منفصلة: الشركة المنفصلة لا يدخلها موظفو المجموعة أبداً.',
+                  )}
+                </p>
+              )}
+              {leaving && (
+                <p className="text-xs text-amber-700 dark:text-amber-400">
+                  {tr(
+                    'Leaves the group: group staff stop working in it and it leaves the group pages. Its own tasks, finance and quotations stay as they are.',
+                    'تخرج من المجموعة: موظفو المجموعة يتوقفون عن العمل فيها وتختفي من صفحات المجموعة. مهامها وماليتها وعروض أسعارها تبقى كما هي.',
+                  )}
+                </p>
+              )}
+            </div>
+          )}
+          {isSuperAdmin && form.parentId && (
             <div className="flex items-start justify-between gap-4 rounded-md border p-3">
               <div className="space-y-1">
                 <Label htmlFor="company-separate">{tr('Keeps its own work', 'شركة منفصلة في المجموعة')}</Label>

@@ -7497,7 +7497,11 @@ export class DataStore {
     return (this.db.prepare("SELECT id FROM users WHERE json_valid(workScope) AND json_extract(workScope, '$.kind') = 'group' AND json_extract(workScope, '$.groupId') = ?").all(groupId) as Array<{ id: string }>).map((r) => r.id);
   }
 
-  setCompanyParent(childId: string, parentId: string | null, actorId: string | null): Company {
+  /**
+   * keepsSeparate, when given with a parent, is set in the same step as the
+   * move, so a company joining as separate never passes through the shared work.
+   */
+  setCompanyParent(childId: string, parentId: string | null, actorId: string | null, opts: { keepsSeparate?: boolean } = {}): Company {
     const child = this.getCompanyById(childId);
     if (!child) throw new HttpError(404, 'Company not found.');
     if (child.isTraining) throw new HttpError(400, 'A practice company cannot be part of a group.');
@@ -7520,6 +7524,9 @@ export class DataStore {
       this.db.prepare('UPDATE companies SET parentCompanyId = ? WHERE id = ?').run(parentId, childId);
       // Separate means separate within a group: a company at the top is simply on its own.
       if (parentId === null) this.db.prepare('UPDATE companies SET keepsSeparate = 0 WHERE id = ?').run(childId);
+      else if (opts.keepsSeparate !== undefined) {
+        this.db.prepare('UPDATE companies SET keepsSeparate = ? WHERE id = ?').run(opts.keepsSeparate ? 1 : 0, childId);
+      }
       const companies = this.companyTreeNodes();
       const newTop = topOf(companies, childId);
       // The moved companies leave any group that isn't their new top's.

@@ -109,7 +109,7 @@ export function AdminPage() {
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
   const { toast } = useToast();
   const { amount } = useCompanyCurrency();
-  const { setSelectedCompany, companies, currentUser } = useCompany();
+  const { setSelectedCompany, companies, currentUser, refreshCompanies } = useCompany();
 
   const [overview, setOverview] = React.useState<AdminOverview | null>(null);
   const [adminCompanies, setAdminCompanies] = React.useState<AdminCompanyRow[]>([]);
@@ -732,6 +732,8 @@ export function AdminPage() {
         onSaved={async (company) => {
           setCompanyToEdit(null);
           await load();
+          // A move in or out of a group changes the tree every page reads.
+          await refreshCompanies();
           const selected = companies.find((item) => item.id === company.id);
           if (selected) setSelectedCompany(company);
         }}
