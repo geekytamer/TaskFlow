@@ -53,6 +53,7 @@ const KNOWN_UNGATED = new Set([
     'GET /approvals/:docType/:docId', // gated by requireDocOrStepAccess (document's company, or the group signing off)
     'PUT /me/approval-delegation',
     'PUT /companies/:id/parent', // super admin only (requireSuperAdmin), like POST /companies
+    'PUT /companies/:id/keeps-separate', // super admin only (requireSuperAdmin), like moving a company
     'PUT /users/:id/work-scope', // super admin only (requireSuperAdmin)
     // Group links: edit permission in each linked record's own company (requireLinkEdit, routes/group-links.ts).
     'POST /group-links',
