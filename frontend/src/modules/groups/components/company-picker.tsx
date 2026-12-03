@@ -15,16 +15,18 @@ import { useTreeAccess } from '../hooks/use-company-access';
 import { InCompany } from './in-company';
 
 /** Companies in view where `permission` is granted (checked per company), group company first. */
-export function usePermittedCompanies(permission: string): { ids: string[]; loading: boolean; failed: boolean } {
-  const { companyIds } = useCompanyScope();
+export function usePermittedCompanies(permission: string, withSeparate = false): { ids: string[]; loading: boolean; failed: boolean } {
+  const { companyIds: shared, companyIdsWithSeparate } = useCompanyScope();
+  const companyIds = withSeparate ? companyIdsWithSeparate : shared;
   const { companies } = useCompany();
-  const { accessOf, loading, failed } = useTreeAccess(Boolean(permission));
+  const { accessOf, loading, failed } = useTreeAccess(Boolean(permission), withSeparate);
   // The group with no register of its own holds no legal records: never offered for them.
   const ids = issuingCompanies(companyIds, companies, permission);
   return { ids: permission ? ids.filter((id) => accessOf(id).can(permission)) : [], loading, failed };
 }
 
-export const useCreateChoices = (permission: string): string[] => usePermittedCompanies(permission).ids;
+/** withSeparate: for a page that also lists the group's separate companies (papers). */
+export const useCreateChoices = (permission: string, withSeparate = false): string[] => usePermittedCompanies(permission, withSeparate).ids;
 
 /**
  * The company a page's own create form writes to. On a single company it is

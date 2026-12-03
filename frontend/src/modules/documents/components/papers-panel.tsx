@@ -2,7 +2,7 @@
 
 /** Every company's legal papers in one grid: open one, see what is missing or expiring, send several. */
 import * as React from 'react';
-import { Download, Plus, Search } from 'lucide-react';
+import { Download, Pencil, Plus, Search } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -21,8 +21,8 @@ import { makeZip } from '@/lib/zip';
 import { useCreateChoices } from '@/modules/groups/components/company-picker';
 import { MissingCompanies } from '@/modules/groups/components/missing-companies';
 import { useModuleSkip } from '@/modules/groups/hooks/use-module-skip';
-import { fetchAttachmentBlob, readFileAsDataUrl, viewRecordAttachment } from '@/services/financeService';
-import { getPapers, uploadToLibrary } from '@/services/libraryService';
+import { deleteRecordAttachment, fetchAttachmentBlob, readFileAsDataUrl, viewRecordAttachment } from '@/services/financeService';
+import { getPapers, updateLibraryFile, uploadToLibrary } from '@/services/libraryService';
 import { badPaperDates, NO_PAPER, paperFields, PaperInputs, type PaperForm } from './paper-inputs';
 import { cellsOf, matchesPaper, PAPER_TYPES, paperState, type Paper } from '../lib/papers';
 
@@ -38,10 +38,15 @@ export function PapersPanel() {
   const { can } = usePermissions();
   const skipOff = useModuleSkip();
   const skip = React.useMemo(() => skipOff('documents'), [skipOff]);
-  const creatable = new Set(useCreateChoices(inTree ? 'documents.create' : ''));
+  // Its separate companies' papers show here too, so they can be added and fixed here as well.
+  const creatable = new Set(useCreateChoices(inTree ? 'documents.create' : '', true));
+  const editable = new Set(useCreateChoices(inTree ? 'documents.edit' : '', true));
+  const deletable = new Set(useCreateChoices(inTree ? 'documents.delete' : '', true));
   // A group with no register of its own has no papers: they belong to its companies.
   const umbrella = (id: string) => Boolean(companies.find((c) => c.id === id)?.isUmbrella);
   const mayAdd = (id: string) => !umbrella(id) && (inTree ? creatable.has(id) : can('documents.create'));
+  const mayEdit = (id: string) => (inTree ? editable.has(id) : can('documents.edit'));
+  const mayDelete = (id: string) => (inTree ? deletable.has(id) : can('documents.delete'));
   const scopeKey = inTree ? companyIds.join(',') : selectedCompany?.id ?? '';
 
   const [papers, setPapers] = React.useState<Paper[] | null>(null);
@@ -49,6 +54,7 @@ export function PapersPanel() {
   const [q, setQ] = React.useState('');
   const [picked, setPicked] = React.useState<Set<string>>(new Set());
   const [adding, setAdding] = React.useState<{ companyId: string; type: string } | null>(null);
+  const [editing, setEditing] = React.useState<Paper | null>(null);
   const [zipping, setZipping] = React.useState(false);
   const request = React.useRef(0);
 
@@ -89,6 +95,12 @@ export function PapersPanel() {
         <bdi className="block max-w-[12rem] truncate">{p.paperNumber || p.fileName}</bdi>
         {stateBadge(p)}
       </button>
+      {(mayEdit(p.companyId) || mayDelete(p.companyId)) && (
+        <Button size="icon" variant="ghost" className="h-6 w-6 shrink-0" onClick={() => setEditing(p)}
+          aria-label={tr(`Edit or delete ${p.paperNumber || p.fileName}`, `تعديل أو حذف ${p.paperNumber || p.fileName}`)}>
+          <Pencil className="h-3 w-3" aria-hidden />
+        </Button>
+      )}
     </div>
   );
 
@@ -171,6 +183,8 @@ export function PapersPanel() {
         </div>
       )}
       <AddPaperDialog target={adding} onClose={() => setAdding(null)} onSaved={load} />
+      <EditPaperDialog paper={editing} canEdit={editing ? mayEdit(editing.companyId) : false} canDelete={editing ? mayDelete(editing.companyId) : false}
+        onClose={() => setEditing(null)} onSaved={load} />
     </div>
   );
 }
@@ -214,6 +228,62 @@ function AddPaperDialog({ target, onClose, onSaved }: { target: { companyId: str
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>{tr('Cancel', 'إلغاء')}</Button>
           <Button onClick={save} disabled={saving || !file || tooBig || badDates}>{saving ? tr('Uploading…', 'جارٍ الرفع…') : tr('Save', 'حفظ')}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** Fix a paper's details (type, number, dates) or delete one uploaded by mistake. */
+function EditPaperDialog({ paper, canEdit, canDelete, onClose, onSaved }: {
+  paper: Paper | null; canEdit: boolean; canDelete: boolean; onClose: () => void; onSaved: () => void;
+}) {
+  const { companyName } = useCompanyScope();
+  const { language } = useI18n();
+  const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
+  const { toast } = useToast();
+  const [form, setForm] = React.useState<PaperForm>(NO_PAPER);
+  const [busy, setBusy] = React.useState(false);
+  const [confirming, setConfirming] = React.useState(false);
+  React.useEffect(() => {
+    if (paper) {
+      setForm({ paperType: paper.paperType, paperNumber: paper.paperNumber ?? '', issuedOn: paper.issuedOn ?? '', expiresOn: paper.expiresOn ?? '' });
+      setConfirming(false);
+    }
+  }, [paper]);
+  const badDates = badPaperDates(form);
+
+  const run = async (work: () => Promise<void>, failed: [string, string]) => {
+    setBusy(true);
+    try { await work(); onClose(); onSaved(); }
+    catch (e: any) { toast({ variant: 'destructive', title: tr(...failed), description: e?.message }); }
+    finally { setBusy(false); }
+  };
+  const save = () => paper && run(() => updateLibraryFile(paper.id, paperFields(form)), ['Could not save', 'تعذّر الحفظ']);
+  const remove = () => paper && run(() => deleteRecordAttachment(paper.id), ['Could not delete', 'تعذّر الحذف']);
+
+  return (
+    <Dialog open={Boolean(paper)} onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DialogContent>
+        <DialogHeader><DialogTitle>{paper ? `${paper.fileName} — ${companyName(paper.companyId)}` : ''}</DialogTitle></DialogHeader>
+        {canEdit
+          ? <PaperInputs value={form} onChange={setForm} withType />
+          : <p className="text-sm text-muted-foreground">{tr('You can delete this paper but not change it.', 'تقدر تحذف هذه الورقة لكن ما تقدر تعدّلها.')}</p>}
+        {confirming && (
+          <p className="rounded-md border border-destructive/50 p-2 text-sm text-destructive">
+            {tr('Delete this file for good? This cannot be undone.', 'حذف هذا الملف نهائياً؟ لا يمكن التراجع عن الحذف.')}
+          </p>
+        )}
+        <DialogFooter className="gap-2 sm:justify-between">
+          {canDelete ? (
+            <Button variant="destructive" disabled={busy} onClick={() => (confirming ? remove() : setConfirming(true))}>
+              {confirming ? tr('Yes, delete', 'نعم، احذف') : tr('Delete', 'حذف')}
+            </Button>
+          ) : <span />}
+          <div className="flex gap-2">
+            <Button variant="outline" onClick={onClose}>{tr('Cancel', 'إلغاء')}</Button>
+            {canEdit && <Button onClick={save} disabled={busy || badDates}>{tr('Save', 'حفظ')}</Button>}
+          </div>
         </DialogFooter>
       </DialogContent>
     </Dialog>
