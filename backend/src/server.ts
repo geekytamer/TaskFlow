@@ -351,7 +351,7 @@ import { runCampaignPass } from './services/whatsappCampaigns';
 import { normalizeNiches } from './niches';
 import { subtreeIds, topOf } from './companies/tree';
 import { planGroupScope, SCOPE_ROLES, scopeGiven, type WorkScope } from './companies/work-scope';
-import { askedCompanyIds, groupDashboard } from './authz/group-dashboard';
+import { askedCompanyIds, groupDashboard, groupMyWork } from './authz/group-dashboard';
 const ledgerAccountTypes: LedgerAccountType[] = [
   'Asset',
   'Liability',
@@ -8704,9 +8704,13 @@ export function createServer(options: CreateServerOptions = {}) {
       if (req.query.scope === 'tree') {
         const asked = askedCompanyIds(req.query.companyIds);
         const tree = subtreeIds(store.companyTreeNodes(), req.params.companyId).filter((id) => !asked || asked.has(id));
-        return res.json(groupDashboard(
-          { store, allowsRule, viewerOf, accessibleCompanyIds }, req, req.params.companyId, tree,
-        ));
+        const days = req.query.days === undefined ? 30 : Number(req.query.days);
+        if (!(INSIGHT_PERIODS as readonly number[]).includes(days)) throw new HttpError(400, 'days must be 30, 90 or 365.');
+        return res.json({
+          ...groupDashboard({ store, allowsRule, viewerOf, accessibleCompanyIds }, req, req.params.companyId, tree),
+          // The person's own work across the same companies (group-dashboard.ts).
+          mine: groupMyWork({ store, allowsKey, viewerOf, accessibleCompanyIds }, req, req.params.companyId, tree, days),
+        });
       }
       // v2: company access and the declared dashboard.view decide, so a
       // person reached through a group gets in. Legacy/shadow: a role here.

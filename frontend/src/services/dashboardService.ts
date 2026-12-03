@@ -99,16 +99,46 @@ export interface GroupDashboard {
   /** Money per currency; a group may run companies in several. */
   money: GroupMoney[];
   observations: Array<{ id: string; text: string; companyId?: string }>;
+  /**
+   * The person's own work across the same companies: their tasks only, in
+   * every company they may open a dashboard in. `missing` names the rest.
+   */
+  mine: GroupMyWork | null;
 }
+
+export interface GroupMyWork {
+  payload: DashboardPayload;
+  insights: DashboardInsights | null;
+  companies: Array<{ id: string; name: string }>;
+  missing: Array<{ id: string; name: string }>;
+}
+
+/** Which screen a group's dashboard is: the overview, or the person's own work when no company reports to them. */
+export function groupDashboardMode(data: Pick<GroupDashboard, 'perCompany' | 'mine'> | null): 'overview' | 'my-work' {
+  if (!data) return 'overview';
+  return data.perCompany.length === 0 && (data.mine?.companies.length ?? 0) > 0 ? 'my-work' : 'overview';
+}
+
+const mapMyWork = (raw: any): GroupMyWork | null =>
+  raw && typeof raw === 'object'
+    ? {
+        // One person's tasks from several companies: the personal view, not a company's.
+        payload: mapDashboardPayload({ ...raw, companyId: '', role: 'Employee', scope: 'personal' }),
+        insights: raw.insights && Array.isArray(raw.insights.kpis) ? (raw.insights as DashboardInsights) : null,
+        companies: Array.isArray(raw.companies) ? raw.companies : [],
+        missing: Array.isArray(raw.missing) ? raw.missing : [],
+      }
+    : null;
 
 /** A whole group's companies in one dashboard; `companyIds` narrows it. */
 export async function getGroupDashboardPayload(
   groupCompanyId: string,
   companyIds: string[] = [],
+  days: InsightPeriod = 30,
 ): Promise<GroupDashboard | null> {
   if (!groupCompanyId) return null;
   const filter = companyIds.length ? `&companyIds=${encodeURIComponent(companyIds.join(','))}` : '';
-  const raw = await apiFetch<any>(`/companies/${encodeURIComponent(groupCompanyId)}/dashboard?scope=tree${filter}`);
+  const raw = await apiFetch<any>(`/companies/${encodeURIComponent(groupCompanyId)}/dashboard?scope=tree${filter}&days=${days}`);
   return {
     // A group has no single role or company: it reads as a company-wide view.
     payload: mapDashboardPayload({ ...raw, companyId: '', role: 'Admin', scope: 'company' }),
@@ -117,6 +147,7 @@ export async function getGroupDashboardPayload(
     perCompany: Array.isArray(raw.perCompany) ? raw.perCompany : [],
     money: Array.isArray(raw.money) ? raw.money : [],
     observations: Array.isArray(raw.observations) ? raw.observations : [],
+    mine: mapMyWork(raw.mine),
   };
 }
 
