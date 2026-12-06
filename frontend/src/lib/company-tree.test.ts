@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { groupChoices, isGroupCompany, requestCompanyIds, scopeCompanyIds, subtree, sharedSubtree, treeOrder } from './company-tree';
+import { groupChoices, joinableCompanies, isGroupCompany, requestCompanyIds, scopeCompanyIds, subtree, sharedSubtree, treeOrder } from './company-tree';
 
 const companies = [
   { id: 'g' },
@@ -89,4 +89,19 @@ test('a company can join a group at the top, never one under itself; a group sta
   assert.deepEqual(groupChoices(list, 'practice'), []);
   // Under a company inside a group: that parent stays offered.
   assert.deepEqual(groupChoices([...list, { id: 'deep', parentCompanyId: 'a' }], 'deep'), ['a', 'g', 'h', 'u']);
+});
+
+test('companies that can join a group: on their own at the top, not a group, not practice', () => {
+  const list = [
+    { id: 'g', isUmbrella: true },
+    { id: 'a', parentCompanyId: 'g' },
+    { id: 'h' },
+    { id: 'h1', parentCompanyId: 'h' },
+    { id: 'solo' },
+    { id: 'practice', isTraining: true },
+    { id: 'u', isUmbrella: true },
+    { id: 'solo2' },
+  ];
+  assert.deepEqual(joinableCompanies(list, 'g'), ['solo', 'solo2']);
+  assert.deepEqual(joinableCompanies(list, 'h'), ['solo', 'solo2']);
 });
