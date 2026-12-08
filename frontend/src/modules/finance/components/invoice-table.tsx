@@ -36,6 +36,7 @@ import { useCompanyAccess } from '@/modules/groups/hooks/use-company-access';
 import { useModuleSkip } from '@/modules/groups/hooks/use-module-skip';
 import { useRowMoney } from '@/modules/groups/hooks/use-row-money';
 import { inCompanyCurrencies, newestFirst, templateFor } from '../lib/finance-rows';
+import { invoiceOrigins } from '../lib/invoice-origins';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useToast } from '@/hooks/use-toast';
 import {
@@ -630,13 +631,21 @@ export function InvoiceTable() {
                   </div>
                 </TableCell>
                 <TableCell>
-                  <div className="flex flex-wrap gap-2">
-                    {invoice.lineItems.map((item, index) => (
-                      <Badge key={`${item.taskId || invoice.campaignId || item.description}-${index}`} variant="outline">
-                        {getOriginLabel(invoice, item)}
-                      </Badge>
-                    ))}
-                  </div>
+                  {(() => {
+                    const { shown, hidden } = invoiceOrigins(invoice.lineItems.map((item) => getOriginLabel(invoice, item)));
+                    return (
+                      <div className="flex max-w-[16rem] flex-wrap gap-1.5">
+                        {shown.map((label) => (
+                          <Badge key={label} variant="outline" className="max-w-full" title={label}>
+                            <span className="truncate">{label}</span>
+                          </Badge>
+                        ))}
+                        {hidden.length > 0 && (
+                          <Badge variant="secondary" title={hidden.join('\n')}>+{hidden.length}</Badge>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </TableCell>
                 <TableCell className="text-end">
                   <div className="flex justify-end gap-2">
