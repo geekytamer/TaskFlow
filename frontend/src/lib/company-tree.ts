@@ -69,6 +69,21 @@ export function groupChoices(
   return parent && !tops.includes(parent) ? [parent, ...tops] : tops;
 }
 
+/**
+ * The companies that can be brought into a group: ones standing on their own
+ * at the top. A group (with companies, or with no register of its own) and a
+ * practice company never join one.
+ */
+export function joinableCompanies(
+  companies: readonly (TreeCompany & { isUmbrella?: boolean; isTraining?: boolean })[],
+  groupId: string,
+): string[] {
+  const hasChildren = (id: string) => companies.some((c) => c.parentCompanyId === id);
+  return companies
+    .filter((c) => c.id !== groupId && !c.parentCompanyId && !c.isTraining && !c.isUmbrella && !hasChildren(c.id))
+    .map((c) => c.id);
+}
+
 export const isGroupCompany = (companies: readonly TreeCompany[], id: string): boolean =>
   companies.some((c) => c.parentCompanyId === id);
 

@@ -22,6 +22,7 @@ import { CurrencyAmount } from '@/lib/currency';
 import { cn } from '@/lib/utils';
 import type { GroupDashboard, GroupMyWork } from '@/services/dashboardService';
 import { MyWorkStrip } from './my-work-strip';
+import { GroupAddCompany } from './group-add-company';
 import { ScopeBar } from './scope-bar';
 
 /** The columns a group is read by, in the order an owner asks about them. */
@@ -190,7 +191,10 @@ export function GroupOverview({ data, loading, myWork }: {
 
           <Card>
             <CardHeader className="pb-3">
-              <CardTitle className="text-base">{tr('Companies', 'الشركات')}</CardTitle>
+              <div className="flex items-center justify-between gap-2">
+                <CardTitle className="text-base">{tr('Companies', 'الشركات')}</CardTitle>
+                <GroupAddCompany groupId={group.id} groupName={group.name} />
+              </div>
               <p className="text-sm text-muted-foreground">
                 {sortedColumn?.money && manyCurrencies
                   ? tr(
