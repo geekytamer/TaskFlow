@@ -13,6 +13,7 @@ import { ScopeBar } from '@/modules/groups/components/scope-bar';
 import { useCompanyScope } from '@/context/company-scope-context';
 import { CreateInCompany } from '@/modules/groups/components/company-picker';
 import { ClosedCompanies } from './closed-companies';
+import { WorkInGroupNotice } from '@/modules/groups/components/work-in-group-notice';
 
 export function ProjectsPage() {
   const { user } = useAuthGuard();
@@ -42,6 +43,8 @@ export function ProjectsPage() {
           )}
         </div>
       </div>
+
+      <WorkInGroupNotice />
 
       <ClosedCompanies path="/projects" />
 

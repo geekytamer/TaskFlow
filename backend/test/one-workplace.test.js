@@ -105,3 +105,50 @@ test('moving existing work into the group keeps every row and leaves a separate 
   assert.equal(store.projectServes(store.getProjectById(pa.id), b.id), true, 'sister companies share the group projects');
   assert.equal(store.projectServes(store.getProjectById(pa.id), peak.id), false, 'a separate company does not');
 });
+
+for (const engine of ['legacy', 'shadow', 'v2']) {
+  test(`a moved project keeps its client and people from the company it is for (${engine})`, async () => {
+    const { store, group, a, mk, call } = setup(engine);
+    const lead = mk([group, a]);
+    const onlyA = mk([a], 'Employee');
+    const client = store.createContact({ companyId: a.id, name: 'Samail factory', roles: ['Client'] });
+    const made = await call(lead, 'post', '/projects', { ...project(a.id), clientId: client.id, memberIds: [onlyA.id] });
+    assert.equal(made.status, 201, JSON.stringify(made.body));
+    assert.equal(made.body.companyId, group.id);
+    const edited = await call(lead, 'put', `/projects/${made.body.id}`, { status: 'On Hold' });
+    assert.equal(edited.status, 200, JSON.stringify(edited.body));
+    const t = await call(lead, 'post', '/tasks', task(a.id, { projectId: made.body.id }));
+    assert.equal(t.status, 201, JSON.stringify(t.body));
+    const clientTasks = await call(lead, 'get', `/companies/${a.id}/clients/${client.id}/tasks`);
+    assert.equal(clientTasks.status, 200, JSON.stringify(clientTasks.body));
+    assert.deepEqual(clientTasks.body.map((x) => x.id), [t.body.id], 'the client page still shows its work');
+  });
+
+  test(`work is never placed for a company the person is not in (${engine})`, async () => {
+    const { group, a, mk, call } = setup(engine);
+    const groupOnly = mk([group]);
+    assert.equal((await call(groupOnly, 'post', '/tasks', task(a.id))).status, 403);
+  });
+}
+
+test('work follows a company into the group, out when it becomes separate, and back', () => {
+  const { store, group, a, mk } = setup('legacy');
+  const staff = mk([group, a]);
+  const later = store.createCompany({ name: 'Later' });
+  const old = store.createTask({ ...task(later.id, { projectId: '' }), ownerId: staff.id, createdAt: new Date() });
+  store.setCompanyParent(later.id, group.id, null);
+  assert.equal(store.getTaskById(old.id).companyId, group.id, 'a company joining the group brings its work');
+  assert.equal(store.getTaskById(old.id).forCompanyId, later.id);
+
+  const ta = store.createTask({ ...task(a.id, { projectId: '' }), ownerId: staff.id, createdAt: new Date() });
+  store.moveWorkIntoGroups();
+  assert.equal(store.getTaskById(ta.id).companyId, group.id);
+  store.setCompanyKeepsSeparate(a.id, true, null);
+  assert.equal(store.getTaskById(ta.id).companyId, a.id, 'a company that keeps its own work takes it back');
+  assert.equal(store.getTaskById(ta.id).forCompanyId, undefined);
+  store.setCompanyKeepsSeparate(a.id, false, null);
+  assert.equal(store.getTaskById(ta.id).companyId, group.id);
+  store.setCompanyUmbrella(group.id, false);
+  assert.equal(store.getTaskById(ta.id).companyId, a.id, 'a group with its own register leaves work in each company');
+  assert.equal(store.getTaskById(old.id).companyId, later.id);
+});

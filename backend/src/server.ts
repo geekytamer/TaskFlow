@@ -1211,10 +1211,16 @@ export function createServer(options: CreateServerOptions = {}) {
    * the group (one workplace, owner 2026-12-09), marked for that company, when
    * the person works in the group; otherwise they stay where they were asked.
    */
-  const placeWork = (req: AuthedRequest, payload: { companyId?: string; forCompanyId?: string }) => {
+  const placeWork = (req: AuthedRequest, payload: { companyId?: string; forCompanyId?: string }, leadOnly = false) => {
     const asked = payload.companyId!;
     const home = store.workHomeOf(asked);
-    if (home === asked || !companyReach(req.user!, home)) return;
+    if (home === asked) return;
+    // Only for a company the person works in, and never to a place where they couldn't make it.
+    requireCompanyAccess(req, asked);
+    if (!companyReach(req.user!, home)) return;
+    if (leadOnly) {
+      try { requireCompanyRole(req.user!, home, ['Admin', 'Manager']); } catch { return; }
+    }
     payload.companyId = home;
     payload.forCompanyId = asked;
   };
@@ -1802,6 +1808,23 @@ export function createServer(options: CreateServerOptions = {}) {
     }
   };
 
+  /** A project's people: of its company, or of any company whose work lives in it (one workplace). */
+  const ensureWorkMembers = (userIds: string[], companyId: string, fieldName: string) => {
+    if (!userIds.length) return;
+    const allowed = new Set(store.workCompaniesOf(companyId).flatMap((id) => store.getUsersByCompany(id).map((user) => user.id)));
+    const invalidUserId = userIds.find((userId) => !allowed.has(userId));
+    if (invalidUserId) throw new HttpError(400, `${fieldName} contains user ${invalidUserId}, which does not belong to company ${companyId}.`);
+  };
+
+  /** A project's client: of its company, or of a company whose work lives in it. */
+  const ensureWorkClient = (clientId: string | undefined, companyId: string) => {
+    if (!clientId) return;
+    const client = store.getClientById(clientId);
+    if (!client || !store.workCompaniesOf(companyId).includes(client.companyId)) {
+      throw new HttpError(400, `Client ${clientId} does not belong to company ${companyId}.`);
+    }
+  };
+
   const ensureProjectBelongsToCompany = (projectId: string, companyId: string) => {
     const project = store.getProjectById(projectId);
     if (!project || project.companyId !== companyId) {
@@ -2346,7 +2369,7 @@ export function createServer(options: CreateServerOptions = {}) {
   }
   const routeContext: RouteContext = {
     documentText,
-    store, permissionsEngine: engine, authMiddleware, requireCompanyAccess, requireCompanyRoles, allowsRule, allowsKey, requirePermission, forbidden, withActor, viewerOf, maskFor, maskEvent, seesField, requireFieldEdit, requireFieldEdits, canSee, canViewProject, canViewTask, requireTaskWork, showGuest, ensureClientBelongsToCompany, parseInvoiceLineItems,
+    store, permissionsEngine: engine, authMiddleware, requireCompanyAccess, requireCompanyRoles, allowsRule, allowsKey, requirePermission, forbidden, withActor, viewerOf, maskFor, maskEvent, seesField, requireFieldEdit, requireFieldEdits, canSee, canViewProject, canViewTask, requireTaskWork, showGuest, ensureClientBelongsToCompany, ensureWorkClient, parseInvoiceLineItems,
     requireSuperAdmin, ensureSalesItemsBelongToCompany, accessibleCompanyIds, logger, uploadedImage, parseSalesOrderItems,
   };
   const sendPasswordLink = makePasswordLinkSender(store, options.sendPasswordEmail ?? sendPasswordEmail, logger);
@@ -3750,10 +3773,10 @@ export function createServer(options: CreateServerOptions = {}) {
     authMiddleware,
     handler((req, res) => {
       const payload: ReturnType<typeof parseProjectPayload> & { forCompanyId?: string } = parseProjectPayload(req.body);
-      placeWork(req, payload);
+      placeWork(req, payload, true);
       requireCompanyRoles(req, payload.companyId!, ['Admin', 'Manager']);
-      ensureUsersBelongToCompany(payload.memberIds || [], payload.companyId!, 'memberIds');
-      ensureClientBelongsToCompany(payload.clientId, payload.companyId!);
+      ensureWorkMembers(payload.memberIds || [], payload.companyId!, 'memberIds');
+      ensureWorkClient(payload.clientId, payload.companyId!);
       const project = withActor(req, () =>
         store.createProject({
           name: payload.name!,
@@ -3792,8 +3815,8 @@ export function createServer(options: CreateServerOptions = {}) {
       const targetCompanyId = payload.companyId || existing.companyId;
       const targetMemberIds = payload.memberIds ?? existing.memberIds ?? [];
       const targetClientId = payload.clientId !== undefined ? payload.clientId : existing.clientId;
-      ensureUsersBelongToCompany(targetMemberIds, targetCompanyId, 'memberIds');
-      ensureClientBelongsToCompany(targetClientId, targetCompanyId);
+      ensureWorkMembers(targetMemberIds, targetCompanyId, 'memberIds');
+      ensureWorkClient(targetClientId, targetCompanyId);
       const effStart = payload.startDate === null ? null : payload.startDate ?? existing.startDate;
       const effEnd = payload.endDate === null ? null : payload.endDate ?? existing.endDate;
       if (effStart && effEnd && Date.parse(effStart) > Date.parse(effEnd)) {
@@ -3826,7 +3849,7 @@ export function createServer(options: CreateServerOptions = {}) {
       requireCompanyRoles(req, project.companyId, ['Admin', 'Manager']);
       const body = asRecord(req.body, 'body');
       const userId = requiredString(body.userId, 'userId');
-      ensureUsersBelongToCompany([userId], project.companyId, 'userId');
+      ensureWorkMembers([userId], project.companyId, 'userId');
       const updated = withActor(req, () => store.addProjectMember(req.params.id, userId));
       if (!updated) throw new HttpError(404, 'Project not found.');
       res.json(updated);
@@ -3840,7 +3863,7 @@ export function createServer(options: CreateServerOptions = {}) {
       const project = store.getProjectById(req.params.id);
       if (!project) throw new HttpError(404, 'Project not found.');
       requireCompanyRoles(req, project.companyId, ['Admin', 'Manager']);
-      ensureUsersBelongToCompany([req.params.userId], project.companyId, 'userId');
+      ensureWorkMembers([req.params.userId], project.companyId, 'userId');
       const updated = withActor(req, () => store.removeProjectMember(req.params.id, req.params.userId));
       if (!updated) throw new HttpError(404, 'Project not found.');
       res.json(updated);
@@ -3901,14 +3924,19 @@ export function createServer(options: CreateServerOptions = {}) {
       const companyId = req.params.companyId;
       if (!store.isModuleEnabled(companyId, 'projects')) { res.json([]); return; }
       const viewer = viewerOf(req);
-      const projects = visible(viewer, 'projects', companyId, { alias: 'cp' });
-      res.json(store.listVisibleTasks(
-        [{ companyId, viewer, platformSupport: Boolean(req.user!.isSuperAdmin) }],
-        {
-          sql: `t.projectId IN (SELECT cp.id FROM projects cp WHERE cp.companyId = ? AND cp.clientId = ? AND ${projects.sql})`,
-          params: [companyId, req.params.clientId, ...projects.params],
-        },
-      ));
+      // The client's work may live in the group (one workplace): read there too, as far as the person reaches.
+      const home = store.workHomeOf(companyId);
+      const homes = home !== companyId && companyReach(req.user!, home) && store.isModuleEnabled(home, 'projects') ? [companyId, home] : [companyId];
+      res.json(homes.flatMap((where) => {
+        const projects = visible(viewer, 'projects', where, { alias: 'cp' });
+        return store.listVisibleTasks(
+          [{ companyId: where, viewer, platformSupport: Boolean(req.user!.isSuperAdmin) }],
+          {
+            sql: `t.projectId IN (SELECT cp.id FROM projects cp WHERE cp.companyId = ? AND cp.clientId = ? AND ${projects.sql})`,
+            params: [where, req.params.clientId, ...projects.params],
+          },
+        );
+      }));
     }),
   );
 

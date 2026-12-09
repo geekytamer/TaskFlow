@@ -7362,6 +7362,8 @@ export class DataStore {
     this.db.transaction(() => {
       this.db.prepare('UPDATE companies SET keepsSeparate = ? WHERE id = ?').run(on ? 1 : 0, companyId);
       this.syncHoldingGroup(topOf(this.companyTreeNodes(), companyId), actorId);
+      // Its tasks and projects follow where its work now lives.
+      this.moveWorkIntoGroups();
     })();
     return this.getCompanyById(companyId)!;
   }
@@ -7377,7 +7379,11 @@ export class DataStore {
     const company = this.getCompanyById(companyId);
     if (!company) throw new HttpError(404, 'Company not found.');
     if (on && company.parentCompanyId) throw new HttpError(400, 'Only a group, not a company inside one, can have no register of its own.');
-    this.db.prepare('UPDATE companies SET isUmbrella = ? WHERE id = ?').run(on ? 1 : 0, companyId);
+    this.db.transaction(() => {
+      this.db.prepare('UPDATE companies SET isUmbrella = ? WHERE id = ?').run(on ? 1 : 0, companyId);
+      // The group's companies' tasks and projects follow where their work now lives.
+      this.moveWorkIntoGroups();
+    })();
     return this.getCompanyById(companyId)!;
   }
 
@@ -7527,6 +7533,12 @@ export class DataStore {
     return (this.db.prepare("SELECT id FROM users WHERE json_valid(workScope) AND json_extract(workScope, '$.kind') = 'group' AND json_extract(workScope, '$.groupId') = ?").all(groupId) as Array<{ id: string }>).map((r) => r.id);
   }
 
+  /** The companies whose tasks and projects live in this one: itself, and for a group with no register its shared companies. */
+  workCompaniesOf(homeId: string): string[] {
+    const ids = (this.db.prepare('SELECT id FROM companies').all() as Array<{ id: string }>).map((r) => r.id);
+    return ids.filter((id) => id === homeId || this.workHomeOf(id) === homeId);
+  }
+
   /** A company's costs may go on its own projects or on those of the group its work lives in. */
   projectServes(project: { companyId: string }, companyId: string): boolean {
     return project.companyId === companyId || project.companyId === this.workHomeOf(companyId);
@@ -7539,29 +7551,54 @@ export class DataStore {
   }
 
   /**
-   * Moves the tasks and projects of every company whose work lives in its
-   * group into that group, with what hangs on them (stages, time, files,
-   * history, alerts, follow-ups, shares, project templates). Each keeps its
-   * company as `forCompanyId`. Nothing is deleted; running it again is a no-op.
+   * Keeps every task and project where its company's work lives
+   * (companies/work-home.ts): into a group with no register, marked with the
+   * company it is for (`forCompanyId`), and back out when the company leaves
+   * the group or keeps its own work. What hangs on each moved record (stages,
+   * time, files, history, alerts, follow-ups, shares) moves with it. Nothing
+   * is deleted; running it again changes nothing.
    */
   moveWorkIntoGroups(): { tasks: number; projects: number } {
     const moved = { tasks: 0, projects: 0 };
-    const ids = (this.db.prepare('SELECT id FROM companies').all() as Array<{ id: string }>).map((r) => r.id);
+    const hasTable = (table: string) => Boolean(this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table));
+    const follow = (table: string, set: string, where: string, ...args: unknown[]) => {
+      if (hasTable(table)) this.db.prepare(`UPDATE ${table} SET ${set} WHERE ${where}`).run(...args);
+    };
     const run = this.db.transaction(() => {
-      for (const companyId of ids) {
-        const home = this.workHomeOf(companyId);
-        if (home === companyId) continue;
-        moved.tasks += this.db.prepare('UPDATE tasks SET forCompanyId = COALESCE(forCompanyId, companyId), companyId = ? WHERE companyId = ?').run(home, companyId).changes;
-        moved.projects += this.db.prepare('UPDATE projects SET forCompanyId = COALESCE(forCompanyId, companyId), companyId = ? WHERE companyId = ?').run(home, companyId).changes;
-        const follow = (table: string, where: string) => {
-          if (!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table)) return;
-          this.db.prepare(`UPDATE ${table} SET companyId = ? WHERE companyId = ? AND ${where}`).run(home, companyId);
-        };
-        follow('project_milestones', '1 = 1');
-        follow('project_templates', '1 = 1');
-        follow('time_entries', '1 = 1');
-        for (const table of ['record_attachments', 'activity_events', 'notifications', 'follow_ups']) follow(table, "entityType IN ('task', 'project')");
-        follow('record_shares', "area IN ('tasks', 'projects')");
+      const homes = new Map<string, string>();
+      const homeOf = (id: string) => {
+        if (!homes.has(id)) homes.set(id, this.workHomeOf(id));
+        return homes.get(id)!;
+      };
+      for (const kind of ['tasks', 'projects'] as const) {
+        const rows = this.db.prepare(`SELECT id, companyId, forCompanyId FROM ${kind}`).all() as Array<{ id: string; companyId: string; forCompanyId: string | null }>;
+        for (const row of rows) {
+          const owner = row.forCompanyId ?? row.companyId;
+          const home = homeOf(owner);
+          if (home === row.companyId) continue;
+          const forCompanyId = home === owner ? null : owner;
+          this.db.prepare(`UPDATE ${kind} SET companyId = ?, forCompanyId = ? WHERE id = ?`).run(home, forCompanyId, row.id);
+          moved[kind] += 1;
+          if (kind === 'tasks') {
+            follow('time_entries', 'companyId = ?', 'taskId = ?', home, row.id);
+            follow('record_shares', 'companyId = ?', "area = 'tasks' AND recordId = ?", home, row.id);
+          } else {
+            follow('project_milestones', 'companyId = ?', 'projectId = ?', home, row.id);
+            follow('record_shares', 'companyId = ?', "area = 'projects' AND recordId = ?", home, row.id);
+          }
+          const entityType = kind === 'tasks' ? 'task' : 'project';
+          for (const table of ['record_attachments', 'activity_events', 'notifications', 'follow_ups']) {
+            follow(table, 'companyId = ?', 'entityType = ? AND entityId = ?', home, entityType, row.id);
+          }
+        }
+      }
+      // A company's project templates go where its projects are made.
+      if (hasTable('project_templates')) {
+        const templates = this.db.prepare('SELECT id, companyId FROM project_templates').all() as Array<{ id: string; companyId: string }>;
+        for (const t of templates) {
+          const home = homeOf(t.companyId);
+          if (home !== t.companyId) this.db.prepare('UPDATE project_templates SET companyId = ? WHERE id = ?').run(home, t.id);
+        }
       }
     });
     run();
@@ -7610,6 +7647,8 @@ export class DataStore {
       // Only companies that are still at the top keep a holding group.
       const tops = new Set([oldTop, newTop].filter((id) => !companies.find((c) => c.id === id)?.parentCompanyId));
       tops.forEach((top) => this.syncHoldingGroup(top, actorId));
+      // Tasks and projects follow where the moved companies' work now lives.
+      this.moveWorkIntoGroups();
     })();
     return this.getCompanyById(childId)!;
   }
@@ -9202,7 +9241,8 @@ export class DataStore {
   /** A new project from a template, every date laid out from the chosen start. People who left the company are dropped. */
   createProjectFromTemplate(template: ProjectTemplate, input: { name: string; startDate: Date; clientId?: string; ownerId: string }): Project {
     const body = template.body;
-    const staff = new Set(this.listUserIdsByCompanyRoles(template.companyId, ['Admin', 'Manager', 'Employee', 'Accountant']));
+    // A group's template keeps the people of every company whose work lives there.
+    const staff = new Set(this.workCompaniesOf(template.companyId).flatMap((id) => this.listUserIdsByCompanyRoles(id, ['Admin', 'Manager', 'Employee', 'Accountant'])));
     const keep = (ids: string[]) => ids.filter((id) => staff.has(id));
     const start = input.startDate;
     const projectStart = shiftDays(start, body.startOffset ?? 0)!;
