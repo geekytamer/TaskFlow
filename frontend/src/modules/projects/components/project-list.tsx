@@ -199,7 +199,7 @@ export function ProjectList() {
                       <CardTitle className="truncate text-lg"><bdi>{displayName(project, language)}</bdi></CardTitle>
                     </div>
                     {showCompany && (
-                      <p className="text-xs text-muted-foreground">{companyName(project.companyId)}</p>
+                      <p className="text-xs text-muted-foreground">{companyName(project.forCompanyId ?? project.companyId)}</p>
                     )}
                     <CardDescription className="line-clamp-2 h-10 whitespace-normal">
                       {project.description}

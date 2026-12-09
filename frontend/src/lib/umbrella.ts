@@ -15,3 +15,18 @@ export function issuingCompanies<T extends { id: string; isUmbrella?: boolean }>
   const umbrellas = new Set(companies.filter((c) => c.isUmbrella).map((c) => c.id));
   return ids.filter((id) => !umbrellas.has(id));
 }
+
+/** Day-to-day work: in a group with no register it all lives in the group (one workplace, owner 2026-12-09). */
+const WORK_MODULES = ['tasks', 'projects'];
+
+export function isWorkRecord(permission: string): boolean {
+  return Boolean(permission) && WORK_MODULES.includes(permission.split('.')[0]);
+}
+
+/** The app section of tasks and projects (lib/company-section.ts). */
+export const WORK_SECTION = 'work';
+
+/** Whether a section of a group with no register is one workplace: no company filter, nothing to pick. */
+export function isOneWorkplace(section: string, company: { isUmbrella?: boolean } | null | undefined): boolean {
+  return section === WORK_SECTION && Boolean(company?.isUmbrella);
+}

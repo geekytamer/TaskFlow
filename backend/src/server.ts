@@ -1206,6 +1206,19 @@ export function createServer(options: CreateServerOptions = {}) {
     canAccessCompany(user, companyId)
     || (engine === 'v2' && store.authz.holdingCompanyIds(user.id).includes(companyId));
 
+  /**
+   * Tasks and projects asked for a company of a group with no register go to
+   * the group (one workplace, owner 2026-12-09), marked for that company, when
+   * the person works in the group; otherwise they stay where they were asked.
+   */
+  const placeWork = (req: AuthedRequest, payload: { companyId?: string; forCompanyId?: string }) => {
+    const asked = payload.companyId!;
+    const home = store.workHomeOf(asked);
+    if (home === asked || !companyReach(req.user!, home)) return;
+    payload.companyId = home;
+    payload.forCompanyId = asked;
+  };
+
   /** The companies a person reaches under the configured engine (see companyReach). */
   const accessibleCompanyIds = (user: SanitizedUser): string[] =>
     engine === 'v2'
@@ -3735,7 +3748,8 @@ export function createServer(options: CreateServerOptions = {}) {
     '/projects',
     authMiddleware,
     handler((req, res) => {
-      const payload = parseProjectPayload(req.body);
+      const payload: ReturnType<typeof parseProjectPayload> & { forCompanyId?: string } = parseProjectPayload(req.body);
+      placeWork(req, payload);
       requireCompanyRoles(req, payload.companyId!, ['Admin', 'Manager']);
       ensureUsersBelongToCompany(payload.memberIds || [], payload.companyId!, 'memberIds');
       ensureClientBelongsToCompany(payload.clientId, payload.companyId!);
@@ -3747,6 +3761,7 @@ export function createServer(options: CreateServerOptions = {}) {
           description: payload.description || '',
           color: payload.color || '',
           companyId: payload.companyId!,
+          forCompanyId: payload.forCompanyId,
           visibility: payload.visibility!,
           memberIds: payload.memberIds || [],
           clientId: payload.clientId,
@@ -3900,7 +3915,8 @@ export function createServer(options: CreateServerOptions = {}) {
     '/tasks',
     authMiddleware,
     handler((req, res) => {
-      const payload = parseTaskPayload(req.body);
+      const payload: ReturnType<typeof parseTaskPayload> & { forCompanyId?: string } = parseTaskPayload(req.body);
+      placeWork(req, payload);
       requireCompanyAccess(req, payload.companyId!);
       requireModuleOn(payload.companyId!, 'tasks');
       if (payload.projectId) {
@@ -3923,6 +3939,7 @@ export function createServer(options: CreateServerOptions = {}) {
           assignedUserIds: payload.assignedUserIds || [],
           tags: payload.tags || [],
           companyId: payload.companyId!,
+          forCompanyId: payload.forCompanyId,
           projectId: payload.projectId ?? '',
           color: payload.color,
           dependencies: payload.dependencies || [],

@@ -16,10 +16,11 @@ import { useCompanyScope } from '@/context/company-scope-context';
 import { useI18n } from '@/context/i18n-context';
 
 export function ScopeBar({ className }: { className?: string }) {
-  const { isGroup, scope, setScope, locked } = useCompanyScope();
+  const { isGroup, scope, setScope, locked, oneWorkplace } = useCompanyScope();
   const { language } = useI18n();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
-  if (!isGroup) return null;
+  // Tasks and projects of a group with no register are one workplace: nothing to choose.
+  if (!isGroup || oneWorkplace) return null;
   // Fixed by the super admin: the whole group, narrowed only by the company filter.
   if (locked) return <div className={cn('flex items-center gap-2', className)}><CompanyFilter /></div>;
   return (

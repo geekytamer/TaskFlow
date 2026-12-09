@@ -8,6 +8,7 @@ import { slaOf } from '../conversations/sla';
 import { currentPapers, newestFirst, reminderStep, type PaperDetails } from '../documents/papers';
 import { DocumentTextStore } from '../documents/text-store';
 import { childIds, sharedSubtreeIds, subtreeIds, topOf, wouldCycle } from '../companies/tree';
+import { workHomeOf as workHomeIn } from '../companies/work-home';
 import { taskWeek, weekStartOf } from '../tasks/task-week';
 import path from 'path';
 import crypto from 'crypto';
@@ -6310,6 +6311,17 @@ export class DataStore {
           if (!cols.includes('discountType')) this.db.exec('ALTER TABLE campaign_deliverables ADD COLUMN discountType TEXT;');
         },
       },
+      {
+        // One workplace (owner 2026-12-09): a group with no register keeps its companies' tasks and projects, each marked for its company.
+        id: '187_one_workplace',
+        run: () => {
+          for (const table of ['tasks', 'projects']) {
+            const cols = (this.db.prepare(`PRAGMA table_info(${table})`).all() as any[]).map((c) => c.name);
+            if (!cols.includes('forCompanyId')) this.db.exec(`ALTER TABLE ${table} ADD COLUMN forCompanyId TEXT;`);
+          }
+          this.moveWorkIntoGroups();
+        },
+      },
     ];
 
     migrations.forEach((migration) => {
@@ -7515,6 +7527,42 @@ export class DataStore {
     return (this.db.prepare("SELECT id FROM users WHERE json_valid(workScope) AND json_extract(workScope, '$.kind') = 'group' AND json_extract(workScope, '$.groupId') = ?").all(groupId) as Array<{ id: string }>).map((r) => r.id);
   }
 
+  /** Where a company's tasks and projects live (companies/work-home.ts). */
+  workHomeOf(companyId: string): string {
+    const rows = this.db.prepare('SELECT id, parentCompanyId, isUmbrella, keepsSeparate FROM companies').all() as Array<{ id: string; parentCompanyId: string | null; isUmbrella: number; keepsSeparate: number }>;
+    return workHomeIn(rows.map((r) => ({ id: r.id, parentCompanyId: r.parentCompanyId, isUmbrella: r.isUmbrella === 1, keepsSeparate: r.keepsSeparate === 1 })), companyId);
+  }
+
+  /**
+   * Moves the tasks and projects of every company whose work lives in its
+   * group into that group, with what hangs on them (stages, time, files,
+   * history, alerts, follow-ups, shares, project templates). Each keeps its
+   * company as `forCompanyId`. Nothing is deleted; running it again is a no-op.
+   */
+  moveWorkIntoGroups(): { tasks: number; projects: number } {
+    const moved = { tasks: 0, projects: 0 };
+    const ids = (this.db.prepare('SELECT id FROM companies').all() as Array<{ id: string }>).map((r) => r.id);
+    const run = this.db.transaction(() => {
+      for (const companyId of ids) {
+        const home = this.workHomeOf(companyId);
+        if (home === companyId) continue;
+        moved.tasks += this.db.prepare('UPDATE tasks SET forCompanyId = COALESCE(forCompanyId, companyId), companyId = ? WHERE companyId = ?').run(home, companyId).changes;
+        moved.projects += this.db.prepare('UPDATE projects SET forCompanyId = COALESCE(forCompanyId, companyId), companyId = ? WHERE companyId = ?').run(home, companyId).changes;
+        const follow = (table: string, where: string) => {
+          if (!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table)) return;
+          this.db.prepare(`UPDATE ${table} SET companyId = ? WHERE companyId = ? AND ${where}`).run(home, companyId);
+        };
+        follow('project_milestones', '1 = 1');
+        follow('project_templates', '1 = 1');
+        follow('time_entries', '1 = 1');
+        for (const table of ['record_attachments', 'activity_events', 'notifications', 'follow_ups']) follow(table, "entityType IN ('task', 'project')");
+        follow('record_shares', "area IN ('tasks', 'projects')");
+      }
+    });
+    run();
+    return moved;
+  }
+
   /**
    * keepsSeparate, when given with a parent, is set in the same step as the
    * move, so a company joining as separate never passes through the shared work.
@@ -8541,6 +8589,7 @@ export class DataStore {
       nameEn: row.nameEn ?? undefined,
       memberIds: this.parseJson<string[]>(row.memberIds) || [],
       clientId: row.clientId || undefined,
+      forCompanyId: row.forCompanyId || undefined,
       status: row.status || 'Active',
       priority: row.priority || 'Medium',
       postponedFrom: row.postponedFrom || undefined,
@@ -8562,7 +8611,7 @@ export class DataStore {
     };
     this.db
       .prepare(
-        'INSERT INTO projects (id, name, nameAr, nameEn, description, color, companyId, visibility, memberIds, clientId, status, priority, startDate, endDate, budget) VALUES (@id, @name, @nameAr, @nameEn, @description, @color, @companyId, @visibility, @memberIds, @clientId, @status, @priority, @startDate, @endDate, @budget)',
+        'INSERT INTO projects (id, name, nameAr, nameEn, description, color, companyId, forCompanyId, visibility, memberIds, clientId, status, priority, startDate, endDate, budget) VALUES (@id, @name, @nameAr, @nameEn, @description, @color, @companyId, @forCompanyId, @visibility, @memberIds, @clientId, @status, @priority, @startDate, @endDate, @budget)',
       )
       .run({
         status: newProject.status ?? 'Active',
@@ -8570,6 +8619,7 @@ export class DataStore {
         startDate: newProject.startDate ?? null,
         endDate: newProject.endDate ?? null,
         budget: newProject.budget ?? null,
+        forCompanyId: newProject.forCompanyId ?? null,
         id: newProject.id,
         name: newProject.name,
         nameAr: newProject.nameAr ?? null,
@@ -8789,6 +8839,7 @@ export class DataStore {
       dueDate: row.dueDate ? new Date(row.dueDate) : undefined,
       startDate: row.startDate ? new Date(row.startDate) : undefined,
       milestoneId: row.milestoneId || undefined,
+      forCompanyId: row.forCompanyId || undefined,
       assignedUserIds: this.parseJson<string[]>(row.assignedUserIds) || [],
       tags: this.parseJson<string[]>(row.tags) || [],
       dependencies: this.parseJson<string[]>(row.dependencies) || [],
@@ -8813,7 +8864,7 @@ export class DataStore {
     };
     this.db
       .prepare(
-        'INSERT INTO tasks (id, title, description, status, priority, createdAt, dueDate, assignedUserIds, tags, companyId, projectId, color, dependencies, parentTaskId, ownerId, isPrivate, invoiceImage, invoiceVendor, invoiceNumber, invoiceAmount, invoiceDate, generatedInvoiceId, recurrence, startDate, startNotifiedAt, milestoneId) VALUES (@id, @title, @description, @status, @priority, @createdAt, @dueDate, @assignedUserIds, @tags, @companyId, @projectId, @color, @dependencies, @parentTaskId, @ownerId, @isPrivate, @invoiceImage, @invoiceVendor, @invoiceNumber, @invoiceAmount, @invoiceDate, @generatedInvoiceId, @recurrence, @startDate, @startNotifiedAt, @milestoneId)',
+        'INSERT INTO tasks (id, title, description, status, priority, createdAt, dueDate, assignedUserIds, tags, companyId, projectId, color, dependencies, parentTaskId, ownerId, isPrivate, invoiceImage, invoiceVendor, invoiceNumber, invoiceAmount, invoiceDate, generatedInvoiceId, recurrence, startDate, startNotifiedAt, milestoneId, forCompanyId) VALUES (@id, @title, @description, @status, @priority, @createdAt, @dueDate, @assignedUserIds, @tags, @companyId, @projectId, @color, @dependencies, @parentTaskId, @ownerId, @isPrivate, @invoiceImage, @invoiceVendor, @invoiceNumber, @invoiceAmount, @invoiceDate, @generatedInvoiceId, @recurrence, @startDate, @startNotifiedAt, @milestoneId, @forCompanyId)',
       )
       .run({
         id: newTask.id,
@@ -8826,6 +8877,7 @@ export class DataStore {
         assignedUserIds: JSON.stringify(newTask.assignedUserIds || []),
         tags: JSON.stringify(newTask.tags || []),
         companyId: newTask.companyId,
+        forCompanyId: newTask.forCompanyId ?? null,
         projectId: newTask.projectId,
         color: newTask.color ?? null,
         dependencies: JSON.stringify(newTask.dependencies || []),

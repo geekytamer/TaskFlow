@@ -6,7 +6,7 @@
  * shows, else the group company itself.
  */
 import * as React from 'react';
-import { issuingCompanies, writesLegalRecord } from '@/lib/umbrella';
+import { isWorkRecord, issuingCompanies, writesLegalRecord } from '@/lib/umbrella';
 import { useCompany } from '@/context/company-context';
 import { useCompanyScope } from '@/context/company-scope-context';
 import { useI18n } from '@/context/i18n-context';
@@ -36,7 +36,7 @@ export const useCreateChoices = (permission: string, withSeparate = false): stri
  */
 export function useCreateTarget(permission: string) {
   const { selectedCompany } = useCompany();
-  const { inTree, filter, section } = useCompanyScope();
+  const { inTree, filter, section, oneWorkplace } = useCompanyScope();
   const choices = useCreateChoices(inTree ? permission : '');
   const memory = `taskflow_create_${selectedCompany?.id ?? ''}:${section}`;
   const [picked, setPickedState] = React.useState('');
@@ -49,18 +49,23 @@ export function useCreateTarget(permission: string) {
   }, [memory]);
   // A group with no register of its own is never where a legal record goes, on its own pages either.
   const preferred = selectedCompany?.isUmbrella && writesLegalRecord(permission) ? '' : selectedCompany?.id ?? '';
+  // One workplace: tasks and projects go to the group, no choice offered.
+  const home = selectedCompany?.id ?? '';
+  if (inTree && oneWorkplace && isWorkRecord(permission) && choices.includes(home)) {
+    return { inTree, choices: [home], target: home, setTarget: setPicked, fixed: true };
+  }
   const only = filter.length === 1 ? filter[0] : '';
   const target = !inTree ? preferred
     : choices.includes(only) ? only
     : choices.includes(picked) ? picked
     : choices.includes(preferred) ? preferred : choices[0] ?? '';
-  return { inTree, choices, target, setTarget: setPicked };
+  return { inTree, choices, target, setTarget: setPicked, fixed: false };
 }
 
-export function CreateTargetSelect({ choices, target, setTarget }: { choices: string[]; target: string; setTarget: (id: string) => void }) {
+export function CreateTargetSelect({ choices, target, setTarget, fixed }: { choices: string[]; target: string; setTarget: (id: string) => void; fixed?: boolean }) {
   const { inTree, companyName } = useCompanyScope();
   const { language } = useI18n();
-  if (!inTree || choices.length === 0) return null;
+  if (!inTree || fixed || choices.length === 0) return null;
   // One company allowed: say where the record goes rather than offer a choice.
   if (choices.length === 1) {
     return <span className="text-sm text-muted-foreground">{(language === 'ar' ? 'إلى: ' : 'To: ') + companyName(choices[0])}</span>;
@@ -90,13 +95,13 @@ export function CreateInCompany({ permission, children }: {
   children: React.ReactNode | ((companyId: string) => React.ReactNode);
 }) {
   const { selectedCompany } = useCompany();
-  const { inTree, choices, target, setTarget } = useCreateTarget(permission);
+  const { inTree, choices, target, setTarget, fixed } = useCreateTarget(permission);
   const render = (id: string) => (typeof children === 'function' ? children(id) : children);
   if (!inTree) return <>{render(selectedCompany?.id ?? '')}</>;
   if (!target) return null;
   return (
     <div className="flex items-center gap-2">
-      <CreateTargetSelect choices={choices} target={target} setTarget={setTarget} />
+      <CreateTargetSelect choices={choices} target={target} setTarget={setTarget} fixed={fixed} />
       {/* Another company starts its form afresh: nothing chosen from the last one carries over. */}
       <InCompany key={target} companyId={target}>{render(target)}</InCompany>
     </div>

@@ -240,6 +240,8 @@ export interface Project {
   description: string;
   color: string;
   companyId: string;
+  /** In a group with no register: the company this work is for (companies/work-home.ts). */
+  forCompanyId?: string;
   visibility: ProjectVisibility;
   memberIds?: string[];
   clientId?: string;
@@ -284,6 +286,8 @@ export interface Task {
   assignedUserIds?: string[];
   tags: string[];
   companyId: string;
+  /** In a group with no register: the company this work is for (companies/work-home.ts). */
+  forCompanyId?: string;
   projectId: string;
   color?: string;
   dependencies?: string[];
