@@ -523,7 +523,7 @@ export function TaskList({ projectId }: { projectId?: string }) {
 
   /** Say which company a task is in only when the view holds one from elsewhere. */
   const showCompany = React.useMemo(
-    () => !projectId && scopedTasks.some((t) => t.companyId !== selectedCompanyId),
+    () => !projectId && scopedTasks.some((t) => t.companyId !== selectedCompanyId || Boolean(t.forCompanyId)),
     [projectId, scopedTasks, selectedCompanyId],
   );
 
@@ -662,7 +662,7 @@ export function TaskList({ projectId }: { projectId?: string }) {
         assignees={assignees}
         overdue={overdue}
         showProject={!projectId}
-        companyName={showCompany || task.guest ? task.companyName ?? companyNameOf(task.companyId) : undefined}
+        companyName={showCompany || task.guest ? (task.forCompanyId ? companyNameOf(task.forCompanyId) : task.companyName ?? companyNameOf(task.companyId)) : undefined}
         onOpen={() => setSelectedTask(task)}
         onStatusChange={(next) => handleStatusChange(task, next, ownPart)}
         viewStatus={status}
