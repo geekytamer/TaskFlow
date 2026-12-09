@@ -1,5 +1,6 @@
 'use client';
 
+import { bookOwnerOf, oncePerContact } from '@/lib/contact-book';
 import { useCompanyScope } from '@/context/company-scope-context';
 import { fanOut, type MissingCompany } from '@/lib/fan-out';
 import { CompanyLabel } from '@/modules/groups/components/company-cell';
@@ -147,7 +148,10 @@ function NewRequisitionSheet({ suppliers, onCreated, tr }: { suppliers: Supplier
  * purchasing can raise, submit and turn an approved request into a PO.
  */
 export function RequisitionsPage() {
-  const { selectedCompany } = useCompany();
+  const { selectedCompany, companies } = useCompany();
+  // A supplier of a company's book (the group's, when it shares the group's work).
+  const inBook = (supplierCompanyId: string | undefined, companyId: string | undefined) =>
+    Boolean(supplierCompanyId && companyId && bookOwnerOf(companies, supplierCompanyId) === bookOwnerOf(companies, companyId));
   const { language } = useI18n();
   const tr: Tr = React.useCallback((en: string, ar: string) => (language === 'ar' ? ar : en), [language]);
   const { toast } = useToast();
@@ -183,7 +187,8 @@ export function RequisitionsPage() {
       const s = sData.rows;
       setMissing(rData.missing);
       setRows([...r].sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
-      setSuppliers(s);
+      // A group's book: every company answers with the same suppliers, kept once.
+      setSuppliers(oncePerContact(s));
     } catch (e: any) {
       setRows([]);
       toast({ variant: 'destructive', title: tr('Requisitions unavailable', 'طلبات الشراء غير متاحة'), description: e?.message });
@@ -205,7 +210,7 @@ export function RequisitionsPage() {
       description={tr('Internal requests to buy, approved before they become purchase orders.', 'طلبات شراء داخلية تُعتمد قبل أن تصبح أوامر شراء.')}
       actions={(
         <CreateInCompany permission="purchasing.create">
-          {(companyId) => <NewRequisitionSheet suppliers={suppliers.filter((x) => (x as { companyId?: string }).companyId === companyId)} onCreated={load} tr={tr} />}
+          {(companyId) => <NewRequisitionSheet suppliers={suppliers.filter((x) => inBook((x as { companyId?: string }).companyId, companyId))} onCreated={load} tr={tr} />}
         </CreateInCompany>
       )}
     >
@@ -313,7 +318,7 @@ export function RequisitionsPage() {
             <Label>{tr('Supplier', 'المورّد')}</Label>
             <Select value={convertSupplier} onValueChange={setConvertSupplier}>
               <SelectTrigger><SelectValue placeholder={tr('Choose a supplier', 'اختر مورّداً')} /></SelectTrigger>
-              <SelectContent>{suppliers.filter((x) => (x as { companyId?: string }).companyId === converting?.companyId).map((s) => <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>)}</SelectContent>
+              <SelectContent>{suppliers.filter((x) => inBook((x as { companyId?: string }).companyId, converting?.companyId)).map((s) => <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>)}</SelectContent>
             </Select>
             {converting?.preferredSupplierId && supplierName(converting.preferredSupplierId) && (
               <p className="text-xs text-muted-foreground">{tr('Requested supplier: ', 'المورّد المطلوب: ')}{supplierName(converting.preferredSupplierId)}</p>

@@ -24,6 +24,8 @@ export interface Company {
   isUmbrella?: boolean;
   /** In a group, but its work (tasks, finance, sales...) stays its own. */
   keepsSeparate?: boolean;
+  /** The company whose contact book this one uses: the group's when it shares the group's work (phase 3). */
+  contactBookId?: string;
   trainingOwnerUserId?: string;
   /** The company's own look in the app; absent = TaskFlow's. */
   branding?: CompanyBranding;

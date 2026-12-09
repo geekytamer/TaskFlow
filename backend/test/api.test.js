@@ -1312,6 +1312,7 @@ test('health endpoint reports status and applied migrations', async () => {
     '188_campaign_outcome',
     '189_campaign_agreements',
     '190_agreement_terms_en',
+    '191_group_contact_book',
   ]);
 });
 

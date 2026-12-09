@@ -138,6 +138,8 @@ export interface ContactSummary {
   payments?: Array<{ id: string; invoiceId: string; invoiceNumber: string; amount: number; method: string | null; paidAt: string; currency?: string; exchangeRate?: number }>;
   /** The latest call, meeting or message logged against them. */
   lastActivityAt?: string | null;
+  /** A contact of a group's book: the company whose rules answered for this person (phase 3). */
+  workingCompanyId?: string;
 }
 
 export async function getContactSummary(id: string): Promise<ContactSummary> {
@@ -149,6 +151,16 @@ export async function getContacts(companyId: string, role?: ContactRoleType): Pr
   const params = role ? `?role=${encodeURIComponent(role)}` : '';
   const data = await apiFetch<any[]>(`/companies/${companyId}/contacts${params}`);
   return data.map(decodeContact);
+}
+
+/** Contacts of a company's book that look like the same one (same tax number or phone). Only a suggestion: nothing is merged. */
+export interface BookDuplicate {
+  key: string;
+  contacts: Array<{ id: string; name: string; originCompanyId: string | null; phone: string | null; taxNumber: string | null }>;
+}
+
+export async function getBookDuplicates(companyId: string): Promise<BookDuplicate[]> {
+  return apiFetch<BookDuplicate[]>(`/companies/${companyId}/contact-book/duplicates`);
 }
 
 export async function getContact(id: string): Promise<Contact> {

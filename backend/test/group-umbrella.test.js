@@ -70,7 +70,10 @@ for (const engine of ['legacy', 'shadow', 'v2']) {
     const project = await call(admin, 'post', '/projects', { name: 'Office move', description: '', color: '#000', companyId: group.id, visibility: 'Public' });
     assert.equal(project.status, 201, JSON.stringify(project.body));
     assert.equal((await call(admin, 'post', '/tasks', { title: 'Plan', description: '', status: 'To Do', priority: 'Medium', tags: [], companyId: group.id, projectId: project.body.id, assignedUserIds: [] })).status, 201);
-    assert.equal((await call(admin, 'put', `/contacts/${before.id}`, { name: 'Renamed' })).status, 400, 'no changes to its legal records either');
+    // The group owns its companies' one contact book (phase 3): its contacts are edited there.
+    assert.equal((await call(admin, 'put', `/contacts/${before.id}`, { name: 'Renamed' })).status, 200);
+    // A company's own account with a client (credit limit, terms) is never the group's.
+    assert.equal((await call(admin, 'put', `/clients/${before.id}`, { name: 'Renamed' })).status, 400);
     assert.ok([200, 204].includes((await call(admin, 'delete', `/contacts/${before.id}`)).status), 'what was made by mistake can be removed');
   });
 

@@ -1,5 +1,6 @@
 'use client';
 
+import { bookOwnerOf, oncePerContact } from '@/lib/contact-book';
 import { allNames, displayName } from '@/lib/display-name';
 import * as React from 'react';
 import { STANDARD_VAT_RATE } from '@/lib/vat';
@@ -158,7 +159,8 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
   const [allClients, setAllClients] = React.useState<Contact[]>([]);
   const approvalStatus = useApprovalStatuses('quotation', quotes);
   const [members, setMembers] = React.useState<Awaited<ReturnType<typeof getCompanyMembers>>>([]);
-  const clients = React.useMemo(() => allClients.filter((c) => !multi || c.companyId === companyId), [allClients, multi, companyId]);
+  // The quote company's clients: its book (the group's, when it shares the group's work).
+  const clients = React.useMemo(() => allClients.filter((c) => !multi || bookOwnerOf(companies, c.companyId) === bookOwnerOf(companies, companyId)), [allClients, multi, companyId, companies]);
   const setClients = (update: (prev: Contact[]) => Contact[]) => setAllClients(update);
   const [inventory, setInventory] = React.useState<InventoryItem[]>([]);
   /** Every company's price list in view: a quote may take a line from another company's (wave 3). */
@@ -213,7 +215,8 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
         ]);
         setQuotes(quoteData.rows);
         setMissing(quoteData.missing);
-        setAllClients(clientData.rows);
+        // A group's book: every company answers with the same clients, kept once.
+        setAllClients(oncePerContact(clientData.rows));
         return;
       }
       const [quoteData, clientData, invoiceTemplateData] = await Promise.all([
@@ -567,7 +570,7 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
         )}
         {multi && <div className="ms-auto"><TemplateTargetSelect {...createTarget} /></div>}
         {canCreate && (
-          <Button className={multi ? '' : 'ms-auto'} size={compact ? 'sm' : 'default'} onClick={() => void openNew()} disabled={!opportunityId && !(multi ? allClients.some((c) => c.companyId === createTarget.target) || canIn(createTarget.target, 'contacts.create') : clients.length)}>
+          <Button className={multi ? '' : 'ms-auto'} size={compact ? 'sm' : 'default'} onClick={() => void openNew()} disabled={!opportunityId && !(multi ? allClients.some((c) => bookOwnerOf(companies, c.companyId) === bookOwnerOf(companies, createTarget.target)) || canIn(createTarget.target, 'contacts.create') : clients.length)}>
             <PlusCircle className="me-2 h-4 w-4" />{t('quotes.new')}
           </Button>
         )}

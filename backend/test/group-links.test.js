@@ -80,11 +80,6 @@ test('linking refuses one company twice, a company outside the tree, and the umb
   assert.throws(() => store.linkRecords('contact', [source.id, sameCompany.id]), (e) => e.status === 400 && /one company/.test(e.message));
   const far = store.createContact({ companyId: outside.id, name: 'Harbour Traders', roles: ['Client'] });
   assert.throws(() => store.linkRecords('contact', [source.id, far.id]), (e) => e.status === 400);
-  store.setCompanyUmbrella(group.id, true);
-  const onUmbrella = store.createContact({ companyId: group.id, name: 'Harbour Traders', roles: ['Client'] });
-  assert.throws(() => store.linkRecords('contact', [source.id, onUmbrella.id]), (e) => e.status === 400);
-  assert.throws(() => store.copyContactTo(source.id, group.id), (e) => e.status === 400);
-
   const copy = store.copyContactTo(source.id, b.id);
   const c = store.createCompany({ name: 'Gamma' });
   store.setCompanyParent(c.id, group.id, null);
@@ -92,6 +87,13 @@ test('linking refuses one company twice, a company outside the tree, and the umb
   const linkId = store.linkRecords('contact', [third.id, source.id]);
   assert.equal(linkId, copy.groupLinkId, 'reuses the existing link');
   assert.equal(store.getContactById(third.id).groupLinkId, linkId);
+
+  // A group with no register owns one contact book (phase 3): inside it there is nothing to copy or link.
+  store.setCompanyUmbrella(group.id, true);
+  const onUmbrella = store.createContact({ companyId: group.id, name: 'Harbour Traders', roles: ['Client'] });
+  assert.throws(() => store.linkRecords('contact', [source.id, onUmbrella.id]), (e) => e.status === 400);
+  assert.throws(() => store.copyContactTo(source.id, group.id), (e) => e.status === 400);
+  assert.throws(() => store.copyContactTo(source.id, b.id), (e) => e.status === 400 && /contact book/.test(e.message));
 });
 
 test('a copy whose company left the group is no longer a linked copy', () => {

@@ -1,5 +1,6 @@
 'use client';
 
+import { bookOwnerOf, oncePerContact } from '@/lib/contact-book';
 import { useCompanyScope } from '@/context/company-scope-context';
 import { fanOut, type MissingCompany } from '@/lib/fan-out';
 import { useModuleSkip } from '@/modules/groups/hooks/use-module-skip';
@@ -119,7 +120,7 @@ const emptyPurchaseForm = (): PurchaseForm => ({
 });
 
 export function PurchasesPage() {
-  const { selectedCompany } = useCompany();
+  const { selectedCompany, companies } = useCompany();
   const { can } = usePermissions();
   const { accessOf } = useCompanyAccess();
   const { toast } = useToast();
@@ -190,7 +191,8 @@ export function PurchasesPage() {
       setOrders(orderData.rows);
       setMissing(orderData.missing);
       setItems(itemData.rows);
-      setSuppliers(supplierData.rows);
+      // A group's book: every company answers with the same suppliers, kept once.
+      setSuppliers(oncePerContact(supplierData.rows));
       setReceipts(receiptData.rows);
       setPayables(payableData.rows);
     } catch (error: any) {
@@ -287,7 +289,7 @@ export function PurchasesPage() {
   // The company the order form works on: the order's own when editing, else the chosen one.
   const formCompanyId = editingOrder?.companyId ?? createTarget.target;
   const formItems = React.useMemo(() => items.filter((i) => (i as { companyId?: string }).companyId === formCompanyId), [items, formCompanyId]);
-  const formSuppliers = React.useMemo(() => suppliers.filter((c) => c.companyId === formCompanyId), [suppliers, formCompanyId]);
+  const formSuppliers = React.useMemo(() => suppliers.filter((c) => bookOwnerOf(companies, c.companyId) === bookOwnerOf(companies, formCompanyId)), [suppliers, formCompanyId]);
 
   const orderReceiptProgress = React.useMemo(() => {
     const map = new Map<string, { receivedUnits: number; totalUnits: number; remainingUnits: number }>();

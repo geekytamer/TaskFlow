@@ -1498,6 +1498,8 @@ export const contactPriorities: ContactPriority[] = ['High', 'Medium', 'Low'];
 export interface Contact {
   id: string;
   companyId: string;
+  /** A contact of a group's book that a company kept before the move (migration 191): the company it came from. */
+  originCompanyId?: string | null;
   kind: ContactKind;
   name: string;
   /** Two-language names; `name` stays filled and on its first side (spec 2026-11-10). */
