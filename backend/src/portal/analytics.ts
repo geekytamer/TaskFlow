@@ -1,4 +1,5 @@
 import type { DataStore } from '../data/store';
+import { isUndecidedOrLostCampaign } from '../types';
 import { HttpError } from '../http';
 import type { CampaignAssignment, CampaignDeliverable } from '../types';
 import { resultsDto } from '../social/results';
@@ -64,7 +65,7 @@ const group = <K extends string>(rows: Row[], key: (r: Row) => K | null) => {
 
 export function clientAnalytics(store: DataStore, companyId: string, contactId: string, q: AnalyticsQuery) {
   const range = parseRange(q);
-  const campaigns = store.listCrmCampaigns(companyId).filter((c) => c.contactId === contactId && !c.archivedAt);
+  const campaigns = store.listCrmCampaigns(companyId).filter((c) => c.contactId === contactId && !c.archivedAt && !isUndecidedOrLostCampaign(c.status));
   const chosen = typeof q.campaign === 'string' && q.campaign ? campaigns.filter((c) => c.id === q.campaign) : campaigns;
 
   // Every own post with a verified result, with who made it when that creator is confirmed.

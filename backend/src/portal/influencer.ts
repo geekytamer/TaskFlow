@@ -1,4 +1,5 @@
 import { v4 as uuid } from 'uuid';
+import { isUndecidedOrLostCampaign } from '../types';
 import type { DataStore } from '../data/store';
 import { HttpError } from '../http';
 import {
@@ -159,7 +160,7 @@ export function applyChanges(store: DataStore, contact: Contact, changes: Profil
 export const paidContactOf = (d: CampaignDeliverable) => d.vendorContactId ?? d.contactId;
 
 export const isVisibleAssignment = (assignment: CampaignAssignment, campaign: CrmCampaign | undefined) =>
-  Boolean(campaign) && assignment.status !== 'Planned' && !campaign!.archivedAt && campaign!.status !== 'Archived';
+  Boolean(campaign) && assignment.status !== 'Planned' && !campaign!.archivedAt && campaign!.status !== 'Archived' && !isUndecidedOrLostCampaign(campaign!.status);
 
 export function assignmentStatus(store: DataStore, assignment: CampaignAssignment) {
   switch (assignment.status) {

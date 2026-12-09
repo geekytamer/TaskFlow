@@ -516,6 +516,7 @@ export const ROUTES: readonly RouteDecl[] = [
   { method: 'POST', path: '/companies/:companyId/campaigns', permission: 'campaigns.create', legacyRoles: ALL },
   { method: 'GET', path: '/companies/:companyId/campaigns/health', permission: 'campaigns.invoice', legacyRoles: MGMT },
   { method: 'PUT', path: '/campaigns/:id', permission: 'campaigns.edit', legacyRoles: ALL },
+  { method: 'POST', path: '/campaigns/:id/outcome', permission: 'campaigns.edit', legacyRoles: ALL },
   { method: 'DELETE', path: '/campaigns/:id', permission: 'campaigns.delete', legacyRoles: AM },
   { method: 'POST', path: '/companies/:companyId/campaigns/:campaignId/generate-invoice', permission: 'campaigns.invoice', legacyRoles: MGMT },
   { method: 'POST', path: '/companies/:companyId/campaigns/:campaignId/sync-invoice', permission: 'campaigns.invoice', legacyRoles: MGMT },
@@ -1009,7 +1010,7 @@ export const RULE_CALL_SITES: Readonly<Record<string, { readonly becomes: string
   // Only another owner's CRM figures (crm-dashboard) still ask it by name.
   CRM_ALL_READ: { becomes: 'crm.view scope', sites: { 'src/server.ts': 1 } },
   CRM_ALL_WRITE: { becomes: 'crm.edit / crm.delete scope', sites: { 'src/server.ts': 10 } },
-  CAMPAIGNS_ALL_WRITE: { becomes: 'campaigns.edit scope', sites: { 'src/server.ts': 3 } },
+  CAMPAIGNS_ALL_WRITE: { becomes: 'campaigns.edit scope', sites: { 'src/server.ts': 4 } },
   // Field rules (CONTACTS_PRICING_READ, PAYROLL_PAY_READ) are no longer asked
   // by name: every path a sensitive property leaves through goes through
   // authz/mask.ts (rate_cards, client_terms, salary, personal_ids, bank_details).

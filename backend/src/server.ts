@@ -5541,7 +5541,9 @@ export function createServer(options: CreateServerOptions = {}) {
 		        throw new HttpError(403, 'You can only edit your own campaigns.');
 		      }
 		      const body = asRecord(req.body, 'body');
-		      const updated = withActor(req, () =>
+		      let updated;
+		      try {
+		      updated = withActor(req, () =>
 		        store.updateCrmCampaign(req.params.id, {
 		          proposalId: body.proposalId !== undefined ? optionalString(body.proposalId) : undefined,
 		          opportunityId: body.opportunityId !== undefined ? optionalString(body.opportunityId) : undefined,
@@ -5560,8 +5562,34 @@ export function createServer(options: CreateServerOptions = {}) {
 		          notes: body.notes !== undefined ? optionalString(body.notes) : undefined,
 		        }),
 		      );
+		      } catch (error) {
+		        if (error instanceof HttpError) throw error;
+		        throw new HttpError(400, error instanceof Error ? error.message : 'Could not update the campaign.');
+		      }
 		      if (!updated) throw new HttpError(404, 'Campaign not found.');
 		      res.json(updated);
+		    }),
+		  );
+
+		  // The client's answer on the offer: won, not won (with a reason), or reopen.
+		  app.post(
+		    '/campaigns/:id/outcome',
+		    authMiddleware,
+		    handler((req, res) => {
+		      const existing = store.getCrmCampaignById(req.params.id);
+		      if (!existing) throw new HttpError(404, 'Campaign not found.');
+		      requireCompanyRoles(req, existing.companyId, ['Admin', 'Manager', 'Employee', 'Accountant']);
+		      if (!allowsRule(req, existing.companyId, 'CAMPAIGNS_ALL_WRITE') && existing.ownerUserId !== req.user!.id) {
+		        throw new HttpError(403, 'You can only edit your own campaigns.');
+		      }
+		      const body = asRecord(req.body, 'body');
+		      const outcome = enumValue(body.outcome, 'outcome', ['won', 'lost', 'reopen'] as const);
+		      const reason = body.reason !== undefined ? optionalString(body.reason) : undefined;
+		      try {
+		        res.json(withActor(req, () => store.setCampaignOutcome(existing.id, outcome, reason)));
+		      } catch (error) {
+		        throw new HttpError(400, error instanceof Error ? error.message : 'Could not save the outcome.');
+		      }
 		    }),
 		  );
 

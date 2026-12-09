@@ -12,6 +12,8 @@ import { iso } from './common';
 import { resultsDto, resultsTotals } from '../social/results';
 
 const CAMPAIGN_STATUS: Record<CampaignStatus, string> = {
+  Proposal: 'proposal',
+  Lost: 'lost',
   Planned: 'planned',
   Active: 'active',
   'On Hold': 'on_hold',

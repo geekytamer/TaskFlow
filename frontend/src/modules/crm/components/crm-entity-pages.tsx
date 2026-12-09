@@ -13,6 +13,7 @@ import {
   Dialog,
   DialogContent,
   DialogHeader,
+  DialogDescription,
   DialogTitle,
   DialogFooter,
 } from '@/components/ui/dialog';
@@ -56,6 +57,7 @@ import {
   syncCampaignInvoice,
   setCampaignInvoiceLock,
   updateCampaign,
+  setCampaignOutcome,
   updateCampaignAssignment,
   updateCampaignDeliverable,
   updateCampaignExpense,
@@ -130,6 +132,8 @@ const proposalStatusColor: Record<string, string> = {
 };
 
 const campaignStatusColor: Record<string, string> = {
+  Proposal: 'bg-sky-50 dark:bg-sky-500/10 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-500/30',
+  Lost: 'bg-stone-100 dark:bg-stone-500/10 text-stone-600 dark:text-stone-300 border-stone-300 dark:border-stone-500/30 line-through decoration-stone-400/60',
   Planned: 'bg-purple-50 dark:bg-purple-500/10 text-purple-700 dark:text-purple-300 border-purple-200 dark:border-purple-500/30',
   Active: 'bg-green-50 dark:bg-green-500/10 text-green-700 dark:text-green-300 border-green-200 dark:border-green-500/30',
   'On Hold': 'bg-yellow-50 dark:bg-yellow-500/10 text-yellow-700 dark:text-yellow-300 border-yellow-200 dark:border-yellow-500/30',
@@ -756,7 +760,8 @@ function CampaignsWorkspace({ host }: { host?: CampaignHost }) {
       } else {
         await createCampaign(selectedCompany.id, {
           ...payload,
-          status: 'Planned',
+          // A new campaign starts as an offer to the client; "Won" makes it planned.
+          status: 'Proposal',
           visibility: 'Public',
         });
         toast({ title: t('campaignsPage.toastCreated') });
@@ -773,6 +778,27 @@ function CampaignsWorkspace({ host }: { host?: CampaignHost }) {
         description: error?.message,
       });
     } finally { setSubmitting(false); }
+  };
+
+  const [lostTarget, setLostTarget] = React.useState<CrmCampaign | null>(null);
+  const [lostReason, setLostReason] = React.useState('');
+  const [deciding, setDeciding] = React.useState(false);
+  const decideCampaign = async (campaign: CrmCampaign, outcome: 'won' | 'lost' | 'reopen', reason?: string) => {
+    setDeciding(true);
+    try {
+      const updated = await setCampaignOutcome(campaign.id, outcome, reason);
+      setSelectedCampaign((prev) => (prev && prev.id === updated.id ? updated : prev));
+      toast({
+        title: outcome === 'won'
+          ? tr('Marked as won', 'تم تسجيلها مكتسبة')
+          : outcome === 'lost' ? tr('Marked as not won', 'تم تسجيلها غير مكتسبة') : tr('Offer reopened', 'أعيد فتح العرض'),
+      });
+      setLostTarget(null);
+      setLostReason('');
+      await loadCampaigns();
+    } catch (error: any) {
+      toast({ variant: 'destructive', title: tr('Could not save', 'تعذر الحفظ'), description: error?.message });
+    } finally { setDeciding(false); }
   };
 
   const [lockingInvoice, setLockingInvoice] = React.useState(false);
@@ -909,7 +935,9 @@ function CampaignsWorkspace({ host }: { host?: CampaignHost }) {
   const allVendorCostsBilled = deliverables.some((item) => item.vendorBillId)
     && missingPayableSetup === 0 && missingCost.length === 0;
   const internalCost = deliverables.filter((item) => item.fulfillment !== 'External').reduce((s, item) => s + (item.cost ?? 0), 0);
-  const invoiceDisabledReason = !selectedCampaign?.contactId
+  const invoiceDisabledReason = selectedCampaign?.status === 'Lost'
+    ? tr('This campaign was not won. Reopen the offer to bill it.', 'هذه الحملة غير مكتسبة. أعد فتح العرض لتصدر فاتورتها.')
+    : !selectedCampaign?.contactId
     ? t('campaignsPage.invoiceDisabledNoClient')
     : invoiceableDeliverables.length === 0
       ? t('campaignsPage.invoiceDisabledNoDeliverables')
@@ -1125,6 +1153,26 @@ function CampaignsWorkspace({ host }: { host?: CampaignHost }) {
                         {campaignStatusLabel(item.status === 'Completed' ? 'Active' : 'Planned')}
                       </Button>
                     )}
+                    {item.status === 'Proposal' && (
+                      <>
+                        <Button size="sm" className="h-7 gap-1 text-xs bg-green-600 hover:bg-green-700 text-white" disabled={deciding}
+                          title={tr('The client approved the offer', 'العميل وافق على العرض')}
+                          onClick={(e) => { e.stopPropagation(); void decideCampaign(item, 'won'); }}>
+                          <CheckCircle2 className="h-3 w-3" /> {tr('Won', 'مكتسبة')}
+                        </Button>
+                        <Button size="sm" variant="outline" className="h-7 gap-1 text-xs" disabled={deciding}
+                          title={tr('The client did not take the offer', 'العميل لم يوافق على العرض')}
+                          onClick={(e) => { e.stopPropagation(); setLostReason(''); setLostTarget(item); }}>
+                          <XCircle className="h-3 w-3" /> {tr('Not won', 'غير مكتسبة')}
+                        </Button>
+                      </>
+                    )}
+                    {item.status === 'Lost' && (
+                      <Button size="sm" variant="ghost" className="h-7 gap-1 px-1.5 text-xs text-muted-foreground" disabled={deciding}
+                        onClick={(e) => { e.stopPropagation(); void decideCampaign(item, 'reopen'); }}>
+                        <Undo2 className="h-3 w-3" /> {tr('Reopen offer', 'إعادة فتح العرض')}
+                      </Button>
+                    )}
                     {item.status === 'Planned' && (
                       <Button size="sm" className="h-7 text-xs bg-green-600 hover:bg-green-700 text-white"
                         onClick={async (e) => { e.stopPropagation(); await updateCampaign(item.id, { status: 'Active' }); await loadCampaigns(); }}>
@@ -1171,6 +1219,30 @@ function CampaignsWorkspace({ host }: { host?: CampaignHost }) {
         </InCompany>
       )}
       </>)}
+
+      {/* Not won: ask why, so the team learns from it */}
+      <Dialog open={!!lostTarget} onOpenChange={(v) => { if (!v) setLostTarget(null); }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>{tr('Mark as not won', 'تسجيل الحملة غير مكتسبة')}</DialogTitle>
+            <DialogDescription>
+              {tr('The client did not take this offer. It stays in the list as not won, earns nothing, and can be reopened later.',
+                'العميل لم يوافق على هذا العرض. تبقى الحملة في القائمة غير مكتسبة، بدون إيراد، وتقدر تعيد فتحها لاحقاً.')}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-1">
+            <Label htmlFor="campaign-lost-reason" className="text-xs text-muted-foreground">{tr('Why? (optional)', 'السبب (اختياري)')}</Label>
+            <Textarea id="campaign-lost-reason" rows={3} value={lostReason} onChange={(e) => setLostReason(e.target.value)}
+              placeholder={tr('Price, timing, went with another agency...', 'السعر، التوقيت، اختاروا وكالة ثانية...')} />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setLostTarget(null)}>{t('common.cancel')}</Button>
+            <Button disabled={deciding} onClick={() => lostTarget && void decideCampaign(lostTarget, 'lost', lostReason)}>
+              {tr('Mark as not won', 'تسجيلها غير مكتسبة')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Campaign detail dialog */}
       <Dialog open={!!selectedCampaign} onOpenChange={(v) => { if (!v) { setSelectedCampaign(null); hostRef.current?.onClose?.(); } }}>
@@ -1287,6 +1359,38 @@ function CampaignsWorkspace({ host }: { host?: CampaignHost }) {
               )}
             </div>
           </div>
+          {selectedCampaign.status === 'Proposal' && (
+            <div className="flex flex-col gap-2 border-b bg-sky-50/70 px-5 py-3 text-sm dark:bg-sky-500/10 sm:flex-row sm:items-center sm:justify-between">
+              <p className="text-sky-900 dark:text-sky-200">
+                {tr('Offer sent: waiting for the client. Mark it won when they approve, so you can invoice it.', 'عرض مقدّم: بانتظار رد العميل. سجّلها مكتسبة لما يوافق عشان تصدر الفاتورة.')}
+              </p>
+              <div className="flex shrink-0 gap-2">
+                <Button size="sm" className="h-7 gap-1 text-xs bg-green-600 hover:bg-green-700 text-white" disabled={deciding}
+                  onClick={() => void decideCampaign(selectedCampaign, 'won')}>
+                  <CheckCircle2 className="h-3 w-3" /> {tr('Won', 'مكتسبة')}
+                </Button>
+                <Button size="sm" variant="outline" className="h-7 gap-1 text-xs" disabled={deciding}
+                  onClick={() => { setLostReason(''); setLostTarget(selectedCampaign); }}>
+                  <XCircle className="h-3 w-3" /> {tr('Not won', 'غير مكتسبة')}
+                </Button>
+              </div>
+            </div>
+          )}
+          {selectedCampaign.status === 'Lost' && (
+            <div className="flex flex-col gap-2 border-b bg-stone-100/80 px-5 py-3 text-sm dark:bg-stone-500/10 sm:flex-row sm:items-center sm:justify-between">
+              <div className="text-stone-700 dark:text-stone-300">
+                <p className="font-medium">
+                  {tr('Not won', 'غير مكتسبة')}
+                  {selectedCampaign.lostAt ? ` · ${selectedCampaign.lostAt.toLocaleDateString(language === 'ar' ? 'ar-OM' : 'en-GB')}` : ''}
+                </p>
+                {selectedCampaign.lostReason && <p className="text-xs">{tr('Reason', 'السبب')}: {selectedCampaign.lostReason}</p>}
+              </div>
+              <Button size="sm" variant="outline" className="h-7 shrink-0 gap-1 text-xs" disabled={deciding}
+                onClick={() => void decideCampaign(selectedCampaign, 'reopen')}>
+                <Undo2 className="h-3 w-3" /> {tr('Reopen offer', 'إعادة فتح العرض')}
+              </Button>
+            </div>
+          )}
           {canManageFinance && (
             <div className="border-b bg-background px-5 py-3">
               <div className="grid gap-2 text-xs text-muted-foreground md:grid-cols-3">

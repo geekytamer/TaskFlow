@@ -14,7 +14,8 @@ export type LeadSource = 'Instagram' | 'TikTok' | 'WhatsApp' | 'Referral' | 'Web
 export type ContactPriority = 'High' | 'Medium' | 'Low';
 export type OpportunityStage = 'New' | 'Qualified' | 'Proposal' | 'Negotiation' | 'Won' | 'Lost' | 'Cancelled';
 export type ProposalStatus = 'Draft' | 'Sent' | 'Accepted' | 'Declined' | 'Expired';
-export type CampaignStatus = 'Planned' | 'Active' | 'On Hold' | 'Completed' | 'Cancelled' | 'Archived';
+/** Proposal: offer sent, waiting for the client. Lost: the client did not take it. */
+export type CampaignStatus = 'Proposal' | 'Planned' | 'Active' | 'On Hold' | 'Completed' | 'Cancelled' | 'Lost' | 'Archived';
 export type VendorRequestStatus = 'New' | 'Under Review' | 'Approved' | 'Rejected' | 'Completed' | 'Archived';
 export type CampaignDeliverableStatus = 'Planned' | 'In Progress' | 'Submitted' | 'Approved' | 'Published' | 'Cancelled';
 export type CampaignAssignmentStatus = 'Planned' | 'Contacted' | 'Confirmed' | 'Completed' | 'Cancelled';
@@ -29,7 +30,7 @@ export const leadSources: LeadSource[] = ['Instagram', 'TikTok', 'WhatsApp', 'Re
 export const contactPriorities: ContactPriority[] = ['High', 'Medium', 'Low'];
 export const opportunityStages: OpportunityStage[] = ['New', 'Qualified', 'Proposal', 'Negotiation', 'Won', 'Lost', 'Cancelled'];
 export const proposalStatuses: ProposalStatus[] = ['Draft', 'Sent', 'Accepted', 'Declined', 'Expired'];
-export const campaignStatuses: CampaignStatus[] = ['Planned', 'Active', 'On Hold', 'Completed', 'Cancelled', 'Archived'];
+export const campaignStatuses: CampaignStatus[] = ['Proposal', 'Planned', 'Active', 'On Hold', 'Completed', 'Cancelled', 'Lost', 'Archived'];
 export const vendorRequestStatuses: VendorRequestStatus[] = ['New', 'Under Review', 'Approved', 'Rejected', 'Completed', 'Archived'];
 export const campaignDeliverableStatuses: CampaignDeliverableStatus[] = ['Planned', 'In Progress', 'Submitted', 'Approved', 'Published', 'Cancelled'];
 export const campaignAssignmentStatuses: CampaignAssignmentStatus[] = ['Planned', 'Contacted', 'Confirmed', 'Completed', 'Cancelled'];
@@ -171,6 +172,11 @@ export interface CrmCampaign {
   invoiceLocked?: boolean;
   /** Amount off the client's total; one discount line on the campaign invoice. */
   clientDiscount?: number;
+  /** When the client approved the offer. */
+  wonAt?: Date;
+  /** When and why the client did not take the offer. */
+  lostAt?: Date;
+  lostReason?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -424,6 +430,8 @@ function decodeCrmCampaign(raw: any): CrmCampaign {
     startDate: toDate(raw.startDate),
     endDate: toDate(raw.endDate),
     archivedAt: toDate(raw.archivedAt),
+    wonAt: toDate(raw.wonAt),
+    lostAt: toDate(raw.lostAt),
     createdAt: new Date(raw.createdAt),
     updatedAt: new Date(raw.updatedAt),
   };
@@ -898,6 +906,15 @@ export async function updateCampaign(id: string, input: Partial<{
       startDate: input.startDate?.toISOString(),
       endDate: input.endDate?.toISOString(),
     }),
+  });
+  return decodeCrmCampaign(data);
+}
+
+/** The client's answer on the offer: won, not won (with a reason), or reopen. */
+export async function setCampaignOutcome(id: string, outcome: 'won' | 'lost' | 'reopen', reason?: string): Promise<CrmCampaign> {
+  const data = await apiFetch<any>(`/campaigns/${id}/outcome`, {
+    method: 'POST',
+    body: JSON.stringify({ outcome, reason }),
   });
   return decodeCrmCampaign(data);
 }

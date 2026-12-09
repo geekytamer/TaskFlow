@@ -1,4 +1,5 @@
 import type { Request, RequestHandler, Response, Router } from 'express';
+import { isUndecidedOrLostCampaign } from '../types';
 import type { DataStore } from '../data/store';
 import { HttpError } from '../http';
 import type { CampaignDeliverable, CrmCampaign } from '../types';
@@ -21,11 +22,11 @@ export function registerClientCampaignRoutes(
   requireClientSession: RequestHandler,
 ): void {
   const ownCampaigns = (session: PortalSession) =>
-    store.listCrmCampaigns(companyId).filter((c) => c.contactId === session.contactId);
+    store.listCrmCampaigns(companyId).filter((c) => c.contactId === session.contactId && !isUndecidedOrLostCampaign(c.status));
 
   const loadCampaign = (session: PortalSession, id: string): CrmCampaign => {
     const campaign = store.getCrmCampaignById(id);
-    const mine = campaign && campaign.companyId === companyId && campaign.contactId === session.contactId && !campaign.archivedAt;
+    const mine = campaign && campaign.companyId === companyId && campaign.contactId === session.contactId && !campaign.archivedAt && !isUndecidedOrLostCampaign(campaign.status);
     if (!campaign || !mine) throw new HttpError(404, 'Not found.');
     return campaign;
   };
