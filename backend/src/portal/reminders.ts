@@ -1,4 +1,5 @@
 import type { DataStore } from '../data/store';
+import { isUndecidedOrLostCampaign } from '../types';
 import { paidContactOf } from './influencer';
 import { DAY_MS } from './common';
 
@@ -17,7 +18,7 @@ export function sweepPortalDeliverableReminders(store: DataStore, companyId: str
     .filter((f) => f.sourceTrigger === DELIVERABLE_DUE_TRIGGER).map((f) => f.sourceId));
   let created = 0;
   for (const campaign of store.listCrmCampaigns(companyId)) {
-    if (campaign.archivedAt || campaign.status === 'Archived' || campaign.status === 'Cancelled') continue;
+    if (campaign.archivedAt || campaign.status === 'Archived' || campaign.status === 'Cancelled' || isUndecidedOrLostCampaign(campaign.status)) continue;
     for (const d of store.listCampaignDeliverables(campaign.id)) {
       const influencerId = paidContactOf(d);
       if (!influencerId || !withPortal.has(influencerId) || already.has(d.id)) continue;

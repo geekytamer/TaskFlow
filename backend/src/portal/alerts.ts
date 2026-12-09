@@ -1,4 +1,5 @@
 import type Database from 'better-sqlite3';
+import { isUndecidedOrLostCampaign } from '../types';
 import type { DataStore } from '../data/store';
 import { clientProposalStatus, CLIENT_VISIBLE_PROPOSALS } from './requests';
 import { paidContactOf } from './influencer';
@@ -109,7 +110,7 @@ export function currentEvents(store: DataStore, user: PortalUser): PendingAlert[
     }
     // Content waiting for the client: one alert per version (keyed by its link), once the team has approved it.
     for (const c of store.listCrmCampaigns(user.companyId)) {
-      if (c.contactId !== user.contactId || c.archivedAt) continue;
+      if (c.contactId !== user.contactId || c.archivedAt || isUndecidedOrLostCampaign(c.status)) continue;
       for (const d of store.listCampaignDeliverables(c.id)) {
         if (d.status !== 'Submitted') continue;
         const url = clientVisibleUrl(store, d);

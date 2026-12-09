@@ -10,6 +10,7 @@
     "PUT /companies/:companyId/campaigns/:campaignId/invoice-lock"
   ],
   "campaigns:delete": [
+    "POST /campaigns/:id/outcome",
     "PUT /campaign-assignments/:id",
     "PUT /campaign-deliverables/:id",
     "PUT /campaign-expenses/:id",
@@ -18,7 +19,8 @@
   "campaigns:write": [
     "DELETE /campaign-assignments/:id",
     "DELETE /campaign-deliverables/:id",
-    "DELETE /campaign-expenses/:id"
+    "DELETE /campaign-expenses/:id",
+    "POST /campaigns/:id/outcome"
   ],
   "contacts:clients.read": [
     "GET /companies/:companyId/suppliers",

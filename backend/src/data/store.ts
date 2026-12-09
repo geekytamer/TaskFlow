@@ -6310,6 +6310,16 @@ export class DataStore {
           if (!cols.includes('discountType')) this.db.exec('ALTER TABLE campaign_deliverables ADD COLUMN discountType TEXT;');
         },
       },
+      {
+        // Won / not won: when the client decided on the offer, and why not.
+        id: '187_campaign_outcome',
+        run: () => {
+          const cols = (this.db.prepare('PRAGMA table_info(crm_campaigns)').all() as any[]).map((c) => c.name);
+          if (!cols.includes('wonAt')) this.db.exec('ALTER TABLE crm_campaigns ADD COLUMN wonAt TEXT;');
+          if (!cols.includes('lostAt')) this.db.exec('ALTER TABLE crm_campaigns ADD COLUMN lostAt TEXT;');
+          if (!cols.includes('lostReason')) this.db.exec('ALTER TABLE crm_campaigns ADD COLUMN lostReason TEXT;');
+        },
+      },
     ];
 
     migrations.forEach((migration) => {
@@ -13266,14 +13276,29 @@ export class DataStore {
 		      invoiceLocked: updates.invoiceLocked === undefined ? existing.invoiceLocked : updates.invoiceLocked,
 		      // Absent: unchanged. Zero or empty: no discount.
 		      clientDiscount: updates.clientDiscount === undefined ? existing.clientDiscount : (Number(updates.clientDiscount) > 0 ? Number(updates.clientDiscount) : undefined),
+		      wonAt: updates.wonAt === undefined ? existing.wonAt : updates.wonAt ?? undefined,
+		      lostAt: updates.lostAt === undefined ? existing.lostAt : updates.lostAt ?? undefined,
+		      lostReason: updates.lostReason === undefined ? existing.lostReason : updates.lostReason || undefined,
 		      updatedAt: new Date(),
 		    };
+		    if (campaign.status === 'Lost' && existing.status !== 'Lost') {
+		      this.assertCampaignCanBeLost(existing);
+		      campaign.lostAt = campaign.lostAt ?? new Date();
+		    }
+		    if (campaign.status !== 'Lost' && existing.status === 'Lost') {
+		      campaign.lostAt = undefined;
+		      campaign.lostReason = undefined;
+		    }
+		    if (existing.status === 'Proposal' && !['Proposal', 'Lost', 'Archived'].includes(campaign.status)) {
+		      campaign.wonAt = campaign.wonAt ?? new Date();
+		    }
 		    this.db
 		      .prepare(
 		        `UPDATE crm_campaigns SET proposalId=@proposalId, opportunityId=@opportunityId, projectId=@projectId,
 		         contactId=@contactId, name=@name, status=@status, startDate=@startDate, endDate=@endDate, budget=@budget,
 		         ownerUserId=@ownerUserId, ownerName=@ownerName, visibility=@visibility, notes=@notes,
-		         archivedAt=@archivedAt, invoiceId=@invoiceId, invoiceLocked=@invoiceLocked, clientDiscount=@clientDiscount, updatedAt=@updatedAt WHERE id=@id`,
+		         archivedAt=@archivedAt, invoiceId=@invoiceId, invoiceLocked=@invoiceLocked, clientDiscount=@clientDiscount,
+		         wonAt=@wonAt, lostAt=@lostAt, lostReason=@lostReason, updatedAt=@updatedAt WHERE id=@id`,
 		      )
 		      .run(this.serializeCrmCampaign(campaign));
 		    const result = this.getCrmCampaignById(id);
@@ -13299,11 +13324,53 @@ export class DataStore {
 		  }
 
 		  /** Bill the campaign's external deliverables, or only `deliverableId` when given. */
+		  /**
+		   * A campaign the client did not take has nothing to bill: no live client
+		   * invoice and no vendor bill. Those are cancelled or deleted first.
+		   */
+		  private assertCampaignCanBeLost(campaign: CrmCampaign): void {
+		    const invoices = this.listInvoices(campaign.companyId)
+		      .filter((i) => i.campaignId === campaign.id || i.id === campaign.invoiceId)
+		      // A fully credited invoice is already undone.
+		      .filter((i) => this.getInvoiceCreditedAmount(i.id) < (Number(i.total) || 0) - 0.0005);
+		    if (invoices.length) {
+		      throw new Error(`This campaign has invoice ${invoices.map((i) => i.invoiceNumber || i.id).join(', ')}. Delete it or credit it in full before marking the campaign as not won.`);
+		    }
+		    const bills = this.listCampaignDeliverables(campaign.id)
+		      .map((d) => (d.vendorBillId ? this.getVendorBillById(d.vendorBillId) : undefined))
+		      .filter((b): b is VendorBill => Boolean(b));
+		    if (bills.length) {
+		      throw new Error('This campaign has vendor bills. Delete them before marking the campaign as not won.');
+		    }
+		  }
+
+		  /** Won: the client approved the offer. Lost: they did not (with a reason). Reopen: back to an open offer. */
+		  setCampaignOutcome(id: string, outcome: 'won' | 'lost' | 'reopen', reason?: string): CrmCampaign {
+		    const campaign = this.getCrmCampaignById(id);
+		    if (!campaign) throw new Error('Campaign not found.');
+		    if (outcome === 'won') {
+		      if (campaign.status !== 'Proposal' && campaign.status !== 'Lost') return campaign;
+		      return this.updateCrmCampaign(id, { status: 'Planned', wonAt: new Date() })!;
+		    }
+		    if (outcome === 'lost') {
+		      return this.updateCrmCampaign(id, { status: 'Lost', lostAt: new Date(), lostReason: reason?.trim() || undefined })!;
+		    }
+		    if (campaign.status !== 'Lost') return campaign;
+		    return this.updateCrmCampaign(id, { status: 'Proposal', wonAt: undefined })!;
+		  }
+
+		  private assertCampaignBillable(campaign: CrmCampaign): void {
+		    if (campaign.status === 'Lost') {
+		      throw new Error('This campaign was not won. Reopen it before billing.');
+		    }
+		  }
+
 		  generateCampaignVendorBills(companyId: string, campaignId: string, deliverableId?: string): VendorBill[] {
 		    const campaign = this.getCrmCampaignById(campaignId);
 		    if (!campaign || campaign.companyId !== companyId) {
 		      throw new Error('Campaign not found.');
 		    }
+		    this.assertCampaignBillable(campaign);
 		    let deliverables = this.listCampaignDeliverables(campaignId);
 		    if (deliverableId) {
 		      deliverables = deliverables.filter((d) => d.id === deliverableId);
@@ -13585,6 +13652,18 @@ export class DataStore {
 		      const billed = (d: CampaignDeliverable) => Boolean(d.vendorBillId && this.getVendorBillById(d.vendorBillId));
 		      const external = ds.filter((d) => (d.fulfillment ?? 'Internal') === 'External');
 		      const fixed = Boolean(campaign.invoiceLocked && campaign.invoiceId && this.getInvoiceById(campaign.invoiceId));
+		      if (campaign.status === 'Lost') {
+		        // Nothing was earned; only money already spent counts.
+		        const spent = round(ds.filter(billed).reduce((a, d) => a + (d.cost ?? 0), 0));
+		        const lostExpenses = round(this.listCampaignExpenses(campaign.id)
+		          .filter((e) => e.status !== 'Rejected' && e.status !== 'Draft')
+		          .reduce((a, e) => a + (e.amount ?? 0), 0));
+		        return {
+		          campaignId: campaign.id, deliverables: ds.length, revenue: 0, cost: spent, expenses: lostExpenses,
+		          profit: round(0 - spent - lostExpenses) || 0, missingCost: 0, unbilled: 0, lossItems: 0, issues: [],
+		        };
+		      }
+		      const offer = campaign.status === 'Proposal';
       // A fixed invoice is what the client pays, whoever ended up filming.
       const revenue = round(fixed
         ? this.campaignInvoicedNet(campaign)
@@ -13598,9 +13677,10 @@ export class DataStore {
 		      const lossItems = ds.filter((d) => (d.price ?? 0) > 0 && (d.cost ?? 0) > (d.price ?? 0)).length;
 		      const issues: string[] = [];
 		      if (!ds.length) issues.push('noDeliverables');
-		      if (missingCost) issues.push('missingCost');
-		      if (unbilled) issues.push('unbilled');
-		      if (revenue > 0 && !(campaign.invoiceId && this.getInvoiceById(campaign.invoiceId))) issues.push('noInvoice');
+		      // An open offer has nothing to bill yet.
+		      if (missingCost && !offer) issues.push('missingCost');
+		      if (unbilled && !offer) issues.push('unbilled');
+		      if (!offer && revenue > 0 && !(campaign.invoiceId && this.getInvoiceById(campaign.invoiceId))) issues.push('noInvoice');
 		      if (lossItems) issues.push('loss');
 		      if (ds.length && (campaign.budget ?? 0) > 0 && Math.abs((campaign.budget ?? 0) - revenue) > 0.0005) issues.push('budgetGap');
 		      return {
@@ -22611,6 +22691,7 @@ export class DataStore {
   generateCampaignInvoice(companyId: string, campaignId: string): Invoice {
     const campaign = this.getCrmCampaignById(campaignId);
     if (!campaign || campaign.companyId !== companyId) throw new Error('Campaign not found.');
+    this.assertCampaignBillable(campaign);
 
     if (campaign.invoiceId) {
       const existing = this.getInvoiceById(campaign.invoiceId);
@@ -22645,7 +22726,11 @@ export class DataStore {
       taxRate: undefined,
     });
     // A new invoice starts free: an earlier lock was about the invoice it replaces.
-    this.updateCrmCampaign(campaignId, { invoiceId: invoice.id, invoiceLocked: false });
+    // Invoicing an open offer means the client took it.
+    this.updateCrmCampaign(campaignId, {
+      invoiceId: invoice.id, invoiceLocked: false,
+      ...(campaign.status === 'Proposal' ? { status: 'Planned' as CampaignStatus } : {}),
+    });
     return invoice;
   }
 
@@ -26285,6 +26370,9 @@ export class DataStore {
 		      invoiceId: campaign.invoiceId ?? null,
 		      invoiceLocked: campaign.invoiceLocked ? 1 : 0,
 		      clientDiscount: campaign.clientDiscount ?? null,
+		      wonAt: campaign.wonAt ? new Date(campaign.wonAt).toISOString() : null,
+		      lostAt: campaign.lostAt ? new Date(campaign.lostAt).toISOString() : null,
+		      lostReason: campaign.lostReason ?? null,
 		      createdAt: campaign.createdAt.toISOString(),
 		      updatedAt: campaign.updatedAt.toISOString(),
 		    };
@@ -26311,6 +26399,9 @@ export class DataStore {
 		      invoiceId: row.invoiceId ?? undefined,
 		      invoiceLocked: Boolean(row.invoiceLocked),
 		      clientDiscount: row.clientDiscount == null ? undefined : Number(row.clientDiscount),
+		      wonAt: row.wonAt ? new Date(row.wonAt) : undefined,
+		      lostAt: row.lostAt ? new Date(row.lostAt) : undefined,
+		      lostReason: row.lostReason ?? undefined,
 		      createdAt: new Date(row.createdAt),
 		      updatedAt: new Date(row.updatedAt),
 		    };

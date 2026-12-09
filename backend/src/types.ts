@@ -1662,8 +1662,11 @@ export const vendorRequestStatuses: VendorRequestStatus[] = ['New', 'Under Revie
 export type ProposalStatus = 'Draft' | 'Sent' | 'Accepted' | 'Declined' | 'Expired';
 export const proposalStatuses: ProposalStatus[] = ['Draft', 'Sent', 'Accepted', 'Declined', 'Expired'];
 
-export type CampaignStatus = 'Planned' | 'Active' | 'On Hold' | 'Completed' | 'Cancelled' | 'Archived';
-export const campaignStatuses: CampaignStatus[] = ['Planned', 'Active', 'On Hold', 'Completed', 'Cancelled', 'Archived'];
+/** Proposal: offer sent, waiting for the client. Lost: the client did not take it. Won moves a proposal to Planned. */
+export type CampaignStatus = 'Proposal' | 'Planned' | 'Active' | 'On Hold' | 'Completed' | 'Cancelled' | 'Lost' | 'Archived';
+export const campaignStatuses: CampaignStatus[] = ['Proposal', 'Planned', 'Active', 'On Hold', 'Completed', 'Cancelled', 'Lost', 'Archived'];
+/** An offer not yet taken, or one the client turned down: kept off the portals and reminders. */
+export const isUndecidedOrLostCampaign = (status: CampaignStatus | string | undefined) => status === 'Proposal' || status === 'Lost';
 
 export type CampaignFulfillment = 'Internal' | 'External';
 export const campaignFulfillments: CampaignFulfillment[] = ['Internal', 'External'];
@@ -1751,6 +1754,11 @@ export interface CrmCampaign {
   invoiceLocked?: boolean;
   /** Amount off the client's total, shown as one discount line on the campaign invoice. */
   clientDiscount?: number;
+  /** When the client approved the offer. */
+  wonAt?: Date;
+  /** When and why the client did not take the offer. */
+  lostAt?: Date;
+  lostReason?: string;
   createdAt: Date;
   updatedAt: Date;
 }

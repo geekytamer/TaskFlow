@@ -67,7 +67,7 @@ const empty = '—';
 
 /** Arabic for the statuses this page lists (invoices, orders, campaigns, their pieces, quotations, bills). */
 const STATUS_AR: Record<string, string> = {
-  Planned: 'مخطط', Active: 'نشطة', 'On Hold': 'متوقفة مؤقتاً', Completed: 'مكتملة', Cancelled: 'ملغاة', Archived: 'مؤرشفة',
+  Proposal: 'عرض مقدّم', Planned: 'مخطط', Active: 'نشطة', 'On Hold': 'متوقفة مؤقتاً', Completed: 'مكتملة', Cancelled: 'ملغاة', Archived: 'مؤرشفة',
   'In Progress': 'قيد التنفيذ', Submitted: 'مُرسل للمراجعة', Approved: 'معتمد', Published: 'منشور',
   Draft: 'مسودة', Sent: 'مُرسل', Accepted: 'مقبول', Declined: 'مرفوض', Expired: 'منتهي',
   Paid: 'مدفوعة', Overdue: 'متأخرة', 'Partially Paid': 'مدفوعة جزئياً', Pending: 'قيد الانتظار', Confirmed: 'مؤكد',
