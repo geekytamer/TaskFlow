@@ -247,6 +247,12 @@ export const ROUTES: readonly RouteDecl[] = [
   { method: 'POST', path: '/companies/:companyId/invoice-templates', permission: 'invoices.edit', legacyRoles: MGMT },
   { method: 'PUT', path: '/invoice-templates/:id', permission: 'invoices.edit', legacyRoles: MGMT },
   { method: 'DELETE', path: '/invoice-templates/:id', permission: 'invoices.delete', legacyRoles: MGMT },
+  // Group template library (one workplace, phase 2): each company of the group answers with its own rights.
+  { method: 'GET', path: '/companies/:companyId/template-library', permission: 'per_record', note: 'any member of the open company; each group company\'s templates need invoices.view there (documents.view in a group with no register), the others are named in missing' },
+  { method: 'PUT', path: '/invoice-templates/:id/issuer', permission: 'per_record', note: 'invoices.edit (documents.edit in a group with no register) in the template\'s company and in the new one; unused templates only' },
+  { method: 'POST', path: '/companies/:companyId/work-templates', permission: 'documents.edit', legacyRoles: MGMT, note: 'a work template of a group with no register' },
+  { method: 'PUT', path: '/work-templates/:id', permission: 'documents.edit', legacyRoles: MGMT },
+  { method: 'DELETE', path: '/work-templates/:id', permission: 'documents.delete', legacyRoles: MGMT },
   { method: 'POST', path: '/invoices/:id/email', permission: 'invoices.send', legacyRoles: MGMT },
   { method: 'GET', path: '/companies/:companyId/client-reminders', permission: 'invoices.view', legacyRoles: MGMT },
   { method: 'PUT', path: '/companies/:companyId/client-reminders', permission: 'invoices.edit', legacyRoles: MGMT },

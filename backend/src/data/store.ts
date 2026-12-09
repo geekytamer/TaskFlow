@@ -192,6 +192,7 @@ import {
   InvoiceTemplate,
   TemplateDocType,
   templateDocTypes,
+  isLegalTemplateType,
   InvoiceTemplateLayout,
   InvoiceColumn,
   InvoiceBankAccount,
@@ -6512,7 +6513,9 @@ export class DataStore {
   }
 
   private ensureInvoiceTemplateDefaults() {
-    const companies = this.db.prepare('SELECT id FROM companies').all() as Array<{ id: string }>;
+    // A group with no register of its own never issues an invoice: no default for it.
+    const hasUmbrella = (this.db.prepare(`PRAGMA table_info('companies')`).all() as Array<{ name: string }>).some((c) => c.name === 'isUmbrella');
+    const companies = this.db.prepare(`SELECT id FROM companies${hasUmbrella ? ' WHERE COALESCE(isUmbrella, 0) = 0' : ''}`).all() as Array<{ id: string }>;
     const templateCount = this.db.prepare(
       'SELECT COUNT(*) as count FROM invoice_templates WHERE companyId = ?',
     );
@@ -15523,6 +15526,59 @@ export class DataStore {
     trx();
 
     return this.getInvoiceTemplateById(id);
+  }
+
+  /**
+   * The companies whose templates make the library seen from this company
+   * (group one workplace, phase 2): the group's shared companies once, from
+   * any of them. A separate company (and what is under it) keeps its own.
+   * A template's company is its issuing company; nothing is moved.
+   */
+  templateLibraryCompanyIds(companyId: string): string[] {
+    const nodes = this.companyTreeNodes();
+    const separate = this.separateCompanyIds();
+    const byId = new Map(nodes.map((c) => [c.id, c]));
+    // The nearest separate company at or above this one roots its own library.
+    let root: string | undefined;
+    let current: string | null | undefined = companyId;
+    for (let hops = 0; current && hops < 64; hops += 1) {
+      if (separate.has(current)) { root = current; break; }
+      current = byId.get(current)?.parentCompanyId;
+    }
+    return sharedSubtreeIds(nodes, root ?? topOf(nodes, companyId), separate);
+  }
+
+  /** Records made from the template: a template in use keeps its issuing company and is not deleted from the library. */
+  invoiceTemplateInUse(id: string): boolean {
+    const used = (sql: string) => Boolean(this.db.prepare(sql).get(id));
+    return used('SELECT 1 FROM invoices WHERE templateId = ? LIMIT 1')
+      || used('SELECT 1 FROM quotations WHERE templateId = ? LIMIT 1')
+      || used('SELECT 1 FROM deliveries WHERE templateId = ? LIMIT 1')
+      || used('SELECT 1 FROM vendor_bills WHERE templateId = ? LIMIT 1')
+      || used('SELECT 1 FROM documents WHERE templateId = ? LIMIT 1')
+      || Boolean(this.db.prepare('SELECT 1 FROM recurring_documents WHERE content LIKE ? LIMIT 1').get(`%"templateId":"${id}"%`));
+  }
+
+  /**
+   * Gives an unused template another issuing company of the same library: a
+   * legal kind only to a company with a register. Not a default there.
+   */
+  moveInvoiceTemplate(id: string, companyId: string): InvoiceTemplate {
+    const template = this.getInvoiceTemplateById(id);
+    if (!template) throw new HttpError(404, 'Template not found.');
+    if (template.companyId === companyId) return template;
+    if (!this.templateLibraryCompanyIds(template.companyId).includes(companyId)) {
+      throw new HttpError(400, 'That company is not in this template’s group.');
+    }
+    if (isLegalTemplateType(template.docType ?? 'invoice') && this.isUmbrellaCompany(companyId)) {
+      throw new HttpError(400, 'This kind of document needs a company that issues it.');
+    }
+    if (this.invoiceTemplateInUse(id)) {
+      throw new HttpError(400, 'Records were made from this template, so it stays with its company. Copy it instead.');
+    }
+    this.db.prepare('UPDATE invoice_templates SET companyId = ?, isDefault = 0, updatedAt = ? WHERE id = ?')
+      .run(companyId, new Date().toISOString(), id);
+    return this.getInvoiceTemplateById(id)!;
   }
 
   deleteInvoiceTemplate(id: string): boolean {

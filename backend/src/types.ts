@@ -999,6 +999,14 @@ export const templateDocTypes = [
 ] as const;
 export type TemplateDocType = (typeof templateDocTypes)[number];
 
+/**
+ * Kinds a company issues under its register (numbering, tax, bank): their
+ * template needs an issuing company. The others are work documents that may
+ * live in a group with no register of its own.
+ */
+export const legalTemplateDocTypes: readonly TemplateDocType[] = ['invoice', 'delivery', 'bill', 'quote'];
+export const isLegalTemplateType = (type: TemplateDocType): boolean => legalTemplateDocTypes.includes(type);
+
 // ── General document builder ───────────────────────────────────────────────
 // Reusable letterhead-backed documents (letters, memos, quotes, certificates)
 // with merge fields. Layout JSON (doc, letterhead) is owned by the frontend
