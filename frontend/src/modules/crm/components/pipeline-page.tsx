@@ -12,10 +12,23 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
 import { useCompany } from '@/context/company-context';
+import { useCompanyScope } from '@/context/company-scope-context';
 import { useI18n } from '@/context/i18n-context';
 import { useCurrentUser } from '@/hooks/use-current-user';
 import { useToast } from '@/hooks/use-toast';
-import { useCompanyCurrency } from '@/lib/currency';
+import { defaultCurrencyCode, useCompanyCurrency } from '@/lib/currency';
+import { latest, type MissingCompany } from '@/lib/fan-out';
+import type { CurrencyTotal } from '@/lib/money-by-currency';
+import { CompanyLabel } from '@/modules/groups/components/company-cell';
+import { CreateInGroup, ForCompanyLine } from '@/modules/groups/components/create-in-group';
+import { CurrencyTotals } from '@/modules/groups/components/currency-totals';
+import { InCompany } from '@/modules/groups/components/in-company';
+import { MissingCompanies } from '@/modules/groups/components/missing-companies';
+import { useAcross } from '@/modules/groups/hooks/use-across';
+import { useCompanyAccess } from '@/modules/groups/hooks/use-company-access';
+import { useKnownCurrencyOf } from '@/modules/groups/hooks/use-currency-of';
+import { useModuleSkip } from '@/modules/groups/hooks/use-module-skip';
+import { mergeSummaries, revenueByCurrency } from '../lib/pipeline-merge';
 import { SectionEmptyState } from '@/modules/operations/components/section-empty-state';
 import { SectionPageShell } from '@/modules/operations/components/section-page-shell';
 import { ContributorsPanel } from './contributors-panel';
@@ -143,40 +156,190 @@ function StatCard({ icon: Icon, label, value, sub, color = 'text-foreground' }: 
   );
 }
 
-// ─── PipelinePage ─────────────────────────────────────────────────────────────
+// ─── Opportunity dialog (new / edit) ─────────────────────────────────────────
+// Works on the company in context: the open one, or (a group open whole) the
+// record's own company, via InCompany / CreateInGroup.
 
-export function PipelinePage() {
+function OpportunityDialog({ open, onOpenChange, editing, contacts, serviceTypeOptions, companyId, onSaved, onRemove, onCancelOpp }: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  editing: Opportunity | null;
+  contacts: Contact[];
+  serviceTypeOptions: string[];
+  /** Set when a group is open whole: the company the new record goes to. */
+  companyId?: string;
+  onSaved: () => void | Promise<void>;
+  onRemove: (item: Opportunity) => void;
+  onCancelOpp: (item: Opportunity) => void;
+}) {
   const { selectedCompany } = useCompany();
   // Quotations live in Sales; only people who can read Sales see them here.
   const canSeeQuotations = usePermissions().can('sales.view');
-  const { user } = useCurrentUser();
   const { toast } = useToast();
-  const confirm = useConfirm();
-  const { amount } = useCompanyCurrency();
   const { t, language } = useI18n();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
-  const stageLabel = React.useCallback(
-    (stage: string) => t(`pipelinePage.stage${stage.replace(/\s/g, '')}`, stage),
-    [t],
-  );
-
-  const [loading, setLoading] = React.useState(true);
-  const [dashboard, setDashboard] = React.useState<CrmDashboardSummary | null>(null);
-  const [myDashboard, setMyDashboard] = React.useState<CrmDashboardSummary | null>(null);
-  const [contacts, setContacts] = React.useState<Contact[]>([]);
-  const [opportunities, setOpportunities] = React.useState<Opportunity[]>([]);
-  const [view, setView] = React.useState<'kanban' | 'list'>('kanban');
-
-  const serviceTypeOptions = React.useMemo(
-    () => Array.from(new Set(opportunities.map((o) => o.serviceType).filter(Boolean))) as string[],
-    [opportunities],
-  );
-
-  // dialogs
-  const [oppDialogOpen, setOppDialogOpen] = React.useState(false);
-  const [quickDialogOpen, setQuickDialogOpen] = React.useState(false);
-  const [editingOpportunity, setEditingOpportunity] = React.useState<Opportunity | null>(null);
   const [oppForm, setOppForm] = React.useState<OpportunityForm>(emptyOpportunityForm());
+  const [submitting, setSubmitting] = React.useState(false);
+
+  // Each opening starts from the record being edited, or blank for a new one.
+  React.useEffect(() => {
+    if (!open) return;
+    setOppForm(editing ? {
+      contactId: editing.contactId,
+      title: editing.title,
+      serviceType: editing.serviceType,
+      expectedRevenue: String(editing.expectedRevenue || ''),
+      probability: String(editing.probability || 0),
+      expectedCloseDate: inputDate(editing.expectedCloseDate),
+      notes: editing.notes || '',
+    } : emptyOpportunityForm());
+  }, [open, editing]);
+
+  const saveOpp = async () => {
+    if (!selectedCompany || !oppForm.contactId || !oppForm.title.trim() || !oppForm.serviceType.trim()) return;
+    setSubmitting(true);
+    try {
+      const payload = {
+        contactId: oppForm.contactId,
+        title: oppForm.title.trim(),
+        serviceType: oppForm.serviceType.trim(),
+        expectedRevenue: Number(oppForm.expectedRevenue || 0),
+        probability: Number(oppForm.probability || 0),
+        expectedCloseDate: oppForm.expectedCloseDate ? new Date(oppForm.expectedCloseDate) : undefined,
+        notes: oppForm.notes.trim() || undefined,
+      };
+      if (editing) {
+        // On edit an emptied field is sent as null so the server clears it.
+        await updateOpportunity(editing.id, {
+          ...payload,
+          expectedCloseDate: payload.expectedCloseDate ?? (null as any),
+          notes: payload.notes ?? (null as any),
+        });
+        toast({ title: t('pipelinePage.toastOpportunityUpdated') });
+      } else {
+        await createOpportunity(selectedCompany.id, payload);
+        toast({ title: t('pipelinePage.toastOpportunityCreated') });
+      }
+      onOpenChange(false);
+      setOppForm(emptyOpportunityForm());
+      await onSaved();
+    } catch (error: any) {
+      toast({ variant: 'destructive', title: t('pipelinePage.toastSaveFailed'), description: error?.message });
+    } finally { setSubmitting(false); }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={(v) => {
+      if (!v) setOppForm(emptyOpportunityForm());
+      onOpenChange(v);
+    }}>
+      <DialogContent className={editing ? 'max-h-[90vh] max-w-2xl overflow-y-auto' : 'max-w-lg'}>
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <Target className="h-5 w-5 text-primary" />
+            {editing ? t('pipelinePage.editOpportunity') : t('pipelinePage.newOpportunity')}
+          </DialogTitle>
+          <ForCompanyLine companyId={companyId} />
+        </DialogHeader>
+        <div className="space-y-4 py-2">
+          <div className="space-y-1.5">
+            <Label>{t('pipelinePage.fieldContact')} <span className="text-destructive">*</span></Label>
+            <Combobox
+              options={contacts.map((c) => ({ value: c.id, label: c.name }))}
+              value={oppForm.contactId}
+              onValueChange={(v) => setOppForm((p) => ({ ...p, contactId: v }))}
+              placeholder={t('pipelinePage.fieldSelectContact')}
+              searchPlaceholder={t('pipelinePage.fieldSelectContact')}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label>{t('pipelinePage.fieldTitle')} <span className="text-destructive">*</span></Label>
+            <Input placeholder={t('pipelinePage.fieldTitlePh')} value={oppForm.title} onChange={(e) => setOppForm((p) => ({ ...p, title: e.target.value }))} />
+          </div>
+          <div className="space-y-1.5">
+            <Label>{t('pipelinePage.fieldServiceType')} <span className="text-destructive">*</span></Label>
+            <CreatableCombobox
+              options={serviceTypeOptions}
+              value={oppForm.serviceType}
+              onValueChange={(v) => setOppForm((p) => ({ ...p, serviceType: v }))}
+              placeholder={t('pipelinePage.fieldServiceTypePh')}
+              searchPlaceholder={t('pipelinePage.fieldServiceTypePh')}
+            />
+          </div>
+          <div className="grid grid-cols-3 gap-3">
+            <div className="space-y-1.5 col-span-2">
+              <Label>{t('pipelinePage.fieldExpectedRevenue')}</Label>
+              <Input type="number" placeholder="0.00" value={oppForm.expectedRevenue} onChange={(e) => setOppForm((p) => ({ ...p, expectedRevenue: e.target.value }))} />
+            </div>
+            <div className="space-y-1.5">
+              <Label>{t('pipelinePage.fieldProbability')}</Label>
+              <Input type="number" min="0" max="100" placeholder="50" value={oppForm.probability} onChange={(e) => setOppForm((p) => ({ ...p, probability: e.target.value }))} />
+            </div>
+          </div>
+          <div className="space-y-1.5">
+            <Label>{t('pipelinePage.fieldExpectedCloseDate')}</Label>
+            <Input type="date" value={oppForm.expectedCloseDate} onChange={(e) => setOppForm((p) => ({ ...p, expectedCloseDate: e.target.value }))} />
+          </div>
+          <div className="space-y-1.5">
+            <Label>{t('pipelinePage.fieldNotes')}</Label>
+            <Textarea placeholder={t('pipelinePage.fieldNotesPh')} rows={2} value={oppForm.notes} onChange={(e) => setOppForm((p) => ({ ...p, notes: e.target.value }))} />
+          </div>
+          {editing && selectedCompany && (
+            <div className="pt-2 border-t">
+              <ContributorsPanel
+                companyId={selectedCompany.id}
+                sourceType="opportunity"
+                sourceId={editing.id}
+                compact
+              />
+            </div>
+          )}
+          {editing && canSeeQuotations && (
+            <section className="space-y-2 border-t pt-3" aria-labelledby="opp-quotations">
+              <h3 id="opp-quotations" className="text-sm font-semibold">{t('quotes.forOpportunity')}</h3>
+              <QuotationsPanel opportunityId={editing.id} compact />
+            </section>
+          )}
+        </div>
+        <DialogFooter className="gap-2 sm:justify-between">
+          {editing ? (
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" variant="ghost" className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                onClick={() => onRemove(editing)}>
+                <Trash2 className="me-1.5 h-3.5 w-3.5" /> {tr('Delete', 'حذف')}
+              </Button>
+              {!['Won', 'Lost', 'Cancelled'].includes(editing.stage) && (
+                <Button type="button" variant="ghost" className="text-muted-foreground" onClick={() => onCancelOpp(editing)}>
+                  {tr('Cancel opportunity', 'إلغاء الفرصة')}
+                </Button>
+              )}
+            </div>
+          ) : <span />}
+          <div className="flex flex-col-reverse gap-2 sm:flex-row">
+          <Button variant="outline" onClick={() => onOpenChange(false)}>{t('common.cancel')}</Button>
+          <Button onClick={saveOpp} disabled={submitting || !oppForm.contactId || !oppForm.title.trim() || !oppForm.serviceType.trim()}>
+            {submitting ? t('pipelinePage.saving') : editing ? t('pipelinePage.saveChanges') : t('pipelinePage.createOpportunity')}
+          </Button>
+          </div>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ─── Quick entry (add lead/contact) dialog ───────────────────────────────────
+
+function QuickLeadDialog({ open, onOpenChange, companyId, onSaved }: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  /** Set when a group is open whole: the company the contact goes to. */
+  companyId?: string;
+  onSaved: () => void | Promise<void>;
+}) {
+  const { selectedCompany } = useCompany();
+  const { user } = useCurrentUser();
+  const { toast } = useToast();
+  const { t } = useI18n();
   const [quickForm, setQuickForm] = React.useState<QuickEntryForm>(emptyQuickEntryForm());
   const [leadContact, setLeadContact] = React.useState<ContactForm>(emptyContactForm());
   const [customFieldDefs, setCustomFieldDefs] = React.useState<CustomFieldDefinition[]>([]);
@@ -198,28 +361,195 @@ export function PipelinePage() {
     setCreateCustomValues({});
   };
 
+  const saveQuickEntry = async () => {
+    if (!selectedCompany || !leadContact.name.trim()) return;
+    setSubmitting(true);
+    try {
+      await createContact({
+        companyId: selectedCompany.id,
+        ...buildContactPayload(leadContact, { customFields: createCustomValues }),
+        // The "type" selector is this page's role driver; CRM fields stay below.
+        roles: [quickForm.type],
+        leadStatus: quickForm.type === 'Client' ? 'Won' : quickForm.status,
+        leadSource: quickForm.source,
+        priority: quickForm.priority,
+        ownerUserId: user?.id,
+        ownerName: user?.name,
+        nextFollowupDate: quickForm.nextFollowupDate ? new Date(quickForm.nextFollowupDate) : undefined,
+        nextFollowupNote: leadContact.notes.trim() || undefined,
+      });
+      resetQuickEntry();
+      onOpenChange(false);
+      toast({ title: t('pipelinePage.toastLeadAdded') });
+      await onSaved();
+    } catch (error: any) {
+      toast({ variant: 'destructive', title: t('pipelinePage.toastLeadFailed'), description: error?.message });
+    } finally { setSubmitting(false); }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={(v) => { if (!v) resetQuickEntry(); onOpenChange(v); }}>
+      <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <Plus className="h-5 w-5 text-primary" /> {t('pipelinePage.quickEntryTitle')}
+          </DialogTitle>
+          <ForCompanyLine companyId={companyId} />
+        </DialogHeader>
+        <div className="space-y-4 py-2">
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <Label>{t('pipelinePage.fieldType')}</Label>
+              <Select value={quickForm.type} onValueChange={(v: ContactRoleType) => setQuickForm((p) => ({ ...p, type: v }))}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="Lead">{t('pipelinePage.typeLead')}</SelectItem>
+                  <SelectItem value="Client">{t('pipelinePage.typeClient')}</SelectItem>
+                  <SelectItem value="Vendor">{t('pipelinePage.typeVendor')}</SelectItem>
+                  <SelectItem value="Influencer">{t('pipelinePage.typeInfluencer')}</SelectItem>
+                  <SelectItem value="Partner">{t('pipelinePage.typePartner')}</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label>{t('pipelinePage.fieldPriority')}</Label>
+              <Select value={quickForm.priority} onValueChange={(v: QuickEntryForm['priority']) => setQuickForm((p) => ({ ...p, priority: v }))}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="High">{t('pipelinePage.priorityHigh')}</SelectItem>
+                  <SelectItem value="Medium">{t('pipelinePage.priorityMedium')}</SelectItem>
+                  <SelectItem value="Low">{t('pipelinePage.priorityLow')}</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+          <ContactFormFields form={leadContact} setForm={setLeadContact} hideRoles />
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <Label>{t('pipelinePage.fieldLeadStatus')}</Label>
+              <Select value={quickForm.status} onValueChange={(v: QuickEntryForm['status']) => setQuickForm((p) => ({ ...p, status: v }))}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>{leadStatuses.map((s) => <SelectItem key={s} value={s}>{s}</SelectItem>)}</SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label>{t('pipelinePage.fieldLeadSource')}</Label>
+              <Select value={quickForm.source} onValueChange={(v: QuickEntryForm['source']) => setQuickForm((p) => ({ ...p, source: v }))}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>{leadSources.map((s) => <SelectItem key={s} value={s}>{s}</SelectItem>)}</SelectContent>
+              </Select>
+            </div>
+          </div>
+          <div className="space-y-1.5">
+            <Label>{t('pipelinePage.fieldNextFollowup')}</Label>
+            <Input type="date" value={quickForm.nextFollowupDate} onChange={(e) => setQuickForm((p) => ({ ...p, nextFollowupDate: e.target.value }))} />
+          </div>
+          {customFieldDefs.length > 0 && (
+            <div className="border-t pt-3">
+              <CustomFieldsForm
+                definitions={customFieldDefs}
+                values={createCustomValues}
+                onChange={setCreateCustomValues}
+              />
+            </div>
+          )}
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)}>{t('common.cancel')}</Button>
+          <Button onClick={saveQuickEntry} disabled={submitting || !leadContact.name.trim()}>
+            {submitting ? t('pipelinePage.adding') : t('pipelinePage.addLead')}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ─── PipelinePage ─────────────────────────────────────────────────────────────
+// A group open whole shows ONE page: every company's deals on one board (the
+// stages are the same everywhere), each card naming its company, money in each
+// company's own currency, and totals one figure per currency.
+
+type Row<T> = T & { companyId: string };
+
+export function PipelinePage() {
+  const { selectedCompany } = useCompany();
+  const { user } = useCurrentUser();
+  const { toast } = useToast();
+  const confirm = useConfirm();
+  const { amount, amountIn } = useCompanyCurrency();
+  const { t, language } = useI18n();
+  const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
+  const stageLabel = React.useCallback(
+    (stage: string) => t(`pipelinePage.stage${stage.replace(/\s/g, '')}`, stage),
+    [t],
+  );
+  const { inTree } = useCompanyScope();
+  const across = useAcross();
+  const moduleSkip = useModuleSkip();
+  const { accessOf } = useCompanyAccess();
+  const knownCurrencyOf = useKnownCurrencyOf();
+  const currencyOf = (companyId: string) => knownCurrencyOf(companyId) ?? defaultCurrencyCode;
+  // In a group each card is gated by its own company; one company open keeps the page as it was.
+  const rowCan = (companyId: string, key: string) => !inTree || accessOf(companyId).can(key);
+
+  const [loading, setLoading] = React.useState(true);
+  const [dashboards, setDashboards] = React.useState<Array<Row<CrmDashboardSummary>>>([]);
+  const [myDashboards, setMyDashboards] = React.useState<Array<Row<CrmDashboardSummary>>>([]);
+  const [contacts, setContacts] = React.useState<Array<Row<Contact>>>([]);
+  const [opportunities, setOpportunities] = React.useState<Array<Row<Opportunity>>>([]);
+  const [missing, setMissing] = React.useState<MissingCompany[]>([]);
+  const [view, setView] = React.useState<'kanban' | 'list'>('kanban');
+  const dashboard = inTree ? null : dashboards[0] ?? null;
+  const myDashboard = inTree ? null : myDashboards[0] ?? null;
+
+  const serviceTypesOf = React.useCallback(
+    (companyId?: string) => Array.from(new Set(
+      opportunities.filter((o) => !companyId || o.companyId === companyId).map((o) => o.serviceType).filter(Boolean),
+    )) as string[],
+    [opportunities],
+  );
+  const contactsOf = React.useCallback(
+    (companyId?: string) => (companyId ? contacts.filter((c) => c.companyId === companyId) : contacts),
+    [contacts],
+  );
+
+  // dialogs
+  const [oppDialogOpen, setOppDialogOpen] = React.useState(false);
+  const [quickDialogOpen, setQuickDialogOpen] = React.useState(false);
+  const [editingOpportunity, setEditingOpportunity] = React.useState<Row<Opportunity> | null>(null);
+
+  const tickets = React.useRef(latest());
   const load = React.useCallback(async () => {
     if (!selectedCompany) {
-      setDashboard(null); setMyDashboard(null);
-      setContacts([]); setOpportunities([]);
+      setDashboards([]); setMyDashboards([]);
+      setContacts([]); setOpportunities([]); setMissing([]);
       setLoading(false); return;
     }
+    const ticket = tickets.current.next();
     setLoading(true);
+    // A group leaves out, without asking, companies where CRM is switched off.
+    const skip = inTree ? moduleSkip('crm') : undefined;
+    const none = { rows: [] as Array<Row<CrmDashboardSummary>>, missing: [] as MissingCompany[] };
     try {
       const [dashData, myDashData, contactData, oppData] = await Promise.all([
-        getCrmDashboard(selectedCompany.id),
-        user ? getCrmDashboard(selectedCompany.id, 'me') : Promise.resolve(null),
-        getContacts(selectedCompany.id),
-        getOpportunities(selectedCompany.id),
+        across.read(async (id) => [await getCrmDashboard(id)], skip),
+        user ? across.read(async (id) => [await getCrmDashboard(id, 'me')], skip) : Promise.resolve(none),
+        across.read((id) => getContacts(id), skip),
+        across.read((id) => getOpportunities(id), skip),
       ]);
-      setDashboard(dashData);
-      setMyDashboard(myDashData);
-      setContacts(contactData);
-      setOpportunities(oppData);
+      if (!tickets.current.isCurrent(ticket)) return;
+      setDashboards(dashData.rows);
+      setMyDashboards(myDashData.rows);
+      setContacts(contactData.rows);
+      setOpportunities(oppData.rows);
+      const seen = new Set<string>();
+      setMissing([...oppData.missing, ...dashData.missing, ...contactData.missing].filter((m) => !seen.has(m.companyId) && seen.add(m.companyId)));
     } catch (error: any) {
+      if (!tickets.current.isCurrent(ticket)) return;
       toast({ variant: 'destructive', title: t('crm.toastUnavailableTitle'), description: error?.message });
-    } finally { setLoading(false); }
-  }, [selectedCompany, toast, user]);
+    } finally { if (tickets.current.isCurrent(ticket)) setLoading(false); }
+  }, [selectedCompany, toast, user, inTree, moduleSkip, across.read]);
 
   React.useEffect(() => { load(); }, [load]);
 
@@ -275,7 +605,6 @@ export function PipelinePage() {
       if (editingOpportunity?.id === item.id) {
         setOppDialogOpen(false);
         setEditingOpportunity(null);
-        setOppForm(emptyOpportunityForm());
       }
       await load();
     } catch (error: any) {
@@ -301,7 +630,6 @@ export function PipelinePage() {
       await deleteOpportunity(item.id);
       setOppDialogOpen(false);
       setEditingOpportunity(null);
-      setOppForm(emptyOpportunityForm());
       await load();
     } catch (error: any) {
       toast({ variant: 'destructive', title: tr("Couldn't cancel the opportunity", 'تعذّر إلغاء الفرصة'), description: error?.message });
@@ -310,82 +638,12 @@ export function PipelinePage() {
 
   const openNewOpp = () => {
     setEditingOpportunity(null);
-    setOppForm(emptyOpportunityForm());
     setOppDialogOpen(true);
   };
 
-  const openEditOpp = (item: Opportunity) => {
+  const openEditOpp = (item: Row<Opportunity>) => {
     setEditingOpportunity(item);
-    setOppForm({
-      contactId: item.contactId,
-      title: item.title,
-      serviceType: item.serviceType,
-      expectedRevenue: String(item.expectedRevenue || ''),
-      probability: String(item.probability || 0),
-      expectedCloseDate: inputDate(item.expectedCloseDate),
-      notes: item.notes || '',
-    });
     setOppDialogOpen(true);
-  };
-
-  const saveOpp = async () => {
-    if (!selectedCompany || !oppForm.contactId || !oppForm.title.trim() || !oppForm.serviceType.trim()) return;
-    setSubmitting(true);
-    try {
-      const payload = {
-        contactId: oppForm.contactId,
-        title: oppForm.title.trim(),
-        serviceType: oppForm.serviceType.trim(),
-        expectedRevenue: Number(oppForm.expectedRevenue || 0),
-        probability: Number(oppForm.probability || 0),
-        expectedCloseDate: oppForm.expectedCloseDate ? new Date(oppForm.expectedCloseDate) : undefined,
-        notes: oppForm.notes.trim() || undefined,
-      };
-      if (editingOpportunity) {
-        // On edit an emptied field is sent as null so the server clears it.
-        await updateOpportunity(editingOpportunity.id, {
-          ...payload,
-          expectedCloseDate: payload.expectedCloseDate ?? (null as any),
-          notes: payload.notes ?? (null as any),
-        });
-        toast({ title: t('pipelinePage.toastOpportunityUpdated') });
-      } else {
-        await createOpportunity(selectedCompany.id, payload);
-        toast({ title: t('pipelinePage.toastOpportunityCreated') });
-      }
-      setOppDialogOpen(false);
-      setEditingOpportunity(null);
-      setOppForm(emptyOpportunityForm());
-      await load();
-    } catch (error: any) {
-      toast({ variant: 'destructive', title: t('pipelinePage.toastSaveFailed'), description: error?.message });
-    } finally { setSubmitting(false); }
-  };
-
-  const saveQuickEntry = async () => {
-    if (!selectedCompany || !leadContact.name.trim()) return;
-    setSubmitting(true);
-    try {
-      await createContact({
-        companyId: selectedCompany.id,
-        ...buildContactPayload(leadContact, { customFields: createCustomValues }),
-        // The "type" selector is this page's role driver; CRM fields stay below.
-        roles: [quickForm.type],
-        leadStatus: quickForm.type === 'Client' ? 'Won' : quickForm.status,
-        leadSource: quickForm.source,
-        priority: quickForm.priority,
-        ownerUserId: user?.id,
-        ownerName: user?.name,
-        nextFollowupDate: quickForm.nextFollowupDate ? new Date(quickForm.nextFollowupDate) : undefined,
-        nextFollowupNote: leadContact.notes.trim() || undefined,
-      });
-      resetQuickEntry();
-      setQuickDialogOpen(false);
-      toast({ title: t('pipelinePage.toastLeadAdded') });
-      await load();
-    } catch (error: any) {
-      toast({ variant: 'destructive', title: t('pipelinePage.toastLeadFailed'), description: error?.message });
-    } finally { setSubmitting(false); }
   };
 
   if (!selectedCompany) return (
@@ -397,36 +655,58 @@ export function PipelinePage() {
   const openPipeline = opportunities.filter((o) => !['Won', 'Lost', 'Cancelled'].includes(o.stage));
   const wonRevenue = opportunities.filter((o) => o.stage === 'Won').reduce((s, o) => s + o.expectedRevenue, 0);
   const forecast = dashboard?.forecastValue ?? openPipeline.reduce((s, o) => s + (o.expectedRevenue * (o.probability / 100)), 0);
+  // A group: every company's figures, counts added, money one figure per currency.
+  const group = inTree ? mergeSummaries(dashboards, knownCurrencyOf) : null;
+  const myGroup = inTree ? mergeSummaries(myDashboards, knownCurrencyOf) : null;
+  const followups = group ? group.upcomingFollowups : (dashboard?.upcomingFollowups ?? []).map((f) => ({ ...f, companyId: selectedCompany.id }));
+  const totalsView = (totals: CurrencyTotal[]) => (totals.length ? <CurrencyTotals totals={totals} /> : amount(0));
+  const dealAmount = (o: Row<Opportunity>) => (inTree ? amountIn(o.expectedRevenue, currencyOf(o.companyId)) : amount(o.expectedRevenue));
+
+  // The opportunity dialog: one company open as before; in a group, inside the record's company.
+  const editDialog = (
+    <OpportunityDialog
+      open={oppDialogOpen}
+      onOpenChange={(v) => { if (!v) setEditingOpportunity(null); setOppDialogOpen(v); }}
+      editing={editingOpportunity}
+      contacts={inTree ? contactsOf(editingOpportunity?.companyId) : contacts}
+      serviceTypeOptions={serviceTypesOf(inTree ? editingOpportunity?.companyId : undefined)}
+      onSaved={load}
+      onRemove={removeOpp}
+      onCancelOpp={cancelOpp}
+    />
+  );
 
   return (
     <SectionPageShell title={t('pipelinePage.title')} description={t('pipelinePage.description')}>
+
+      <MissingCompanies missing={missing} />
 
       {/* ── Summary stats ─────────────────────────────────────────────────── */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
           icon={Target}
           label={t('pipelinePage.statOpenDeals')}
-          value={loading ? <Skeleton className="h-6 w-8" /> : dashboard?.openOpportunities ?? openPipeline.length}
-          sub={t('pipelinePage.statActiveLeads').replace('{count}', String(dashboard?.openLeads ?? '–'))}
+          value={loading ? <Skeleton className="h-6 w-8" /> : group ? group.counts.openOpportunities : dashboard?.openOpportunities ?? openPipeline.length}
+          sub={t('pipelinePage.statActiveLeads').replace('{count}', String(group ? group.counts.openLeads : dashboard?.openLeads ?? '–'))}
           color="text-blue-600 dark:text-blue-400"
         />
         <StatCard
           icon={DollarSign}
           label={t('pipelinePage.statPipelineValue')}
-          value={loading ? <Skeleton className="h-6 w-20" /> : amount(dashboard?.openOpportunityValue ?? openPipeline.reduce((s, o) => s + o.expectedRevenue, 0))}
+          value={loading ? <Skeleton className="h-6 w-20" /> : group ? totalsView(group.money.openOpportunityValue) : amount(dashboard?.openOpportunityValue ?? openPipeline.reduce((s, o) => s + o.expectedRevenue, 0))}
           color="text-violet-600 dark:text-violet-400"
         />
         <StatCard
           icon={TrendingUp}
           label={t('pipelinePage.statForecast')}
-          value={loading ? <Skeleton className="h-6 w-20" /> : amount(forecast)}
+          value={loading ? <Skeleton className="h-6 w-20" /> : group ? totalsView(group.money.forecastValue) : amount(forecast)}
           sub={t('pipelinePage.statForecastSub')}
           color="text-amber-600 dark:text-amber-400"
         />
         <StatCard
           icon={CheckCircle2}
           label={t('pipelinePage.statWonRevenue')}
-          value={loading ? <Skeleton className="h-6 w-20" /> : amount(dashboard?.wonRevenue ?? wonRevenue)}
+          value={loading ? <Skeleton className="h-6 w-20" /> : group ? totalsView(group.money.wonRevenue) : amount(dashboard?.wonRevenue ?? wonRevenue)}
           sub={t('pipelinePage.statClosedDeals').replace('{count}', String(opportunities.filter((o) => o.stage === 'Won').length))}
           color="text-green-600 dark:text-green-400"
         />
@@ -440,7 +720,11 @@ export function PipelinePage() {
               <h2 className="font-semibold">{t('pipelinePage.myWorkload')}</h2>
               <p className="text-xs text-muted-foreground mt-0.5">{t('pipelinePage.myWorkloadSub')}</p>
             </div>
-            {myDashboard?.openTasks !== undefined && (
+            {myGroup ? (myDashboards.length > 0 && (
+              <span className="text-xs rounded-full bg-primary/10 text-primary px-2.5 py-1 font-medium">
+                {(myGroup.counts.openTasks !== 1 ? t('pipelinePage.openTasks') : t('pipelinePage.openTask')).replace('{count}', String(myGroup.counts.openTasks))}
+              </span>
+            )) : myDashboard?.openTasks !== undefined && (
               <span className="text-xs rounded-full bg-primary/10 text-primary px-2.5 py-1 font-medium">
                 {(myDashboard.openTasks !== 1 ? t('pipelinePage.openTasks') : t('pipelinePage.openTask')).replace('{count}', String(myDashboard.openTasks))}
               </span>
@@ -448,12 +732,12 @@ export function PipelinePage() {
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
             {[
-              { label: t('pipelinePage.myContacts'), value: myDashboard?.activeContacts ?? 0 },
-              { label: t('pipelinePage.wonDeals'), value: myDashboard?.wonDeals ?? 0 },
-              { label: t('pipelinePage.followupsDue'), value: myDashboard?.openFollowups ?? 0 },
-              { label: t('pipelinePage.myCommission'), value: loading ? '–' : amount(myDashboard?.commissionApproved ?? 0) },
+              { label: t('pipelinePage.myContacts'), value: myGroup ? myGroup.counts.activeContacts : myDashboard?.activeContacts ?? 0 },
+              { label: t('pipelinePage.wonDeals'), value: myGroup ? myGroup.counts.wonDeals : myDashboard?.wonDeals ?? 0 },
+              { label: t('pipelinePage.followupsDue'), value: myGroup ? myGroup.counts.openFollowups : myDashboard?.openFollowups ?? 0 },
+              { label: t('pipelinePage.myCommission'), value: loading ? '–' : myGroup ? totalsView(myGroup.money.commissionApproved) : amount(myDashboard?.commissionApproved ?? 0) },
             ].map(({ label, value }) => (
-              <div key={label} className="rounded-lg bg-muted/40 p-3">
+              <div key={label} className="min-w-0 rounded-lg bg-muted/40 p-3">
                 <p className="text-xs text-muted-foreground">{label}</p>
                 <div className="mt-1 text-lg font-bold">{loading ? <Skeleton className="h-5 w-8" /> : value}</div>
               </div>
@@ -465,7 +749,7 @@ export function PipelinePage() {
           <h2 className="font-semibold mb-3">{t('pipelinePage.upcomingFollowups')}</h2>
           <div className="space-y-2">
             {loading && [...Array(3)].map((_, i) => <Skeleton key={i} className="h-12 w-full" />)}
-            {!loading && (dashboard?.upcomingFollowups ?? []).slice(0, 4).map((item) => (
+            {!loading && followups.slice(0, 4).map((item) => (
               <div key={item.id} className="flex items-start gap-2 rounded-lg border p-2.5">
                 <div className="rounded-full bg-primary/10 p-1.5 shrink-0 mt-0.5">
                   <User className="h-3 w-3 text-primary" />
@@ -476,10 +760,11 @@ export function PipelinePage() {
                     {new Date(item.nextFollowupDate).toLocaleDateString()}
                     {item.nextFollowupNote ? ` · ${item.nextFollowupNote}` : ''}
                   </p>
+                  <CompanyLabel companyId={item.companyId} />
                 </div>
               </div>
             ))}
-            {!loading && !dashboard?.upcomingFollowups?.length && (
+            {!loading && !followups.length && (
               <p className="text-sm text-muted-foreground text-center py-4">{t('pipelinePage.noFollowups')}</p>
             )}
           </div>
@@ -507,13 +792,43 @@ export function PipelinePage() {
             <List className="h-3.5 w-3.5" /> {t('pipelinePage.viewList')}
           </button>
         </div>
-        <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={() => setQuickDialogOpen(true)}>
-            <Plus className="me-1.5 h-3.5 w-3.5" /> {t('pipelinePage.addLead')}
-          </Button>
-          <Button size="sm" onClick={openNewOpp} data-tutorial="pipeline-create-opp">
-            <Plus className="me-1.5 h-3.5 w-3.5" /> {t('pipelinePage.newOpportunity')}
-          </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <CreateInGroup
+            permission="contacts.create"
+            label={t('pipelinePage.addLead')}
+            outside={(
+              <Button variant="outline" size="sm" onClick={() => setQuickDialogOpen(true)}>
+                <Plus className="me-1.5 h-3.5 w-3.5" /> {t('pipelinePage.addLead')}
+              </Button>
+            )}
+          >
+            {({ open, onOpenChange, companyId }) => (
+              <QuickLeadDialog open={open} onOpenChange={onOpenChange} companyId={companyId} onSaved={load} />
+            )}
+          </CreateInGroup>
+          <CreateInGroup
+            permission="crm.create"
+            label={t('pipelinePage.newOpportunity')}
+            outside={(
+              <Button size="sm" onClick={openNewOpp} data-tutorial="pipeline-create-opp">
+                <Plus className="me-1.5 h-3.5 w-3.5" /> {t('pipelinePage.newOpportunity')}
+              </Button>
+            )}
+          >
+            {({ open, onOpenChange, companyId }) => (
+              <OpportunityDialog
+                open={open}
+                onOpenChange={onOpenChange}
+                editing={null}
+                companyId={companyId}
+                contacts={contactsOf(companyId)}
+                serviceTypeOptions={serviceTypesOf(companyId)}
+                onSaved={load}
+                onRemove={removeOpp}
+                onCancelOpp={cancelOpp}
+              />
+            )}
+          </CreateInGroup>
         </div>
       </div>
 
@@ -534,14 +849,18 @@ export function PipelinePage() {
                       {items.length}
                     </span>
                   </div>
-                  <p className="text-xs text-muted-foreground mt-0.5">{amount(stageValue)}</p>
+                  <div className="text-xs text-muted-foreground mt-0.5">
+                    {inTree ? totalsView(revenueByCurrency(items, knownCurrencyOf)) : amount(stageValue)}
+                  </div>
                 </div>
 
                 <div className="flex flex-col gap-2 p-2 flex-1 min-h-[120px]">
                   {loading && <Skeleton className="h-20 w-full" />}
                   {!loading && items.map((item) => {
-                    const moveTo = nextStage(item.stage);
-                    const moveBack = prevStage(item.stage);
+                    const canEdit = rowCan(item.companyId, 'crm.edit');
+                    const canDelete = rowCan(item.companyId, 'crm.delete');
+                    const moveTo = canEdit ? nextStage(item.stage) : null;
+                    const moveBack = canEdit ? prevStage(item.stage) : null;
                     const isOverdue = item.expectedCloseDate
                       && new Date(item.expectedCloseDate) < new Date()
                       && !['Won', 'Lost', 'Cancelled'].includes(item.stage);
@@ -551,31 +870,38 @@ export function PipelinePage() {
                         className="rounded-lg border bg-background p-3 hover:shadow-md transition-all cursor-default group"
                       >
                         <div className="flex items-start justify-between gap-1">
-                          <p className="min-w-0 text-sm font-semibold leading-snug [overflow-wrap:anywhere]">{item.title}</p>
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold leading-snug [overflow-wrap:anywhere]">{item.title}</p>
+                            <CompanyLabel companyId={item.companyId} />
+                          </div>
                           <div className="flex shrink-0 items-center gap-0.5 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100">
-                            <button
-                              type="button"
-                              className="rounded p-1 hover:bg-muted"
-                              aria-label={tr(`Edit ${item.title}`, `تعديل ${item.title}`)}
-                              onClick={() => openEditOpp(item)}
-                            >
-                              <Pencil className="h-3 w-3 text-muted-foreground" />
-                            </button>
-                            <button
-                              type="button"
-                              className="rounded p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                              aria-label={tr(`Delete ${item.title}`, `حذف ${item.title}`)}
-                              onClick={() => removeOpp(item)}
-                            >
-                              <Trash2 className="h-3 w-3" />
-                            </button>
+                            {canEdit && (
+                              <button
+                                type="button"
+                                className="rounded p-1 hover:bg-muted"
+                                aria-label={tr(`Edit ${item.title}`, `تعديل ${item.title}`)}
+                                onClick={() => openEditOpp(item)}
+                              >
+                                <Pencil className="h-3 w-3 text-muted-foreground" />
+                              </button>
+                            )}
+                            {canDelete && (
+                              <button
+                                type="button"
+                                className="rounded p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                                aria-label={tr(`Delete ${item.title}`, `حذف ${item.title}`)}
+                                onClick={() => removeOpp(item)}
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </button>
+                            )}
                           </div>
                         </div>
                         <p className="text-xs text-muted-foreground mt-0.5">{contactName(item.contactId)}</p>
                         <p className="text-xs text-muted-foreground">{item.serviceType}</p>
 
                         <div className="mt-2.5 flex items-center justify-between gap-1">
-                          <span className="text-sm font-bold text-green-700 dark:text-green-300">{amount(item.expectedRevenue)}</span>
+                          <span className="text-sm font-bold text-green-700 dark:text-green-300">{dealAmount(item)}</span>
                           {item.probability > 0 && (
                             <span className="text-xs text-muted-foreground">{item.probability}%</span>
                           )}
@@ -649,8 +975,10 @@ export function PipelinePage() {
                 <TableRow key={i}><TableCell colSpan={7}><Skeleton className="h-8 w-full" /></TableCell></TableRow>
               ))}
               {!loading && opportunities.map((item) => {
-                const moveTo = nextStage(item.stage);
-                const moveBack = prevStage(item.stage);
+                const canEdit = rowCan(item.companyId, 'crm.edit');
+                const canDelete = rowCan(item.companyId, 'crm.delete');
+                const moveTo = canEdit ? nextStage(item.stage) : null;
+                const moveBack = canEdit ? prevStage(item.stage) : null;
                 const isOverdue = item.expectedCloseDate
                   && new Date(item.expectedCloseDate) < new Date()
                   && !['Won', 'Lost', 'Cancelled'].includes(item.stage);
@@ -660,10 +988,11 @@ export function PipelinePage() {
                     <TableCell>
                       <div className="font-semibold text-sm">{item.title}</div>
                       <div className="text-xs text-muted-foreground">{item.serviceType}</div>
+                      <CompanyLabel companyId={item.companyId} />
                     </TableCell>
                     <TableCell className="text-sm">{contactName(item.contactId)}</TableCell>
                     <TableCell><StageBadge stage={item.stage} label={stageLabel(item.stage)} /></TableCell>
-                    <TableCell className="text-right font-semibold text-sm">{amount(item.expectedRevenue)}</TableCell>
+                    <TableCell className="text-right font-semibold text-sm">{dealAmount(item)}</TableCell>
                     <TableCell>
                       <div className="flex items-center gap-2">
                         <div className="h-1.5 w-16 rounded-full bg-muted overflow-hidden">
@@ -685,9 +1014,11 @@ export function PipelinePage() {
                     </TableCell>
                     <TableCell className="text-right">
                       <div className="flex justify-end gap-1">
-                        <Button size="sm" variant="ghost" className="h-7 w-7 p-0" aria-label={tr(`Edit ${item.title}`, `تعديل ${item.title}`)} onClick={() => openEditOpp(item)}>
-                          <Pencil className="h-3.5 w-3.5" />
-                        </Button>
+                        {canEdit && (
+                          <Button size="sm" variant="ghost" className="h-7 w-7 p-0" aria-label={tr(`Edit ${item.title}`, `تعديل ${item.title}`)} onClick={() => openEditOpp(item)}>
+                            <Pencil className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
                         {moveBack && (
                           <Button size="sm" variant="ghost" className="h-7 px-1.5 text-xs text-muted-foreground gap-1"
                             title={t('pipelinePage.moveBack').replace('{stage}', stageLabel(moveBack))}
@@ -701,18 +1032,20 @@ export function PipelinePage() {
                             {stageLabel(moveTo)} <ChevronRight className="h-3 w-3" />
                           </Button>
                         )}
-                        {item.stage !== 'Won' && (
+                        {item.stage !== 'Won' && canEdit && (
                           <Button size="sm" className="h-7 text-xs bg-green-600 hover:bg-green-700 text-white gap-1"
                             onClick={async () => { await updateOpportunityStage(item.id, 'Won'); await load(); }}>
                             <CheckCircle2 className="h-3 w-3" /> {t('pipelinePage.markWon')}
                           </Button>
                         )}
-                        <Button size="sm" variant="ghost" className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive"
-                          aria-label={tr(`Delete ${item.title}`, `حذف ${item.title}`)}
-                          title={tr('Delete', 'حذف')}
-                          onClick={() => removeOpp(item)}>
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
+                        {canDelete && (
+                          <Button size="sm" variant="ghost" className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive"
+                            aria-label={tr(`Delete ${item.title}`, `حذف ${item.title}`)}
+                            title={tr('Delete', 'حذف')}
+                            onClick={() => removeOpp(item)}>
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
                       </div>
                     </TableCell>
                   </TableRow>
@@ -729,175 +1062,12 @@ export function PipelinePage() {
       )}
 
       {/* ── New / Edit Opportunity dialog ────────────────────────────────── */}
-      <Dialog open={oppDialogOpen} onOpenChange={(v) => {
-        if (!v) { setEditingOpportunity(null); setOppForm(emptyOpportunityForm()); }
-        setOppDialogOpen(v);
-      }}>
-        <DialogContent className={editingOpportunity ? 'max-h-[90vh] max-w-2xl overflow-y-auto' : 'max-w-lg'}>
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <Target className="h-5 w-5 text-primary" />
-              {editingOpportunity ? t('pipelinePage.editOpportunity') : t('pipelinePage.newOpportunity')}
-            </DialogTitle>
-          </DialogHeader>
-          <div className="space-y-4 py-2">
-            <div className="space-y-1.5">
-              <Label>{t('pipelinePage.fieldContact')} <span className="text-destructive">*</span></Label>
-              <Combobox
-                options={contacts.map((c) => ({ value: c.id, label: c.name }))}
-                value={oppForm.contactId}
-                onValueChange={(v) => setOppForm((p) => ({ ...p, contactId: v }))}
-                placeholder={t('pipelinePage.fieldSelectContact')}
-                searchPlaceholder={t('pipelinePage.fieldSelectContact')}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label>{t('pipelinePage.fieldTitle')} <span className="text-destructive">*</span></Label>
-              <Input placeholder={t('pipelinePage.fieldTitlePh')} value={oppForm.title} onChange={(e) => setOppForm((p) => ({ ...p, title: e.target.value }))} />
-            </div>
-            <div className="space-y-1.5">
-              <Label>{t('pipelinePage.fieldServiceType')} <span className="text-destructive">*</span></Label>
-              <CreatableCombobox
-                options={serviceTypeOptions}
-                value={oppForm.serviceType}
-                onValueChange={(v) => setOppForm((p) => ({ ...p, serviceType: v }))}
-                placeholder={t('pipelinePage.fieldServiceTypePh')}
-                searchPlaceholder={t('pipelinePage.fieldServiceTypePh')}
-              />
-            </div>
-            <div className="grid grid-cols-3 gap-3">
-              <div className="space-y-1.5 col-span-2">
-                <Label>{t('pipelinePage.fieldExpectedRevenue')}</Label>
-                <Input type="number" placeholder="0.00" value={oppForm.expectedRevenue} onChange={(e) => setOppForm((p) => ({ ...p, expectedRevenue: e.target.value }))} />
-              </div>
-              <div className="space-y-1.5">
-                <Label>{t('pipelinePage.fieldProbability')}</Label>
-                <Input type="number" min="0" max="100" placeholder="50" value={oppForm.probability} onChange={(e) => setOppForm((p) => ({ ...p, probability: e.target.value }))} />
-              </div>
-            </div>
-            <div className="space-y-1.5">
-              <Label>{t('pipelinePage.fieldExpectedCloseDate')}</Label>
-              <Input type="date" value={oppForm.expectedCloseDate} onChange={(e) => setOppForm((p) => ({ ...p, expectedCloseDate: e.target.value }))} />
-            </div>
-            <div className="space-y-1.5">
-              <Label>{t('pipelinePage.fieldNotes')}</Label>
-              <Textarea placeholder={t('pipelinePage.fieldNotesPh')} rows={2} value={oppForm.notes} onChange={(e) => setOppForm((p) => ({ ...p, notes: e.target.value }))} />
-            </div>
-            {editingOpportunity && selectedCompany && (
-              <div className="pt-2 border-t">
-                <ContributorsPanel
-                  companyId={selectedCompany.id}
-                  sourceType="opportunity"
-                  sourceId={editingOpportunity.id}
-                  compact
-                />
-              </div>
-            )}
-            {editingOpportunity && canSeeQuotations && (
-              <section className="space-y-2 border-t pt-3" aria-labelledby="opp-quotations">
-                <h3 id="opp-quotations" className="text-sm font-semibold">{t('quotes.forOpportunity')}</h3>
-                <QuotationsPanel opportunityId={editingOpportunity.id} compact />
-              </section>
-            )}
-          </div>
-          <DialogFooter className="gap-2 sm:justify-between">
-            {editingOpportunity ? (
-              <div className="flex flex-wrap gap-2">
-                <Button type="button" variant="ghost" className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-                  onClick={() => removeOpp(editingOpportunity)}>
-                  <Trash2 className="me-1.5 h-3.5 w-3.5" /> {tr('Delete', 'حذف')}
-                </Button>
-                {!['Won', 'Lost', 'Cancelled'].includes(editingOpportunity.stage) && (
-                  <Button type="button" variant="ghost" className="text-muted-foreground" onClick={() => cancelOpp(editingOpportunity)}>
-                    {tr('Cancel opportunity', 'إلغاء الفرصة')}
-                  </Button>
-                )}
-              </div>
-            ) : <span />}
-            <div className="flex flex-col-reverse gap-2 sm:flex-row">
-            <Button variant="outline" onClick={() => setOppDialogOpen(false)}>{t('common.cancel')}</Button>
-            <Button onClick={saveOpp} disabled={submitting || !oppForm.contactId || !oppForm.title.trim() || !oppForm.serviceType.trim()}>
-              {submitting ? t('pipelinePage.saving') : editingOpportunity ? t('pipelinePage.saveChanges') : t('pipelinePage.createOpportunity')}
-            </Button>
-            </div>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {inTree
+        ? editingOpportunity && <InCompany key={editingOpportunity.companyId} companyId={editingOpportunity.companyId}>{editDialog}</InCompany>
+        : editDialog}
 
-      {/* ── Quick Entry (add lead/contact) dialog ───────────────────────── */}
-      <Dialog open={quickDialogOpen} onOpenChange={(v) => { if (!v) resetQuickEntry(); setQuickDialogOpen(v); }}>
-        <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <Plus className="h-5 w-5 text-primary" /> {t('pipelinePage.quickEntryTitle')}
-            </DialogTitle>
-          </DialogHeader>
-          <div className="space-y-4 py-2">
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <Label>{t('pipelinePage.fieldType')}</Label>
-                <Select value={quickForm.type} onValueChange={(v: ContactRoleType) => setQuickForm((p) => ({ ...p, type: v }))}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="Lead">{t('pipelinePage.typeLead')}</SelectItem>
-                    <SelectItem value="Client">{t('pipelinePage.typeClient')}</SelectItem>
-                    <SelectItem value="Vendor">{t('pipelinePage.typeVendor')}</SelectItem>
-                    <SelectItem value="Influencer">{t('pipelinePage.typeInfluencer')}</SelectItem>
-                    <SelectItem value="Partner">{t('pipelinePage.typePartner')}</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="space-y-1.5">
-                <Label>{t('pipelinePage.fieldPriority')}</Label>
-                <Select value={quickForm.priority} onValueChange={(v: QuickEntryForm['priority']) => setQuickForm((p) => ({ ...p, priority: v }))}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="High">{t('pipelinePage.priorityHigh')}</SelectItem>
-                    <SelectItem value="Medium">{t('pipelinePage.priorityMedium')}</SelectItem>
-                    <SelectItem value="Low">{t('pipelinePage.priorityLow')}</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-            <ContactFormFields form={leadContact} setForm={setLeadContact} hideRoles />
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <Label>{t('pipelinePage.fieldLeadStatus')}</Label>
-                <Select value={quickForm.status} onValueChange={(v: QuickEntryForm['status']) => setQuickForm((p) => ({ ...p, status: v }))}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>{leadStatuses.map((s) => <SelectItem key={s} value={s}>{s}</SelectItem>)}</SelectContent>
-                </Select>
-              </div>
-              <div className="space-y-1.5">
-                <Label>{t('pipelinePage.fieldLeadSource')}</Label>
-                <Select value={quickForm.source} onValueChange={(v: QuickEntryForm['source']) => setQuickForm((p) => ({ ...p, source: v }))}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>{leadSources.map((s) => <SelectItem key={s} value={s}>{s}</SelectItem>)}</SelectContent>
-                </Select>
-              </div>
-            </div>
-            <div className="space-y-1.5">
-              <Label>{t('pipelinePage.fieldNextFollowup')}</Label>
-              <Input type="date" value={quickForm.nextFollowupDate} onChange={(e) => setQuickForm((p) => ({ ...p, nextFollowupDate: e.target.value }))} />
-            </div>
-            {customFieldDefs.length > 0 && (
-              <div className="border-t pt-3">
-                <CustomFieldsForm
-                  definitions={customFieldDefs}
-                  values={createCustomValues}
-                  onChange={setCreateCustomValues}
-                />
-              </div>
-            )}
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setQuickDialogOpen(false)}>{t('common.cancel')}</Button>
-            <Button onClick={saveQuickEntry} disabled={submitting || !leadContact.name.trim()}>
-              {submitting ? t('pipelinePage.adding') : t('pipelinePage.addLead')}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {/* ── Quick Entry (add lead/contact) dialog: one company open; a group uses CreateInGroup above ── */}
+      {!inTree && <QuickLeadDialog open={quickDialogOpen} onOpenChange={setQuickDialogOpen} onSaved={load} />}
     </SectionPageShell>
   );
 }
