@@ -46,23 +46,6 @@ test('the campaign invoice shows each influencer, not the same title again and a
   assert.equal(inv.total, 3000);
 });
 
-test('the client discount comes off the largest line, so the total, profit and budget check follow', () => {
-  const s = setup();
-  assert.ok(health(s.store, s.campaign.id).issues.includes('budgetGap'));
-  s.store.updateCrmCampaign(s.campaign.id, { clientDiscount: 100 });
-  const inv = s.store.generateCampaignInvoice(s.co.id, s.campaign.id);
-  assert.equal(inv.lineItems.length, 2);
-  const [big, small] = byPrice(inv.lineItems);
-  assert.deepEqual([big.unitPrice, big.discount, big.discountType, big.amount], [2000, 100, 'amount', 1900]);
-  assert.equal(small.discount, undefined);
-  assert.equal(small.amount, 1000);
-  assert.equal(inv.total, 2900);
-  const h = health(s.store, s.campaign.id);
-  assert.equal(h.revenue, 2900);
-  assert.equal(h.profit, 1900);
-  assert.ok(!h.issues.includes('budgetGap'));
-});
-
 test('a draft follows a changed or removed discount on sync; no deliverables means no discount', () => {
   const s = setup();
   const inv = s.store.generateCampaignInvoice(s.co.id, s.campaign.id);
@@ -73,21 +56,78 @@ test('a draft follows a changed or removed discount on sync; no deliverables mea
   assert.equal(s.store.getCrmCampaignById(s.campaign.id).clientDiscount, undefined);
   s.store.syncCampaignInvoice(s.co.id, s.campaign.id);
   assert.equal(s.store.getInvoiceById(inv.id).total, 3000);
-  assert.ok(!s.store.getInvoiceById(inv.id).lineItems.some((l) => l.discount));
+  assert.ok(!s.store.getInvoiceById(inv.id).lineItems.some((l) => l.lineType === 'discount'));
   const empty = s.store.createCrmCampaign({ companyId: s.co.id, name: 'Empty', contactId: s.client.id, clientDiscount: 50 });
   const blank = s.store.generateCampaignInvoice(s.co.id, empty.id);
-  assert.ok(!blank.lineItems.some((l) => l.discount));
+  assert.ok(!blank.lineItems.some((l) => l.lineType === 'discount'));
 });
 
-test('a discount bigger than the largest line carries on to the next one, never below zero', () => {
+test('the client discount is one discount on the total, not on a person', () => {
   const s = setup();
-  s.store.updateCrmCampaign(s.campaign.id, { clientDiscount: 2500 });
+  assert.ok(health(s.store, s.campaign.id).issues.includes('budgetGap'));
+  s.store.updateCrmCampaign(s.campaign.id, { clientDiscount: 100 });
   const inv = s.store.generateCampaignInvoice(s.co.id, s.campaign.id);
-  assert.deepEqual(byPrice(inv.lineItems).map((l) => [l.discount, l.amount]), [[2000, 0], [500, 500]]);
-  assert.equal(inv.total, 500);
-  s.store.updateCrmCampaign(s.campaign.id, { clientDiscount: 9999 });
-  s.store.syncCampaignInvoice(s.co.id, s.campaign.id);
-  assert.equal(s.store.getInvoiceById(inv.id).total, 0);
+  const people = inv.lineItems.filter((l) => l.lineType !== 'discount');
+  assert.deepEqual(byPrice(people).map((l) => [l.unitPrice, l.discount, l.amount]), [[2000, undefined, 2000], [1000, undefined, 1000]]);
+  const off = inv.lineItems.filter((l) => l.lineType === 'discount');
+  assert.equal(off.length, 1);
+  assert.equal(inv.lineItems[inv.lineItems.length - 1], off[0], 'the discount comes last');
+  assert.deepEqual([off[0].description, off[0].descriptionAr, off[0].amount], ['Discount', 'خصم', -100]);
+  assert.equal(inv.total, 2900);
+  const h = health(s.store, s.campaign.id);
+  assert.equal(h.revenue, 2900);
+  assert.equal(h.profit, 1900);
+  assert.ok(!h.issues.includes('budgetGap'));
+});
+
+test('a deliverable discount sits on its own line, and both discounts add up', () => {
+  const s = setup();
+  s.store.updateCampaignDeliverable(s.a.id, { discount: 10, discountType: 'percent' });
+  s.store.updateCampaignDeliverable(s.b.id, { discount: 50 });
+  s.store.updateCrmCampaign(s.campaign.id, { clientDiscount: 100 });
+  const d = s.store.getCampaignDeliverableById(s.b.id);
+  assert.deepEqual([d.discount, d.discountType], [50, 'amount']);
+  const inv = s.store.generateCampaignInvoice(s.co.id, s.campaign.id);
+  const people = byPrice(inv.lineItems.filter((l) => l.lineType !== 'discount'));
+  assert.deepEqual(people.map((l) => [l.unitPrice, l.discount, l.discountType, l.amount]), [[2000, 10, 'percent', 1800], [1000, 50, 'amount', 950]]);
+  assert.equal(inv.total, 2650);
+  assert.equal(health(s.store, s.campaign.id).revenue, 2650);
+  s.store.updateCampaignDeliverable(s.b.id, { discount: 0 });
+  assert.equal(s.store.getCampaignDeliverableById(s.b.id).discount, undefined);
+  assert.equal(s.store.getCampaignDeliverableById(s.b.id).discountType, undefined);
+});
+
+test('an invoice keeps one total discount, capped at the rest, and never a stray negative line', () => {
+  const s = setup();
+  const inv = s.store.createInvoice({
+    companyId: s.co.id, clientId: s.client.id, issueDate: new Date(), dueDate: new Date(), status: 'Draft', total: 0,
+    lineItems: [
+      { itemType: 'Manual', description: 'Reel', quantity: 1, unitPrice: 300, amount: 300 },
+      { itemType: 'Manual', description: 'Refund?', quantity: 1, unitPrice: -50, amount: -50 },
+      { itemType: 'Manual', lineType: 'discount', description: 'Discount', quantity: 1, unitPrice: -500, amount: -500 },
+      { itemType: 'Manual', lineType: 'discount', description: 'Second', quantity: 1, unitPrice: -5, amount: -5 },
+    ],
+  });
+  assert.deepEqual(inv.lineItems.map((l) => [l.description, l.amount]), [['Reel', 300], ['Discount', -300]]);
+  assert.equal(inv.total, 0);
+  const ok = s.store.updateInvoice(inv.id, { lineItems: [
+    { itemType: 'Manual', description: 'Reel', quantity: 1, unitPrice: 300, amount: 300 },
+    { itemType: 'Manual', lineType: 'discount', description: 'Discount', quantity: 1, unitPrice: 40, amount: 40 },
+  ], taxRate: 5 });
+  assert.equal(ok.lineItems[1].amount, -40, 'a positive figure is read as the amount off');
+  assert.equal(ok.total, 273, 'VAT on 260');
+});
+
+test('issued: the ledger and a credit note follow the discounted total', () => {
+  const s = setup();
+  s.store.updateCrmCampaign(s.campaign.id, { clientDiscount: 100 });
+  const inv = s.store.generateCampaignInvoice(s.co.id, s.campaign.id);
+  s.store.updateInvoiceStatus(inv.id, 'Sent');
+  const posted = s.store.listJournalEntries(s.co.id).filter((e) => e.sourceId === inv.id);
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].lines.reduce((a, l) => a + (l.debit || 0), 0), 2900);
+  s.store.createPayment({ invoiceId: inv.id, amount: 2900, method: 'Bank', paidAt: new Date() });
+  assert.equal(s.store.getInvoiceById(inv.id).status, 'Paid');
 });
 
 test('a discount on an issued invoice becomes a credit note, not a silent change', () => {

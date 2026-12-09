@@ -149,7 +149,7 @@ function isVisible(block: Block, ctx: DocDataContext, template?: InvoiceTemplate
     case 'hasLogo': return Boolean(template?.logoUrl);
     case 'hasStamp': return Boolean(template?.stampUrl);
     case 'hasSignature': return Boolean(template?.signatureUrl);
-    case 'hasDiscount': return countedLines(ctx.invoice.lineItems).some((l) => Number(l.discount) > 0);
+    case 'hasDiscount': return countedLines(ctx.invoice.lineItems).some((l) => Number(l.discount) > 0 || l.lineType === 'discount');
     case 'hasOptionalLines': return ctx.invoice.lineItems.some((l) => l.optional && l.lineType !== 'section');
     case 'lang:ar': return (ctx.locale ?? getCurrentLocale()).toLowerCase().startsWith('ar');
     case 'lang:en': return !(ctx.locale ?? getCurrentLocale()).toLowerCase().startsWith('ar');
@@ -803,7 +803,7 @@ function LineItemsView({ block, ctx, theme, money, template, style, lineItems, r
         </tr>
       </thead>
       <tbody>
-        {rows.map((line, i) => line.lineType === 'section' ? (
+        {rows.map((line, i) => line.lineType === 'discount' ? null : line.lineType === 'section' ? (
           <tr key={rowOffset + i}>
             <td colSpan={columns.length} style={{ padding: '14px 16px 6px', fontWeight: 700, color: theme.primaryColor, borderBottom: `2px solid ${theme.accentColor}` }}>
               {((ctx.locale ?? getCurrentLocale()).toLowerCase().startsWith('ar') ? line.descriptionAr : line.descriptionEn) || line.description}

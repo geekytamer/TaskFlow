@@ -5544,6 +5544,8 @@ export function createServer(options: CreateServerOptions = {}) {
 		          cost: optionalNumber(body.cost),
 		          fulfillment: body.fulfillment !== undefined ? enumValue(body.fulfillment, 'fulfillment', campaignFulfillments) : undefined,
 		          replacesName: optionalString(body.replacesName),
+		          discount: optionalNumber(body.discount),
+		          discountType: body.discountType === 'percent' ? 'percent' : body.discountType === 'amount' ? 'amount' : undefined,
 		        }),
 		      );
 		      res.status(201).json(deliverable);
@@ -5583,6 +5585,9 @@ export function createServer(options: CreateServerOptions = {}) {
 		          cost: body.cost !== undefined ? optionalNumber(body.cost) : undefined,
 		          fulfillment: body.fulfillment !== undefined ? enumValue(body.fulfillment, 'fulfillment', campaignFulfillments) : undefined,
 		          replacesName: body.replacesName !== undefined ? optionalString(body.replacesName) ?? '' : undefined,
+		          // null or 0 removes it.
+		          discount: body.discount !== undefined ? (optionalNumber(body.discount) ?? 0) : undefined,
+		          discountType: body.discountType === 'percent' ? 'percent' : body.discountType === 'amount' ? 'amount' : undefined,
 		        }),
 		      );
 		      } catch (error) {

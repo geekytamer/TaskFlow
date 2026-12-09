@@ -196,6 +196,9 @@ export interface CampaignDeliverable {
   vendorBillId?: string;
   /** Who on the client invoice this person stands in for (internal only). */
   replacesName?: string;
+  /** Off this deliverable's client price; its invoice line's discount. */
+  discount?: number;
+  discountType?: 'amount' | 'percent';
   createdAt: Date;
   updatedAt: Date;
 }
@@ -923,6 +926,9 @@ export async function createCampaignDeliverable(campaignId: string, input: {
   price?: number;
   cost?: number;
   fulfillment?: CampaignFulfillment;
+  replacesName?: string;
+  discount?: number;
+  discountType?: 'amount' | 'percent';
 }): Promise<CampaignDeliverable> {
   const data = await apiFetch<any>(`/campaigns/${campaignId}/deliverables`, {
     method: 'POST',
@@ -952,6 +958,9 @@ export async function updateCampaignDeliverable(id: string, input: Partial<{
   fulfillment: CampaignFulfillment;
   vendorBillId: string;
     replacesName: string;
+  /** 0 removes it. */
+  discount: number;
+  discountType: 'amount' | 'percent';
 }>): Promise<CampaignDeliverable> {
   const data = await apiFetch<any>(`/campaign-deliverables/${id}`, {
     method: 'PUT',
