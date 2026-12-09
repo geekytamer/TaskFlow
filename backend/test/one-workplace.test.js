@@ -100,4 +100,8 @@ test('moving existing work into the group keeps every row and leaves a separate 
   assert.equal(count("SELECT count(*) n FROM time_entries WHERE id = 'te1' AND companyId = ?", group.id), 1);
   assert.deepEqual({ tasks: count('SELECT count(*) n FROM tasks'), projects: count('SELECT count(*) n FROM projects') }, before);
   assert.deepEqual(store.moveWorkIntoGroups(), { tasks: 0, projects: 0 }, 'running it again changes nothing');
+  // A company's costs may still go on its moved project; another tree's company may not.
+  assert.equal(store.projectServes(store.getProjectById(pa.id), a.id), true);
+  assert.equal(store.projectServes(store.getProjectById(pa.id), b.id), true, 'sister companies share the group projects');
+  assert.equal(store.projectServes(store.getProjectById(pa.id), peak.id), false, 'a separate company does not');
 });

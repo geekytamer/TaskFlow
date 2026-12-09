@@ -7527,6 +7527,11 @@ export class DataStore {
     return (this.db.prepare("SELECT id FROM users WHERE json_valid(workScope) AND json_extract(workScope, '$.kind') = 'group' AND json_extract(workScope, '$.groupId') = ?").all(groupId) as Array<{ id: string }>).map((r) => r.id);
   }
 
+  /** A company's costs may go on its own projects or on those of the group its work lives in. */
+  projectServes(project: { companyId: string }, companyId: string): boolean {
+    return project.companyId === companyId || project.companyId === this.workHomeOf(companyId);
+  }
+
   /** Where a company's tasks and projects live (companies/work-home.ts). */
   workHomeOf(companyId: string): string {
     const rows = this.db.prepare('SELECT id, parentCompanyId, isUmbrella, keepsSeparate FROM companies').all() as Array<{ id: string; parentCompanyId: string | null; isUmbrella: number; keepsSeparate: number }>;
@@ -16334,7 +16339,7 @@ export class DataStore {
 
     if (input.projectId) {
       const project = this.getProjectById(input.projectId);
-      if (!project || project.companyId !== input.companyId) {
+      if (!project || !this.projectServes(project, input.companyId)) {
         throw new Error('Project does not belong to this company.');
       }
     }
@@ -19752,7 +19757,7 @@ export class DataStore {
     if (!(amount > 0)) throw new Error('Expense amount must be greater than zero.');
     if (input.projectId) {
       const project = this.getProjectById(input.projectId);
-      if (!project || project.companyId !== input.companyId) {
+      if (!project || !this.projectServes(project, input.companyId)) {
         throw new Error('Project does not belong to this company.');
       }
     }
@@ -19857,7 +19862,7 @@ export class DataStore {
     const projectId = pick(input.projectId, existing.projectId) || undefined;
     if (projectId) {
       const project = this.getProjectById(projectId);
-      if (!project || project.companyId !== existing.companyId) throw new Error('Project does not belong to this company.');
+      if (!project || !this.projectServes(project, existing.companyId)) throw new Error('Project does not belong to this company.');
     }
     const expenseDate = input.expenseDate ? new Date(input.expenseDate) : existing.expenseDate;
     this.assertOpenFinancialDate(existing.companyId, expenseDate, 'Expense date');

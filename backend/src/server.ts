@@ -1813,7 +1813,8 @@ export function createServer(options: CreateServerOptions = {}) {
   const ensureTaskIdsBelongToCompany = (taskIds: string[], companyId: string) => {
     taskIds.forEach((taskId) => {
       const task = store.getTaskById(taskId);
-      if (!task || task.companyId !== companyId) {
+      // A company's work may live in its group (one workplace): an invoice of the company still bills it.
+      if (!task || (task.companyId !== companyId && task.companyId !== store.workHomeOf(companyId))) {
         throw new HttpError(400, `Task ${taskId} does not belong to company ${companyId}.`);
       }
     });

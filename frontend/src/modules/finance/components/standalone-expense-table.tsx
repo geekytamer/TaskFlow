@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import { workHomeOf } from '@/lib/umbrella';
 import { format } from 'date-fns';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -54,7 +55,7 @@ const emptyForm = () => ({
 });
 
 export function StandaloneExpenseTable() {
-  const { projects } = useCompany();
+  const { projects, companies } = useCompany();
   const { key: scopeKey, inTree, only, read } = useAcross();
   const { accessOf } = useCompanyAccess();
   const { currencyOf, amount, baseCurrency } = useRowMoney();
@@ -95,8 +96,9 @@ export function StandaloneExpenseTable() {
   const [newIn, setNewIn] = React.useState('');
   const formCompanyId = editing?.companyId ?? (newIn || create.target);
   const companyProjects = React.useMemo(
-    () => projects.filter((p) => p.companyId === formCompanyId),
-    [projects, formCompanyId],
+    // A company's costs may go on the projects of the group its work lives in.
+    () => projects.filter((p) => p.companyId === formCompanyId || p.companyId === workHomeOf(companies, formCompanyId)),
+    [projects, formCompanyId, companies],
   );
   const setTarget = (id: string) => { create.setTarget(id); setNewIn(id); setForm((p) => ({ ...p, projectId: '' })); };
 
