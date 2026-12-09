@@ -18,6 +18,12 @@ import { Textarea } from '@/components/ui/textarea';
 import { useCompany } from '@/context/company-context';
 import { useI18n } from '@/context/i18n-context';
 import { useToast } from '@/hooks/use-toast';
+import { latest, type MissingCompany } from '@/lib/fan-out';
+import { CompanyLabel } from '@/modules/groups/components/company-cell';
+import { CreateInGroup, ForCompanyLine } from '@/modules/groups/components/create-in-group';
+import { MissingCompanies } from '@/modules/groups/components/missing-companies';
+import { useAcross, type AcrossRow } from '@/modules/groups/hooks/use-across';
+import { useModuleSkip } from '@/modules/groups/hooks/use-module-skip';
 import type { Client, Delivery, SalesOrder } from '@/modules/finance/types';
 import { getClients, getDeliveries, getSalesOrders } from '@/services/financeService';
 import {
@@ -37,6 +43,8 @@ type LineForm = { quantity: string; condition: ReturnCondition };
  * Customer returns (RMA): goods a client sends back against a shipped
  * delivery. Opening a return moves nothing; receiving it restocks or writes
  * the goods off and can issue the credit note.
+ * A group open whole shows every company's returns in one list, each with its
+ * company; a new return asks which company first, then offers its deliveries.
  */
 export function ReturnsPanel() {
   const { selectedCompany } = useCompany();
@@ -45,34 +53,48 @@ export function ReturnsPanel() {
   const { toast } = useToast();
   const confirm = useConfirm();
   const companyId = selectedCompany?.id ?? '';
+  const { read, key: scopeKey, inTree } = useAcross();
+  const skipOff = useModuleSkip();
+  const tickets = React.useRef(latest()).current;
 
-  const [returns, setReturns] = React.useState<CustomerReturn[]>([]);
-  const [deliveries, setDeliveries] = React.useState<Delivery[]>([]);
+  const [returns, setReturns] = React.useState<Array<AcrossRow<CustomerReturn>>>([]);
+  const [deliveries, setDeliveries] = React.useState<Array<AcrossRow<Delivery>>>([]);
   const [clients, setClients] = React.useState<Client[]>([]);
   const [orders, setOrders] = React.useState<SalesOrder[]>([]);
+  const [missing, setMissing] = React.useState<MissingCompany[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [creating, setCreating] = React.useState(false);
   const [receiving, setReceiving] = React.useState<CustomerReturn | null>(null);
 
   const load = React.useCallback(async () => {
-    if (!companyId) return;
+    if (!companyId || !scopeKey) return;
+    const ticket = tickets.next();
     setLoading(true);
     try {
-      const [r, d, c, o] = await Promise.all([getCustomerReturns(companyId), getDeliveries(companyId), getClients(companyId), getSalesOrders(companyId)]);
-      setReturns(r);
-      setDeliveries(d);
-      setClients(c);
-      setOrders(o);
+      const skip = inTree ? skipOff('sales') : undefined;
+      const [r, d, c, o] = await Promise.all([
+        read((id) => getCustomerReturns(id), skip), read((id) => getDeliveries(id), skip),
+        read((id) => getClients(id), skip), read((id) => getSalesOrders(id), skip),
+      ]);
+      if (!tickets.isCurrent(ticket)) return;
+      // One company keeps the server's order (newest first); a merged group is put back in it.
+      setReturns(inTree ? [...r.rows].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()) : r.rows);
+      setDeliveries(d.rows);
+      setClients(c.rows);
+      setOrders(o.rows);
+      setMissing(r.missing);
     } catch (error: any) {
-      toast({ variant: 'destructive', title: tr('Could not load returns', 'تعذّر تحميل المرتجعات'), description: error?.message });
+      if (tickets.isCurrent(ticket)) toast({ variant: 'destructive', title: tr('Could not load returns', 'تعذّر تحميل المرتجعات'), description: error?.message });
     } finally {
-      setLoading(false);
+      if (tickets.isCurrent(ticket)) setLoading(false);
     }
-  }, [companyId, toast, tr]);
+  }, [companyId, scopeKey, inTree, read, skipOff, tickets, toast, tr]);
   React.useEffect(() => { void load(); }, [load]);
 
   const deliveryById = React.useMemo(() => new Map(deliveries.map((d) => [d.id, d])), [deliveries]);
   const clientName = (id: string) => clients.find((c) => c.id === id)?.name ?? '—';
+  const returnable = deliveries.filter((d) => d.status === 'Shipped' || d.status === 'Delivered');
+  const orderClient = (d: Delivery) => clientName(orders.find((o) => o.id === d.salesOrderId)?.clientId ?? '');
   const statusLabel = (s: CustomerReturnStatus) => ({ Draft: tr('Awaiting goods', 'بانتظار البضاعة'), Received: tr('Received', 'مستلَم'), Cancelled: tr('Cancelled', 'ملغى') }[s]);
 
   return (
@@ -82,12 +104,42 @@ export function ReturnsPanel() {
           {tr('Goods a client sends back. Restocked goods return to the shelf and their cost comes off cost of sales; scrapped goods are written off. Receiving can issue the credit note.',
             'البضاعة التي يعيدها العميل. البضاعة المعادة للمخزون ترجع إلى الرف وتُخصم تكلفتها من تكلفة المبيعات؛ والتالفة تُشطب. ويمكن عند الاستلام إصدار الإشعار الدائن.')}
         </p>
-        <Button onClick={() => setCreating(true)}>
-          <PlusCircle className="me-2 h-4 w-4" />{tr('New return', 'مرتجع جديد')}
-        </Button>
+        <CreateInGroup
+          permission="logistics.create"
+          label={tr('New return', 'مرتجع جديد')}
+          icon={<PlusCircle className="me-2 h-4 w-4" />}
+          outside={(
+            <Button onClick={() => setCreating(true)}>
+              <PlusCircle className="me-2 h-4 w-4" />{tr('New return', 'مرتجع جديد')}
+            </Button>
+          )}
+        >
+          {({ open, onOpenChange, companyId: target }) => (
+            <NewReturnDialog
+              open={open}
+              onOpenChange={onOpenChange}
+              forCompanyId={target}
+              deliveries={returnable.filter((d) => d.companyId === target)}
+              returns={returns.filter((r) => r.companyId === target)}
+              clientName={orderClient}
+              tr={tr}
+              onCreate={async (data) => {
+                try {
+                  await createCustomerReturn(target, data);
+                  toast({ title: tr('Return opened', 'تم فتح المرتجع'), description: tr('Receive it when the goods arrive.', 'استلمه عند وصول البضاعة.') });
+                  onOpenChange(false);
+                  await load();
+                } catch (error: any) {
+                  toast({ variant: 'destructive', title: tr('Could not open the return', 'تعذّر فتح المرتجع'), description: error?.message });
+                }
+              }}
+            />
+          )}
+        </CreateInGroup>
       </div>
 
-      <div className="rounded-lg border">
+      <MissingCompanies missing={missing} />
+      <div className="overflow-x-auto rounded-lg border">
         <Table>
           <TableHeader>
             <TableRow>
@@ -110,6 +162,7 @@ export function ReturnsPanel() {
               <TableRow key={r.id}>
                 <TableCell className="font-medium">
                   {r.returnNumber}
+                  <CompanyLabel companyId={r.companyId} />
                   <div className="text-xs text-muted-foreground">{format(r.createdAt, 'dd MMM yyyy')}</div>
                 </TableCell>
                 <TableCell dir="auto">{clientName(r.clientId)}</TableCell>
@@ -148,9 +201,9 @@ export function ReturnsPanel() {
       <NewReturnDialog
         open={creating}
         onOpenChange={setCreating}
-        deliveries={deliveries.filter((d) => d.status === 'Shipped' || d.status === 'Delivered')}
+        deliveries={returnable}
         returns={returns}
-        clientName={(d) => clientName(orders.find((o) => o.id === d.salesOrderId)?.clientId ?? '')}
+        clientName={orderClient}
         tr={tr}
         onCreate={async (data) => {
           try {
@@ -185,8 +238,10 @@ export function ReturnsPanel() {
 
 }
 
-function NewReturnDialog({ open, onOpenChange, deliveries, returns, clientName, tr, onCreate }: {
+function NewReturnDialog({ open, onOpenChange, forCompanyId, deliveries, returns, clientName, tr, onCreate }: {
   open: boolean;
+  /** From a group open whole: the company the return is recorded in. */
+  forCompanyId?: string;
   onOpenChange: (open: boolean) => void;
   deliveries: Delivery[];
   returns: CustomerReturn[];
@@ -219,6 +274,7 @@ function NewReturnDialog({ open, onOpenChange, deliveries, returns, clientName, 
       <DialogContent className="sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>{tr('New return', 'مرتجع جديد')}</DialogTitle>
+          <ForCompanyLine companyId={forCompanyId} />
           <DialogDescription>{tr('Choose the delivery the goods came from, then how many come back and whether they can be sold again.', 'اختر التسليم الذي خرجت فيه البضاعة، ثم الكمية المعادة وهل يمكن بيعها مجدداً.')}</DialogDescription>
         </DialogHeader>
         <div className="space-y-4">
