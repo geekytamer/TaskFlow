@@ -18,6 +18,14 @@ export const GROUP_AWARE_PAGES: ReadonlySet<string> = new Set([
   '/hr/me', '/hr/employees', '/hr/attendance', '/hr/payroll',
   // Inventory: one product catalogue, then each company's stock in its own section (the route renders both).
   '/inventory',
+  // Phase 4 (2026-12-09): pages once stacked per company, now one page.
+  // One company's stock at a time, chosen inside the page (OneCompany).
+  '/inventory/counts', '/warehouse',
+  // The group's work in one diagram.
+  '/diagram',
+  // One list of every company's records, the company named on each row.
+  '/purchases/rfq', '/purchases/matching', '/shipments', '/manufacturing',
+  '/crm/pipeline', '/crm/opportunities', '/crm/performance', '/crm/followups', '/crm/campaigns', '/crm/vendor-requests',
 ]);
 
 /**

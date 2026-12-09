@@ -1,5 +1,6 @@
 'use client';
 
+import { OneCompany } from '@/modules/groups/components/one-company';
 import * as React from 'react';
 import { format } from 'date-fns';
 import { ArrowLeft, Camera, ClipboardCheck, PackageCheck, PackageSearch, ScanLine, X } from 'lucide-react';
@@ -34,6 +35,15 @@ function findItem(items: InventoryItem[], code: string): InventoryItem | undefin
  * types and presses Enter), or by typing.
  */
 export function WarehouseMode() {
+  // Stock is one company's: with a group open whole, the company is chosen once, above the jobs.
+  return (
+    <div className="mx-auto max-w-md">
+      <OneCompany permission="inventory.view"><WarehouseJobs /></OneCompany>
+    </div>
+  );
+}
+
+function WarehouseJobs() {
   const { selectedCompany } = useCompany();
   const { language } = useI18n();
   const tr: Tr = React.useCallback((en, ar) => (language === 'ar' ? ar : en), [language]);

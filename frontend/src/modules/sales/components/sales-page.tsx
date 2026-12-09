@@ -9,7 +9,6 @@ import { formatCurrency } from '@/lib/currency';
 import { CompanyLabel } from '@/modules/groups/components/company-cell';
 import { CurrencyTotals } from '@/modules/groups/components/currency-totals';
 import { MissingCompanies } from '@/modules/groups/components/missing-companies';
-import { PerCompany } from '@/modules/groups/components/per-company';
 import { CreateTargetSelect, useCreateTarget } from '@/modules/groups/components/company-picker';
 import { useCurrencyOf } from '@/modules/groups/hooks/use-currency-of';
 import * as React from 'react';
@@ -393,7 +392,7 @@ export function SalesPage() {
           <QuotationsPanel />
         </TabsContent>
         <TabsContent value="returns" className="mt-4">
-          <PerCompany><ReturnsPanel /></PerCompany>
+          <ReturnsPanel />
         </TabsContent>
         <TabsContent value="orders" className="mt-4 space-y-6">
       <div className="grid grid-cols-2 gap-3 md:gap-4 md:grid-cols-2 xl:grid-cols-4" data-tutorial="sales-metrics">

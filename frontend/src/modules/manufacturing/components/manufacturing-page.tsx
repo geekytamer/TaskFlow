@@ -32,6 +32,15 @@ import { Plus, Trash2, Factory, FlaskConical, CheckCircle2, Ban, Pencil } from '
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
+import { useCompanyScope } from '@/context/company-scope-context';
+import { latest, type MissingCompany } from '@/lib/fan-out';
+import { CompanyLabel, useShowCompanyColumn } from '@/modules/groups/components/company-cell';
+import { CreateInGroup, ForCompanyLine } from '@/modules/groups/components/create-in-group';
+import { MissingCompanies } from '@/modules/groups/components/missing-companies';
+import { useAcross } from '@/modules/groups/hooks/use-across';
+import { useCompanyAccess } from '@/modules/groups/hooks/use-company-access';
+import { useModuleSkip } from '@/modules/groups/hooks/use-module-skip';
+import { newestFirst, recipesByName } from '../lib/merge-order';
 
 function num(n: number) {
   return n.toLocaleString(undefined, { maximumFractionDigits: 3 });
@@ -42,9 +51,13 @@ function money(n: number) {
 
 /* ---------------- Recipes ---------------- */
 
-/** Creates a recipe, or edits one when `recipe` is given (then it opens from the row's edit button). */
-function RecipeSheet({ items, onCreated, recipe, open: openProp, onOpenChange }: {
-  items: InventoryItem[]; onCreated: () => void; recipe?: Recipe; open?: boolean; onOpenChange?: (open: boolean) => void;
+/**
+ * Creates a recipe, or edits one when `recipe` is given (then it opens from the row's edit button).
+ * Opened from outside (`open` given), it has no button of its own; `companyId`
+ * names the company a new recipe goes to (a group open whole).
+ */
+function RecipeSheet({ items, onCreated, recipe, open: openProp, onOpenChange, companyId }: {
+  items: InventoryItem[]; onCreated: () => void; recipe?: Recipe; open?: boolean; onOpenChange?: (open: boolean) => void; companyId?: string;
 }) {
   const { selectedCompany } = useCompany();
   const { language } = useI18n();
@@ -91,10 +104,11 @@ function RecipeSheet({ items, onCreated, recipe, open: openProp, onOpenChange }:
 
   return (
     <Sheet open={open} onOpenChange={setOpen}>
-      {!recipe && <SheetTrigger asChild><Button><Plus className="me-2 h-4 w-4" />{tr('New recipe', 'وصفة جديدة')}</Button></SheetTrigger>}
+      {!recipe && openProp === undefined && <SheetTrigger asChild><Button><Plus className="me-2 h-4 w-4" />{tr('New recipe', 'وصفة جديدة')}</Button></SheetTrigger>}
       <SheetContent className="w-full sm:max-w-lg flex flex-col">
         <SheetHeader>
           <SheetTitle>{recipe ? tr(`Edit ${recipe.name}`, `تعديل ${recipe.name}`) : tr('New recipe (bill of materials)', 'وصفة جديدة (قائمة المكوّنات)')}</SheetTitle>
+          {!recipe && <ForCompanyLine companyId={companyId} />}
           {recipe && <p className="text-sm text-muted-foreground">{tr('Open work orders use the new components when they complete; completed ones keep what they used.', 'تستخدم أوامر العمل المفتوحة المكوّنات الجديدة عند إكمالها؛ وتحتفظ المكتملة بما استخدمته.')}</p>}
         </SheetHeader>
         <div className="flex-1 overflow-y-auto py-4 flex flex-col gap-4">
@@ -149,6 +163,8 @@ function RecipesTab({ items, recipes, reload }: { items: InventoryItem[]; recipe
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
   const itemName = (id: string) => items.find((i) => i.id === id)?.name ?? '—';
   const [editing, setEditing] = React.useState<Recipe | null>(null);
+  // A recipe uses only its own company's items.
+  const itemsOf = (companyId: string) => items.filter((i) => i.companyId === companyId);
 
   const remove = async (id: string) => {
     const ok = await confirm({ title: tr('Delete recipe?', 'حذف الوصفة؟'), confirmText: tr('Delete', 'حذف') });
@@ -159,15 +175,21 @@ function RecipesTab({ items, recipes, reload }: { items: InventoryItem[]; recipe
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex justify-end"><RecipeSheet items={items} onCreated={reload} /></div>
-      {editing && <RecipeSheet items={items} recipe={editing} open onOpenChange={(v) => { if (!v) setEditing(null); }} onCreated={() => { setEditing(null); reload(); }} />}
+      <div className="flex justify-end">
+        <CreateInGroup permission="manufacturing.create" label={tr('New recipe', 'وصفة جديدة')} outside={<RecipeSheet items={items} onCreated={reload} />}>
+          {({ open, onOpenChange, companyId }) => (
+            <RecipeSheet items={itemsOf(companyId)} open={open} onOpenChange={onOpenChange} companyId={companyId} onCreated={reload} />
+          )}
+        </CreateInGroup>
+      </div>
+      {editing && <RecipeSheet items={itemsOf(editing.companyId)} recipe={editing} open onOpenChange={(v) => { if (!v) setEditing(null); }} onCreated={() => { setEditing(null); reload(); }} />}
       {recipes.length === 0 ? (
         <div className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed py-16 text-center">
           <FlaskConical className="h-8 w-8 text-muted-foreground" />
           <p className="text-sm text-muted-foreground">{tr('No recipes yet.', 'لا توجد وصفات بعد.')}</p>
         </div>
       ) : (
-        <div className="rounded-lg border">
+        <div className="overflow-x-auto rounded-lg border">
           <Table>
             <TableHeader><TableRow>
               <TableHead>{tr('Recipe', 'الوصفة')}</TableHead>
@@ -178,7 +200,7 @@ function RecipesTab({ items, recipes, reload }: { items: InventoryItem[]; recipe
             <TableBody>
               {recipes.map((r) => (
                 <TableRow key={r.id}>
-                  <TableCell className="font-medium">{r.name}</TableCell>
+                  <TableCell className="font-medium">{r.name}<CompanyLabel companyId={r.companyId} /></TableCell>
                   <TableCell>{num(r.outputQuantity)} × {itemName(r.outputItemId)}</TableCell>
                   <TableCell>
                     <div className="flex flex-wrap gap-1">
@@ -205,8 +227,14 @@ const statusVariant: Record<WorkOrderStatus, 'default' | 'secondary' | 'outline'
   planned: 'secondary', in_progress: 'secondary', completed: 'default', cancelled: 'outline',
 };
 
-function WorkOrdersTab({ recipes, workOrders, reload }: { recipes: Recipe[]; workOrders: WorkOrder[]; reload: () => void }) {
+function WorkOrdersTab({ recipes: allRecipes, workOrders, reload }: { recipes: Recipe[]; workOrders: WorkOrder[]; reload: () => void }) {
   const { selectedCompany } = useCompany();
+  // A group open whole: a work order is made in its recipe's company, so the
+  // choice offers the recipes of companies where the person may create one.
+  const { inTree, companyName } = useCompanyScope();
+  const { accessOf } = useCompanyAccess();
+  const showCompany = useShowCompanyColumn();
+  const recipes = inTree ? allRecipes.filter((r) => accessOf(r.companyId).can('manufacturing.create')) : allRecipes;
   const { language } = useI18n();
   const { toast } = useToast();
   const confirm = useConfirm();
@@ -231,12 +259,13 @@ function WorkOrdersTab({ recipes, workOrders, reload }: { recipes: Recipe[]; wor
   };
 
   const create = async () => {
-    if (!selectedCompany || !recipeId || !(Number(batches) > 0)) {
+    const recipe = recipes.find((r) => r.id === recipeId);
+    if (!selectedCompany || !recipe || !(Number(batches) > 0)) {
       toast({ variant: 'destructive', title: tr('Pick a recipe and batches', 'اختر وصفة وعدد الدفعات') });
       return;
     }
     setCreating(true);
-    try { await createWorkOrder(selectedCompany.id, { recipeId, batches: Number(batches) }); reload(); setRecipeId(''); setBatches('1'); }
+    try { await createWorkOrder(inTree ? recipe.companyId : selectedCompany.id, { recipeId, batches: Number(batches) }); reload(); setRecipeId(''); setBatches('1'); }
     catch (e: any) { toast({ variant: 'destructive', title: tr('Error', 'خطأ'), description: e?.message }); }
     finally { setCreating(false); }
   };
@@ -288,7 +317,7 @@ function WorkOrdersTab({ recipes, workOrders, reload }: { recipes: Recipe[]; wor
           <Label className="text-xs">{tr('Recipe', 'الوصفة')}</Label>
           <Select value={recipeId} onValueChange={setRecipeId}>
             <SelectTrigger className="w-56"><SelectValue placeholder={tr('Select recipe', 'اختر وصفة')} /></SelectTrigger>
-            <SelectContent>{recipes.map((r) => <SelectItem key={r.id} value={r.id}>{r.name}</SelectItem>)}</SelectContent>
+            <SelectContent>{recipes.map((r) => <SelectItem key={r.id} value={r.id}>{r.name}{showCompany ? ` · ${companyName(r.companyId)}` : ''}</SelectItem>)}</SelectContent>
           </Select>
         </div>
         <div className="grid gap-1.5">
@@ -307,7 +336,7 @@ function WorkOrdersTab({ recipes, workOrders, reload }: { recipes: Recipe[]; wor
           <p className="text-sm text-muted-foreground">{tr('No work orders yet.', 'لا توجد أوامر عمل بعد.')}</p>
         </div>
       ) : (
-        <div className="rounded-lg border">
+        <div className="overflow-x-auto rounded-lg border">
           <Table>
             <TableHeader><TableRow>
               <TableHead>{tr('Reference', 'المرجع')}</TableHead>
@@ -322,7 +351,7 @@ function WorkOrdersTab({ recipes, workOrders, reload }: { recipes: Recipe[]; wor
             <TableBody>
               {workOrders.map((wo) => (
                 <TableRow key={wo.id}>
-                  <TableCell className="font-medium">{wo.reference}</TableCell>
+                  <TableCell className="font-medium">{wo.reference}<CompanyLabel companyId={wo.companyId} /></TableCell>
                   <TableCell>{wo.recipeName}</TableCell>
                   <TableCell className="text-end tabular-nums">{num(wo.expectedQuantity)}</TableCell>
                   <TableCell className="text-end tabular-nums">{wo.status === 'completed' ? num(wo.producedQuantity) : '—'}</TableCell>
@@ -411,23 +440,36 @@ export function ManufacturingPage() {
   const { language } = useI18n();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
   const companyId = selectedCompany?.id;
+  // A group open whole: every company's recipes and work orders in one list each.
+  const { read, key: scopeKey, inTree } = useAcross();
+  const skipOff = useModuleSkip();
+  const tickets = React.useRef(latest()).current;
 
   const [items, setItems] = React.useState<InventoryItem[]>([]);
   const [recipes, setRecipes] = React.useState<Recipe[]>([]);
   const [workOrders, setWorkOrders] = React.useState<WorkOrder[]>([]);
+  const [missing, setMissing] = React.useState<MissingCompany[]>([]);
   const [loading, setLoading] = React.useState(true);
 
   const load = React.useCallback(async () => {
-    if (!companyId) return;
+    if (!companyId || !scopeKey) return;
+    const ticket = tickets.next();
     setLoading(true);
     try {
-      const [i, r, w] = await Promise.all([getInventoryItems(companyId), getRecipes(companyId), getWorkOrders(companyId)]);
-      setItems(i.filter((x) => x.tracksInventory));
-      setRecipes(r);
-      setWorkOrders(w);
-    } catch { setItems([]); setRecipes([]); setWorkOrders([]); }
-    finally { setLoading(false); }
-  }, [companyId]);
+      const skip = inTree ? skipOff('manufacturing') : undefined;
+      const [i, r, w] = await Promise.all([read((id) => getInventoryItems(id), skip), read((id) => getRecipes(id), skip), read((id) => getWorkOrders(id), skip)]);
+      if (!tickets.isCurrent(ticket)) return;
+      setItems(i.rows.filter((x) => x.tracksInventory));
+      // One company keeps the server's order; a merged group is put back in that same order.
+      setRecipes(inTree ? recipesByName(r.rows) : r.rows);
+      setWorkOrders(inTree ? newestFirst(w.rows) : w.rows);
+      const named = new Set<string>();
+      setMissing([...r.missing, ...w.missing].filter((m) => (named.has(m.companyId) ? false : (named.add(m.companyId), true))));
+    } catch {
+      if (!tickets.isCurrent(ticket)) return;
+      setItems([]); setRecipes([]); setWorkOrders([]); setMissing([]);
+    } finally { if (tickets.isCurrent(ticket)) setLoading(false); }
+  }, [companyId, scopeKey, inTree, read, skipOff, tickets]);
 
   React.useEffect(() => { load(); }, [load]);
 
@@ -437,6 +479,7 @@ export function ManufacturingPage() {
       description={tr('Recipes (bill of materials) and work orders — consumption, yield, and production cost.',
                       'الوصفات (قوائم المكوّنات) وأوامر العمل — الاستهلاك والعائد وتكلفة الإنتاج.')}
     >
+      <MissingCompanies missing={missing} />
       {loading ? (
         <Skeleton className="h-64 w-full rounded-lg" />
       ) : (

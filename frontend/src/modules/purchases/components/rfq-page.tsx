@@ -28,14 +28,23 @@ import {
 } from '@/components/ui/select';
 import { Plus, Pencil, Trash2, ArrowLeft, Award, FileQuestion, Trophy, ShoppingCart } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import type { MissingCompany } from '@/lib/fan-out';
+import { useAcross } from '@/modules/groups/hooks/use-across';
+import { useModuleSkip } from '@/modules/groups/hooks/use-module-skip';
+import { useRowMoney } from '@/modules/groups/hooks/use-row-money';
+import { CompanyLabel } from '@/modules/groups/components/company-cell';
+import { MissingCompanies } from '@/modules/groups/components/missing-companies';
+import { CreateInGroup, ForCompanyLine } from '@/modules/groups/components/create-in-group';
 
 function money(n: number) {
   return n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
 /** Creates an RFQ, or edits one when `rfq` is given (items lock once a quote is awarded). */
-function RfqSheet({ onCreated, rfq, open: openProp, onOpenChange }: {
+function RfqSheet({ onCreated, rfq, open: openProp, onOpenChange, companyId: forCompany }: {
   onCreated: (rfq: Rfq) => void; rfq?: Rfq; open?: boolean; onOpenChange?: (open: boolean) => void;
+  /** A group open whole: the company the new RFQ goes to (the form runs inside it). */
+  companyId?: string;
 }) {
   const { selectedCompany } = useCompany();
   const { language } = useI18n();
@@ -81,7 +90,7 @@ function RfqSheet({ onCreated, rfq, open: openProp, onOpenChange }: {
 
   return (
     <Sheet open={open} onOpenChange={setOpen}>
-      {!rfq && (
+      {!rfq && openProp === undefined && (
         <SheetTrigger asChild>
           <Button data-tutorial="rfq-create"><Plus className="me-2 h-4 w-4" />{tr('New RFQ', 'طلب عروض جديد')}</Button>
         </SheetTrigger>
@@ -89,6 +98,7 @@ function RfqSheet({ onCreated, rfq, open: openProp, onOpenChange }: {
       <SheetContent className="w-full sm:max-w-lg flex flex-col">
         <SheetHeader>
           <SheetTitle>{rfq ? tr(`Edit ${rfq.reference}`, `تعديل ${rfq.reference}`) : tr('New request for quotation', 'طلب عروض أسعار جديد')}</SheetTitle>
+          {!rfq && <ForCompanyLine companyId={forCompany} />}
           {itemsLocked && <p className="text-sm text-muted-foreground">{tr('A quote is awarded, so the items are fixed. Title and notes can still change.', 'تمت ترسية عرض، لذا الأصناف ثابتة. يمكن تغيير العنوان والملاحظات.')}</p>}
         </SheetHeader>
         <div className="flex-1 overflow-y-auto py-4 flex flex-col gap-4">
@@ -133,8 +143,9 @@ function RfqSheet({ onCreated, rfq, open: openProp, onOpenChange }: {
  * total, so each line's unit cost is confirmed here, starting from the total
  * spread by quantity.
  */
-function OrderFromQuote({ rfq, quote, suppliers, onOrdered }: {
+function OrderFromQuote({ rfq, quote, suppliers, onOrdered, fmt = money }: {
   rfq: Rfq; quote: Rfq['quotes'][number]; suppliers: Supplier[]; onOrdered: (purchaseOrderId: string) => void;
+  fmt?: (n: number) => string;
 }) {
   const { language } = useI18n();
   const { toast } = useToast();
@@ -171,7 +182,7 @@ function OrderFromQuote({ rfq, quote, suppliers, onOrdered }: {
     <section className="rounded-lg border p-4" aria-labelledby="rfq-order">
       <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
         <h4 id="rfq-order" className="text-sm font-semibold">{tr('Order from the awarded quote', 'الطلب من العرض المُرسى')}</h4>
-        <p className="text-sm text-muted-foreground"><bdi>{quote.supplierName}</bdi> · {tr('quoted', 'العرض')} <span className="tabular-nums">{money(quote.totalAmount)}</span></p>
+        <p className="text-sm text-muted-foreground"><bdi>{quote.supplierName}</bdi> · {tr('quoted', 'العرض')} <span className="tabular-nums">{fmt(quote.totalAmount)}</span></p>
       </div>
       {!quote.supplierId && (
         <div className="mb-3 max-w-xs space-y-1">
@@ -182,6 +193,7 @@ function OrderFromQuote({ rfq, quote, suppliers, onOrdered }: {
           </Select>
         </div>
       )}
+      <div className="overflow-x-auto">
       <Table>
         <TableHeader>
           <TableRow>
@@ -200,14 +212,15 @@ function OrderFromQuote({ rfq, quote, suppliers, onOrdered }: {
                 <Input className="text-end" type="number" min="0" step="0.0001" aria-label={tr(`Unit cost for ${item.description}`, `تكلفة الوحدة لـ ${item.description}`)}
                   value={costs[i]} onChange={(e) => setCosts((prev) => prev.map((c, j) => (j === i ? e.target.value : c)))} />
               </TableCell>
-              <TableCell className="text-end tabular-nums">{money(item.quantity * (Number(costs[i]) || 0))}</TableCell>
+              <TableCell className="text-end tabular-nums">{fmt(item.quantity * (Number(costs[i]) || 0))}</TableCell>
             </TableRow>
           ))}
         </TableBody>
       </Table>
+      </div>
       <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
         <p className={cn('text-sm', Math.abs(orderTotal - quote.totalAmount) > 0.01 ? 'text-amber-700 dark:text-amber-300' : 'text-muted-foreground')}>
-          {tr('Order total', 'إجمالي الطلب')} <span className="tabular-nums font-medium">{money(orderTotal)}</span>
+          {tr('Order total', 'إجمالي الطلب')} <span className="tabular-nums font-medium">{fmt(orderTotal)}</span>
           {Math.abs(orderTotal - quote.totalAmount) > 0.01 && ` · ${tr('differs from the quote', 'يختلف عن العرض')}`}
         </p>
         <Button onClick={submit} disabled={saving || (!quote.supplierId && !supplierId)}>
@@ -218,7 +231,9 @@ function OrderFromQuote({ rfq, quote, suppliers, onOrdered }: {
   );
 }
 
-function RfqDetail({ rfq: initial, suppliers, onBack }: { rfq: Rfq; suppliers: Supplier[]; onBack: () => void }) {
+function RfqDetail({ rfq: initial, suppliers, onBack, fmt = money }: {
+  rfq: Rfq; suppliers: Supplier[]; onBack: () => void; fmt?: (n: number) => string;
+}) {
   const { language } = useI18n();
   const { toast } = useToast();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
@@ -261,11 +276,12 @@ function RfqDetail({ rfq: initial, suppliers, onBack }: { rfq: Rfq; suppliers: S
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3">
         <Button variant="ghost" size="sm" onClick={onBack}><ArrowLeft className="me-2 h-4 w-4" />{tr('Back', 'رجوع')}</Button>
         <div className="flex-1">
           <h3 className="text-lg font-semibold">{rfq.title}</h3>
           <p className="text-sm text-muted-foreground">{rfq.reference}</p>
+          <CompanyLabel companyId={rfq.companyId} />
         </div>
         <Badge variant={rfq.status === 'awarded' ? 'default' : 'secondary'}>{rfq.status}</Badge>
         <Button variant="outline" size="sm" onClick={() => setEditOpen(true)}><Pencil className="me-1.5 h-4 w-4" />{tr('Edit', 'تعديل')}</Button>
@@ -282,13 +298,14 @@ function RfqDetail({ rfq: initial, suppliers, onBack }: { rfq: Rfq; suppliers: S
       </div>
 
       {awardedQuote && (
-        <OrderFromQuote key={awardedQuote.id} rfq={rfq} quote={awardedQuote} suppliers={suppliers} onOrdered={(poId) => setRfq({ ...rfq, purchaseOrderId: poId })} />
+        <OrderFromQuote key={awardedQuote.id} rfq={rfq} quote={awardedQuote} suppliers={suppliers} fmt={fmt} onOrdered={(poId) => setRfq({ ...rfq, purchaseOrderId: poId })} />
       )}
 
       <div className="rounded-lg border">
         <div className="flex items-center justify-between border-b px-4 py-2.5">
           <p className="text-sm font-semibold">{tr('Quotes', 'العروض')}</p>
         </div>
+        <div className="overflow-x-auto">
         <Table>
           <TableHeader>
             <TableRow>
@@ -314,7 +331,7 @@ function RfqDetail({ rfq: initial, suppliers, onBack }: { rfq: Rfq; suppliers: S
                       {awarded && <Badge className="gap-1"><Trophy className="h-3 w-3" />{tr('Awarded', 'تمت الترسية')}</Badge>}
                     </span>
                   </TableCell>
-                  <TableCell className="text-end tabular-nums font-medium">{money(q.totalAmount)}</TableCell>
+                  <TableCell className="text-end tabular-nums font-medium">{fmt(q.totalAmount)}</TableCell>
                   <TableCell className="text-end tabular-nums">{q.leadTimeDays ? `${q.leadTimeDays} ${tr('days', 'يوم')}` : '—'}</TableCell>
                   <TableCell className="text-end">
                     {!awarded && <Button variant="ghost" size="sm" onClick={() => award(q.id)}><Award className="me-1 h-4 w-4" />{tr('Award', 'ترسية')}</Button>}
@@ -325,6 +342,7 @@ function RfqDetail({ rfq: initial, suppliers, onBack }: { rfq: Rfq; suppliers: S
             })}
           </TableBody>
         </Table>
+        </div>
         <div className="flex flex-wrap items-end gap-2 border-t p-3">
           {suppliers.length > 0 ? (
             <Select value={supplierId} onValueChange={setSupplierId}>
@@ -346,29 +364,42 @@ function RfqDetail({ rfq: initial, suppliers, onBack }: { rfq: Rfq; suppliers: S
 }
 
 export function RfqPage() {
-  const { selectedCompany } = useCompany();
   const { language } = useI18n();
   const { toast } = useToast();
   const confirm = useConfirm();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
-  const companyId = selectedCompany?.id;
+  // One company, or a whole group as one list: each RFQ stays in its own company.
+  const { inTree, read, key: scopeKey } = useAcross();
+  const skipOff = useModuleSkip();
+  const { money: moneyIn } = useRowMoney();
+  const fmtFor = (companyId: string) => (inTree ? (n: number) => moneyIn(n, companyId) : money);
 
-  const [rfqs, setRfqs] = React.useState<Rfq[]>([]);
-  const [suppliers, setSuppliers] = React.useState<Supplier[]>([]);
+  const [rfqs, setRfqs] = React.useState<Array<Rfq & { companyId: string }>>([]);
+  const [suppliers, setSuppliers] = React.useState<Array<Supplier & { companyId: string }>>([]);
+  const [missing, setMissing] = React.useState<MissingCompany[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [active, setActive] = React.useState<Rfq | null>(null);
+  const loadTicket = React.useRef(0);
 
   const load = React.useCallback(async () => {
-    if (!companyId) return;
+    if (!scopeKey) return;
+    // Only the newest load lands: an answer for an earlier scope is dropped.
+    const ticket = ++loadTicket.current;
     setLoading(true);
     try {
-      const [r, s] = await Promise.all([getRfqs(companyId), getSuppliers(companyId)]);
-      setRfqs(r); setSuppliers(s);
-    } catch { setRfqs([]); setSuppliers([]); }
-    finally { setLoading(false); }
-  }, [companyId]);
+      const skip = skipOff('purchasing');
+      const [r, s] = await Promise.all([read(getRfqs, skip), read(getSuppliers, skip)]);
+      if (ticket !== loadTicket.current) return;
+      setRfqs(inTree ? [...r.rows].sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? '')) : r.rows);
+      setSuppliers(s.rows);
+      setMissing(r.missing);
+    } catch {
+      if (ticket !== loadTicket.current) return;
+      setRfqs([]); setSuppliers([]); setMissing([]);
+    } finally { if (ticket === loadTicket.current) setLoading(false); }
+  }, [scopeKey, read, skipOff, inTree]);
 
-  React.useEffect(() => { load(); }, [load]);
+  React.useEffect(() => { setActive(null); void load(); }, [load]);
 
   const open = async (id: string) => {
     try { setActive(await getRfq(id)); }
@@ -389,19 +420,28 @@ export function RfqPage() {
                       'اجمع عروض أسعار المورّدين لعملية شراء ورسِّ على الأفضل.')}
     >
       {active ? (
-        <RfqDetail rfq={active} suppliers={suppliers} onBack={() => { setActive(null); load(); }} />
+        <RfqDetail rfq={active} fmt={fmtFor(active.companyId)}
+          suppliers={inTree ? suppliers.filter((x) => x.companyId === active.companyId) : suppliers}
+          onBack={() => { setActive(null); load(); }} />
       ) : loading ? (
         <Skeleton className="h-64 w-full rounded-lg" />
       ) : (
         <div className="flex flex-col gap-4">
-          <div className="flex justify-end"><RfqSheet onCreated={() => load()} /></div>
+          <MissingCompanies missing={missing} />
+          <div className="flex justify-end">
+            <CreateInGroup permission="purchasing.create" label={tr('New RFQ', 'طلب عروض جديد')} outside={<RfqSheet onCreated={() => load()} />}>
+              {({ open: sheetOpen, onOpenChange, companyId }) => (
+                <RfqSheet open={sheetOpen} onOpenChange={onOpenChange} companyId={companyId} onCreated={() => load()} />
+              )}
+            </CreateInGroup>
+          </div>
           {rfqs.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed py-16 text-center">
               <FileQuestion className="h-8 w-8 text-muted-foreground" />
               <p className="text-sm text-muted-foreground">{tr('No RFQs yet.', 'لا توجد طلبات عروض بعد.')}</p>
             </div>
           ) : (
-            <div className="rounded-lg border">
+            <div className="overflow-x-auto rounded-lg border">
               <Table>
                 <TableHeader>
                   <TableRow>
@@ -415,11 +455,11 @@ export function RfqPage() {
                 <TableBody>
                   {rfqs.map((r) => (
                     <TableRow key={r.id} className="cursor-pointer" onClick={() => open(r.id)}>
-                      <TableCell className="font-medium">{r.reference}</TableCell>
+                      <TableCell className="font-medium">{r.reference}<CompanyLabel companyId={r.companyId} /></TableCell>
                       <TableCell>{r.title}</TableCell>
                       <TableCell>{r.quotes.length}</TableCell>
                       <TableCell><Badge variant={r.status === 'awarded' ? 'default' : 'secondary'}>{r.status}</Badge></TableCell>
-                      <TableCell className="text-end" onClick={(e) => e.stopPropagation()}>
+                      <TableCell className="whitespace-nowrap text-end" onClick={(e) => e.stopPropagation()}>
                         <Button variant="ghost" size="sm" onClick={() => open(r.id)}>{tr('Open', 'فتح')}</Button>
                         <Button variant="ghost" size="icon" onClick={() => remove(r.id)}><Trash2 className="h-4 w-4" /></Button>
                       </TableCell>
