@@ -5345,6 +5345,7 @@ export function createServer(options: CreateServerOptions = {}) {
 		          startDate: body.startDate ? new Date(optionalDateInput(body.startDate)!) : undefined,
 		          endDate: body.endDate ? new Date(optionalDateInput(body.endDate)!) : undefined,
 		          budget: optionalNumber(body.budget),
+		          clientDiscount: optionalNumber(body.clientDiscount),
 		          ownerUserId: !managesAll ? req.user!.id : optionalString(body.ownerUserId) ?? req.user!.id,
 		          ownerName: !managesAll ? req.user!.name : optionalString(body.ownerName) ?? req.user!.name,
 		          visibility: body.visibility !== undefined ? enumValue(body.visibility, 'visibility', ['Public', 'Private'] as ProjectVisibility[]) : 'Public',
@@ -5382,6 +5383,8 @@ export function createServer(options: CreateServerOptions = {}) {
 		          startDate: body.startDate !== undefined && body.startDate ? new Date(optionalDateInput(body.startDate)!) : undefined,
 		          endDate: body.endDate !== undefined && body.endDate ? new Date(optionalDateInput(body.endDate)!) : undefined,
 		          budget: body.budget !== undefined ? optionalNumber(body.budget) : undefined,
+		          // null or empty removes the discount.
+		          clientDiscount: body.clientDiscount !== undefined ? (optionalNumber(body.clientDiscount) ?? 0) : undefined,
 		          ownerUserId: !managesAll ? existing.ownerUserId : body.ownerUserId !== undefined ? optionalString(body.ownerUserId) : undefined,
 		          ownerName: !managesAll ? existing.ownerName : body.ownerName !== undefined ? optionalString(body.ownerName) : undefined,
 		          visibility: body.visibility !== undefined ? enumValue(body.visibility, 'visibility', ['Public', 'Private'] as ProjectVisibility[]) : undefined,

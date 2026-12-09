@@ -1744,6 +1744,8 @@ export interface CrmCampaign {
   invoiceId?: string;
   /** The client invoice is agreed and stays as it is: sync never touches it. */
   invoiceLocked?: boolean;
+  /** Amount off the client's total, shown as one discount line on the campaign invoice. */
+  clientDiscount?: number;
   createdAt: Date;
   updatedAt: Date;
 }
