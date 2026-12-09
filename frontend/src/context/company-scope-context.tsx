@@ -15,6 +15,7 @@ import { usePathname } from 'next/navigation';
 import { useCompany } from '@/context/company-context';
 import { isGroupCompany, requestCompanyIds, scopeCompanyIds, sharedSubtree, subtree, type CompanyScope } from '@/lib/company-tree';
 import { sectionOf } from '@/lib/company-section';
+import { isOneWorkplace } from '@/lib/umbrella';
 
 const SCOPE_KEY = 'taskflow_scope_';
 /** Sections where a company that keeps its own work still shows with its group. */
@@ -24,6 +25,11 @@ const FILTER_KEY = 'taskflow_scope_filter_';
 interface CompanyScopeContextType {
   /** Scope fixed by the super admin: no "whole group / this company" choice. */
   locked: boolean;
+  /**
+   * Tasks and projects of a group with no register: one workplace, so the whole
+   * group always, no company filter, and new work goes to the group.
+   */
+  oneWorkplace: boolean;
   /** The selected company has companies under it. */
   isGroup: boolean;
   /** A group, shown whole: what group-aware pages check. */
@@ -84,8 +90,10 @@ export function CompanyScopeProvider({ children }: { children: React.ReactNode }
   const current = selectedId && key ? chosen[key] ?? stored(selectedId, section) : { scope: 'tree' as CompanyScope, filter: [] as string[] };
   // Staff fixed to the group always see the whole group: the choice is the super admin's.
   const fixedHere = Boolean(lockedCompanyId) && lockedCompanyId === selectedId;
-  const scope: CompanyScope = fixedHere ? 'tree' : current.scope;
-  const { filter } = current;
+  const oneWorkplace = isOneWorkplace(section, selectedCompany);
+  const scope: CompanyScope = fixedHere || oneWorkplace ? 'tree' : current.scope;
+  // A filter remembered from before the one workplace would hide the group's own work.
+  const filter = oneWorkplace ? [] : current.filter;
   const choose = React.useCallback((k: string, patch: Partial<{ scope: CompanyScope; filter: string[] }>, base: { scope: CompanyScope; filter: string[] }) => {
     setChosen((prev) => ({ ...prev, [k]: { ...(prev[k] ?? base), ...patch } }));
   }, []);
@@ -100,6 +108,7 @@ export function CompanyScopeProvider({ children }: { children: React.ReactNode }
     const liveFilter = filter.filter((id) => treeCompanyIds.includes(id));
     return {
       locked: fixedHere,
+      oneWorkplace,
       isGroup,
       inTree: isGroup && scope === 'tree',
       section,
@@ -122,7 +131,7 @@ export function CompanyScopeProvider({ children }: { children: React.ReactNode }
       companyName: (id) => names.get(id) ?? id,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [companies, selectedId, key, scope, filter.join(','), choose, fixedHere]);
+  }, [companies, selectedId, key, scope, filter.join(','), choose, fixedHere, oneWorkplace]);
 
   return <CompanyScopeContext.Provider value={value}>{children}</CompanyScopeContext.Provider>;
 }
@@ -132,7 +141,7 @@ export function useCompanyScope(): CompanyScopeContextType {
   if (!context) {
     // Above the provider (the login screen): one company, no scope.
     return {
-      locked: false, isGroup: false, inTree: false, section: 'home', scope: 'self', setScope: () => {},
+      locked: false, oneWorkplace: false, isGroup: false, inTree: false, section: 'home', scope: 'self', setScope: () => {},
       companyIds: [], companyIdsWithSeparate: [], requestIds: [], treeCompanyIds: [], filter: [], setFilter: () => {}, companyName: (id) => id,
     };
   }

@@ -12,6 +12,7 @@ import { ScopeBar } from '@/modules/groups/components/scope-bar';
 import { CreateInCompany } from '@/modules/groups/components/company-picker';
 import { TaskCalendar, TaskWeekReport, TaskWorkload } from './task-planning-views';
 import { ClosedCompanies } from './closed-companies';
+import { WorkInGroupNotice } from '@/modules/groups/components/work-in-group-notice';
 
 const VIEWS = ['list', 'people', 'calendar', 'workload', 'week'] as const;
 type View = (typeof VIEWS)[number];
@@ -50,6 +51,8 @@ export function TasksPage() {
           <CreateInCompany permission="tasks.create"><CreateTaskSheet /></CreateInCompany>
         </div>
       </div>
+
+      <WorkInGroupNotice />
 
       <div role="tablist" aria-label={tr('Task views', 'عروض المهام')} className="flex max-w-full gap-1 self-start overflow-x-auto rounded-lg border bg-card p-1 text-sm">
         {VIEWS.map((v) => {
