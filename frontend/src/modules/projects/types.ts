@@ -32,6 +32,8 @@ export interface Project {
   description: string;
   color: string;
   companyId: string;
+  /** In a group with no register: the company this work is for. */
+  forCompanyId?: string;
   visibility: ProjectVisibility;
   memberIds?: string[];
   clientId?: string;
@@ -104,6 +106,8 @@ export interface Task {
   assignedUserIds?: string[];
   tags: string[];
   companyId: string;
+  /** In a group with no register: the company this work is for. */
+  forCompanyId?: string;
   projectId: string;
   color?: string;
   dependencies?: string[];

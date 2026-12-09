@@ -21,7 +21,10 @@ import { taskStatuses } from '@/modules/projects/types';
 import TaskNode from './task-node';
 import { useCompany } from '@/context/company-context';
 import { Skeleton } from '@/components/ui/skeleton';
-import { canViewProject, useSeesAllProjects } from '@/modules/projects/lib/access';
+import { useSeesAllProjects } from '@/modules/projects/lib/access';
+import { useCompanyScope } from '@/context/company-scope-context';
+import { useCompanyAccess } from '@/modules/groups/hooks/use-company-access';
+import { diagramTasks } from '../lib/diagram-tasks';
 
 const nodeTypes = {
   taskNode: TaskNode,
@@ -86,35 +89,34 @@ const getNodesAndEdges = (companyTasks: Task[]) => {
 export function TaskDiagram() {
   const { selectedCompany, currentUser, projects } = useCompany();
   const seesAllProjects = useSeesAllProjects();
+  // A group open whole: one diagram of the group's work, each project read by its own company's rules.
+  const { inTree, companyIds } = useCompanyScope();
+  const { accessOf } = useCompanyAccess();
+  const seesAllIn = useCallback(
+    (companyId: string) => (inTree ? accessOf(companyId).can('projects.view', { scope: 'company' }) : seesAllProjects),
+    [inTree, accessOf, seesAllProjects],
+  );
+  const viewKey = inTree ? companyIds.join(',') : selectedCompany?.id ?? '';
   const [nodes, setNodes] = useState<Node<Task>[]>([]);
   const [edges, setEdges] = useState<Edge[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    let current = true;
     async function loadTasks() {
-      if (!selectedCompany || !currentUser) return;
+      if (!viewKey || !currentUser) return;
       setLoading(true);
       const allTasks = await getTasks();
-      const visibleProjectIds = new Set(
-        projects
-          .filter(
-            (project) =>
-              project.companyId === selectedCompany.id &&
-              canViewProject(project, currentUser.id, seesAllProjects),
-          )
-          .map((project) => project.id),
-      );
-      const companyTasks = allTasks.filter(
-        (task) =>
-          task.companyId === selectedCompany.id && visibleProjectIds.has(task.projectId),
-      );
-      const { initialNodes, initialEdges } = getNodesAndEdges(companyTasks);
+      if (!current) return;
+      const shown = diagramTasks(allTasks, projects, viewKey.split(','), currentUser.id, seesAllIn);
+      const { initialNodes, initialEdges } = getNodesAndEdges(shown);
       setNodes(initialNodes);
       setEdges(initialEdges);
       setLoading(false);
     }
     loadTasks();
-  }, [selectedCompany, currentUser, projects, seesAllProjects]);
+    return () => { current = false; };
+  }, [viewKey, currentUser, projects, seesAllIn]);
 
   const onNodesChange = useCallback(
     (changes: NodeChange[]) => setNodes((nds) => applyNodeChanges(changes, nds)),

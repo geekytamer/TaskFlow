@@ -708,6 +708,47 @@ export async function updateInvoiceTemplate(
   return mapInvoiceTemplate(template);
 }
 
+/** A template of the group's library, with its issuing company and what the person may do with it. */
+export type LibraryTemplate = InvoiceTemplate & import('@/lib/template-library').LibraryRow;
+export interface TemplateLibrary {
+  templates: LibraryTemplate[];
+  /** Companies of the library the person reads; canEdit = may issue a new template there. */
+  companies: import('@/lib/template-library').LibraryCompany[];
+  /** Companies of the group whose templates the person may not read. */
+  missing: string[];
+}
+
+/** The group's one template library of a kind, from any company of the group (a separate company: its own). */
+export async function getTemplateLibrary(
+  companyId: string,
+  docType: import('@/modules/finance/types').TemplateDocumentType = 'invoice',
+): Promise<TemplateLibrary> {
+  if (!companyId) return { templates: [], companies: [], missing: [] };
+  const body = await apiFetch<TemplateLibrary>(`/companies/${companyId}/template-library?docType=${encodeURIComponent(docType)}`);
+  return {
+    ...body,
+    templates: body.templates.map((t) => ({ ...mapInvoiceTemplate(t), issuingCompanyId: t.issuingCompanyId, issuingCompanyName: t.issuingCompanyName, canUse: t.canUse, canEdit: t.canEdit })),
+  };
+}
+
+/** A work template of a group with no register (letter, memo...): no issuing company. */
+export async function createWorkTemplate(groupId: string, data: InvoiceTemplateInput): Promise<InvoiceTemplate> {
+  return mapInvoiceTemplate(await apiFetch<InvoiceTemplate>(`/companies/${groupId}/work-templates`, { method: 'POST', body: JSON.stringify(data) }));
+}
+
+export async function updateWorkTemplate(templateId: string, data: Partial<InvoiceTemplateInput>): Promise<InvoiceTemplate> {
+  return mapInvoiceTemplate(await apiFetch<InvoiceTemplate>(`/work-templates/${templateId}`, { method: 'PUT', body: JSON.stringify(data) }));
+}
+
+export async function deleteWorkTemplate(templateId: string): Promise<void> {
+  await apiFetch(`/work-templates/${templateId}`, { method: 'DELETE' });
+}
+
+/** Another issuing company in the group, while nothing was made from the template. */
+export async function moveTemplateIssuer(templateId: string, companyId: string): Promise<InvoiceTemplate> {
+  return mapInvoiceTemplate(await apiFetch<InvoiceTemplate>(`/invoice-templates/${templateId}/issuer`, { method: 'PUT', body: JSON.stringify({ companyId }) }));
+}
+
 export async function deleteInvoiceTemplate(templateId: string): Promise<void> {
   await apiFetch(`/invoice-templates/${templateId}`, {
     method: 'DELETE',

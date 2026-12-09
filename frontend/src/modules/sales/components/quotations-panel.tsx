@@ -49,7 +49,7 @@ import { ApprovalChip } from '@/modules/approvals/components/approval-chip';
 import type { MissingCompany } from '@/lib/fan-out';
 import { sumByCurrency } from '@/lib/money-by-currency';
 import { CompanyLabel } from '@/modules/groups/components/company-cell';
-import { CreateTargetSelect, useCreateTarget } from '@/modules/groups/components/company-picker';
+import { TemplateTargetSelect, useTemplateTarget } from '@/modules/groups/components/template-target';
 import { CurrencyTotals } from '@/modules/groups/components/currency-totals';
 import { InCompany } from '@/modules/groups/components/in-company';
 import { MissingCompanies } from '@/modules/groups/components/missing-companies';
@@ -138,7 +138,8 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
   const { accessOf } = useCompanyAccess();
   const skipOff = useModuleSkip();
   const { money: moneyIn, amountIn } = useRowMoney();
-  const createTarget = useCreateTarget('sales.create');
+  // On a group: the quotation template chosen decides the company (its numbering, tax and bank).
+  const createTarget = useTemplateTarget('quote', 'sales.create');
   const ownId = selectedCompany?.id || '';
   const canIn = (companyId: string, key: string) => (multi ? accessOf(companyId).can(key) : can(key));
   const canCreate = multi ? createTarget.choices.length > 0 : can('sales.create');
@@ -334,7 +335,8 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
       }
       templates = await getInvoiceTemplates(createTarget.target, 'quote').catch(() => []);
     }
-    setForm({ ...blankForm(), templateId: chooseTemplateId(templates), language: language === 'ar' ? 'ar' : 'en' });
+    const picked = multi && templates.some((tpl) => tpl.id === createTarget.templateId) ? createTarget.templateId : chooseTemplateId(templates);
+    setForm({ ...blankForm(), templateId: picked, language: language === 'ar' ? 'ar' : 'en' });
     setEditing('new');
   };
   // Documents → New document → Quotation lands here with ?new=1: open the form once loaded, then drop the flag.
@@ -563,7 +565,7 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
             </Select>
           </>
         )}
-        {multi && <div className="ms-auto"><CreateTargetSelect {...createTarget} /></div>}
+        {multi && <div className="ms-auto"><TemplateTargetSelect {...createTarget} /></div>}
         {canCreate && (
           <Button className={multi ? '' : 'ms-auto'} size={compact ? 'sm' : 'default'} onClick={() => void openNew()} disabled={!opportunityId && !(multi ? allClients.some((c) => c.companyId === createTarget.target) || canIn(createTarget.target, 'contacts.create') : clients.length)}>
             <PlusCircle className="me-2 h-4 w-4" />{t('quotes.new')}

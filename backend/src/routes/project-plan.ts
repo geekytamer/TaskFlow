@@ -12,9 +12,9 @@ import { handler, type AuthedRequest } from './shared';
  */
 export function registerProjectPlanRoutes(
   app: Express,
-  ctx: Pick<RouteContext, 'store' | 'authMiddleware' | 'requireCompanyAccess' | 'requireCompanyRoles' | 'canViewProject' | 'canViewTask' | 'ensureClientBelongsToCompany' | 'withActor'>,
+  ctx: Pick<RouteContext, 'store' | 'authMiddleware' | 'requireCompanyAccess' | 'requireCompanyRoles' | 'canViewProject' | 'canViewTask' | 'ensureWorkClient' | 'withActor'>,
 ) {
-  const { store, authMiddleware, requireCompanyAccess, requireCompanyRoles, canViewProject, canViewTask, ensureClientBelongsToCompany, withActor } = ctx;
+  const { store, authMiddleware, requireCompanyAccess, requireCompanyRoles, canViewProject, canViewTask, ensureWorkClient, withActor } = ctx;
 
   const visibleProject = (req: AuthedRequest, id: string) => {
     const project = store.getProjectById(id);
@@ -165,7 +165,7 @@ export function registerProjectPlanRoutes(
     requireCompanyRoles(req, template.companyId, ['Admin', 'Manager']);
     const body = asRecord(req.body, 'body');
     const clientId = body.clientId !== undefined ? optionalString(body.clientId) : undefined;
-    ensureClientBelongsToCompany(clientId, template.companyId);
+    ensureWorkClient(clientId, template.companyId);
     const start = body.startDate ? new Date(optionalDateInput(body.startDate)!) : new Date();
     const project = withActor(req, () => store.createProjectFromTemplate(template, {
       name: name(body.name, 'project'), startDate: start, clientId, ownerId: req.user!.id,

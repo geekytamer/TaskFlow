@@ -82,6 +82,7 @@ import {
   type InvoiceSectionKey,
   invoiceSectionKeys,
   templateDocTypes,
+  isLegalTemplateType,
   type InvoiceLineItem,
   type JournalEntryLine,
 	  type Project,
@@ -1206,6 +1207,25 @@ export function createServer(options: CreateServerOptions = {}) {
     canAccessCompany(user, companyId)
     || (engine === 'v2' && store.authz.holdingCompanyIds(user.id).includes(companyId));
 
+  /**
+   * Tasks and projects asked for a company of a group with no register go to
+   * the group (one workplace, owner 2026-12-09), marked for that company, when
+   * the person works in the group; otherwise they stay where they were asked.
+   */
+  const placeWork = (req: AuthedRequest, payload: { companyId?: string; forCompanyId?: string }, leadOnly = false) => {
+    const asked = payload.companyId!;
+    const home = store.workHomeOf(asked);
+    if (home === asked) return;
+    // Only for a company the person works in, and never to a place where they couldn't make it.
+    requireCompanyAccess(req, asked);
+    if (!companyReach(req.user!, home)) return;
+    if (leadOnly) {
+      try { requireCompanyRole(req.user!, home, ['Admin', 'Manager']); } catch { return; }
+    }
+    payload.companyId = home;
+    payload.forCompanyId = asked;
+  };
+
   /** The companies a person reaches under the configured engine (see companyReach). */
   const accessibleCompanyIds = (user: SanitizedUser): string[] =>
     engine === 'v2'
@@ -1789,6 +1809,23 @@ export function createServer(options: CreateServerOptions = {}) {
     }
   };
 
+  /** A project's people: of its company, or of any company whose work lives in it (one workplace). */
+  const ensureWorkMembers = (userIds: string[], companyId: string, fieldName: string) => {
+    if (!userIds.length) return;
+    const allowed = new Set(store.workCompaniesOf(companyId).flatMap((id) => store.getUsersByCompany(id).map((user) => user.id)));
+    const invalidUserId = userIds.find((userId) => !allowed.has(userId));
+    if (invalidUserId) throw new HttpError(400, `${fieldName} contains user ${invalidUserId}, which does not belong to company ${companyId}.`);
+  };
+
+  /** A project's client: of its company, or of a company whose work lives in it. */
+  const ensureWorkClient = (clientId: string | undefined, companyId: string) => {
+    if (!clientId) return;
+    const client = store.getClientById(clientId);
+    if (!client || !store.workCompaniesOf(companyId).includes(client.companyId)) {
+      throw new HttpError(400, `Client ${clientId} does not belong to company ${companyId}.`);
+    }
+  };
+
   const ensureProjectBelongsToCompany = (projectId: string, companyId: string) => {
     const project = store.getProjectById(projectId);
     if (!project || project.companyId !== companyId) {
@@ -1800,7 +1837,8 @@ export function createServer(options: CreateServerOptions = {}) {
   const ensureTaskIdsBelongToCompany = (taskIds: string[], companyId: string) => {
     taskIds.forEach((taskId) => {
       const task = store.getTaskById(taskId);
-      if (!task || task.companyId !== companyId) {
+      // A company's work may live in its group (one workplace): an invoice of the company still bills it.
+      if (!task || (task.companyId !== companyId && task.companyId !== store.workHomeOf(companyId))) {
         throw new HttpError(400, `Task ${taskId} does not belong to company ${companyId}.`);
       }
     });
@@ -2332,7 +2370,7 @@ export function createServer(options: CreateServerOptions = {}) {
   }
   const routeContext: RouteContext = {
     documentText,
-    store, permissionsEngine: engine, authMiddleware, requireCompanyAccess, requireCompanyRoles, allowsRule, allowsKey, requirePermission, forbidden, withActor, viewerOf, maskFor, maskEvent, seesField, requireFieldEdit, requireFieldEdits, canSee, canViewProject, canViewTask, requireTaskWork, showGuest, ensureClientBelongsToCompany, parseInvoiceLineItems,
+    store, permissionsEngine: engine, authMiddleware, requireCompanyAccess, requireCompanyRoles, allowsRule, allowsKey, requirePermission, forbidden, withActor, viewerOf, maskFor, maskEvent, seesField, requireFieldEdit, requireFieldEdits, canSee, canViewProject, canViewTask, requireTaskWork, showGuest, ensureClientBelongsToCompany, ensureWorkClient, parseInvoiceLineItems,
     requireSuperAdmin, ensureSalesItemsBelongToCompany, accessibleCompanyIds, logger, uploadedImage, parseSalesOrderItems,
   };
   const sendPasswordLink = makePasswordLinkSender(store, options.sendPasswordEmail ?? sendPasswordEmail, logger);
@@ -3087,6 +3125,39 @@ export function createServer(options: CreateServerOptions = {}) {
     res.end(pdf);
   }));
 
+  /** A new template's fields from a parsed payload, for its company. */
+  const templateInput = (companyId: string, payload: ReturnType<typeof parseInvoiceTemplatePayload>) => ({
+    companyId,
+    name: payload.name!,
+    docType: payload.docType ?? 'invoice',
+    layout: payload.layout!,
+    isDefault: payload.isDefault ?? false,
+    primaryColor: payload.primaryColor!,
+    accentColor: payload.accentColor!,
+    logoUrl: payload.logoUrl,
+    headerImageUrl: payload.headerImageUrl,
+    footerImageUrl: payload.footerImageUrl,
+    letterheadPdfUrl: payload.letterheadPdfUrl,
+    letterheadImageUrl: payload.letterheadImageUrl,
+    stampUrl: payload.stampUrl,
+    signatureUrl: payload.signatureUrl,
+    signatureLabel: payload.signatureLabel,
+    columns: payload.columns,
+    bankAccounts: payload.bankAccounts,
+    qrEnabled: payload.qrEnabled ?? true,
+    qrPosition: payload.qrPosition ?? 'center',
+    sectionBreaks: payload.sectionBreaks,
+    doc: payload.doc,
+    paymentInstructions: payload.paymentInstructions,
+    terms: payload.terms,
+    footerNote: payload.footerNote,
+    watermarkEnabled: payload.watermarkEnabled ?? false,
+    watermarkText: payload.watermarkText,
+    watermarkOpacity: payload.watermarkOpacity,
+    showCompanyAddress: payload.showCompanyAddress ?? true,
+    showTaxId: payload.showTaxId ?? true,
+  });
+
   app.get(
     '/companies/:companyId/invoice-templates',
     authMiddleware,
@@ -3109,37 +3180,7 @@ export function createServer(options: CreateServerOptions = {}) {
       const payload = parseInvoiceTemplatePayload(req.body);
       try {
         res.status(201).json(
-          store.createInvoiceTemplate({
-            companyId: req.params.companyId,
-            name: payload.name!,
-            docType: payload.docType ?? 'invoice',
-            layout: payload.layout!,
-            isDefault: payload.isDefault ?? false,
-            primaryColor: payload.primaryColor!,
-            accentColor: payload.accentColor!,
-            logoUrl: payload.logoUrl,
-            headerImageUrl: payload.headerImageUrl,
-            footerImageUrl: payload.footerImageUrl,
-            letterheadPdfUrl: payload.letterheadPdfUrl,
-            letterheadImageUrl: payload.letterheadImageUrl,
-            stampUrl: payload.stampUrl,
-            signatureUrl: payload.signatureUrl,
-            signatureLabel: payload.signatureLabel,
-            columns: payload.columns,
-            bankAccounts: payload.bankAccounts,
-            qrEnabled: payload.qrEnabled ?? true,
-            qrPosition: payload.qrPosition ?? 'center',
-            sectionBreaks: payload.sectionBreaks,
-            doc: payload.doc,
-            paymentInstructions: payload.paymentInstructions,
-            terms: payload.terms,
-            footerNote: payload.footerNote,
-            watermarkEnabled: payload.watermarkEnabled ?? false,
-            watermarkText: payload.watermarkText,
-            watermarkOpacity: payload.watermarkOpacity,
-            showCompanyAddress: payload.showCompanyAddress ?? true,
-            showTaxId: payload.showTaxId ?? true,
-          }),
+          store.createInvoiceTemplate(templateInput(req.params.companyId, payload)),
         );
       } catch (error: any) {
         throw new HttpError(400, error?.message || 'Could not create invoice template.');
@@ -3180,6 +3221,125 @@ export function createServer(options: CreateServerOptions = {}) {
       }
     }),
   );
+
+  // ─── Group template library (one workplace, phase 2) ─────────────────────
+  // A template's company is its issuing company. The library is the group's
+  // shared companies, read once; each company answers with its own rights.
+  // A group with no register (umbrella) holds only work templates, managed
+  // with documents.* there (its invoices.* writes are refused).
+  const TEMPLATE_USE_KEY: Record<TemplateDocType, string> = {
+    invoice: 'invoices.create', quote: 'sales.create', bill: 'vendor-bills.create', delivery: 'logistics.create',
+    letter: 'documents.create', memo: 'documents.create', certificate: 'documents.create', statement: 'documents.create', custom: 'documents.create',
+  };
+  const templateKeys = (companyId: string) => (store.isUmbrellaCompany(companyId)
+    ? { view: 'documents.view', edit: 'documents.edit' }
+    : { view: 'invoices.view', edit: 'invoices.edit' });
+  const reaches = (req: AuthedRequest, companyId: string) =>
+    Boolean(req.user?.isSuperAdmin) || accessibleCompanyIds(req.user!).includes(companyId);
+  const docTypeOf = (value: unknown): TemplateDocType => (
+    typeof value === 'string' && templateDocTypes.includes(value as TemplateDocType) ? value as TemplateDocType : 'invoice'
+  );
+
+  app.get('/companies/:companyId/template-library', authMiddleware, handler((req, res) => {
+    const { companyId } = req.params;
+    requireCompanyAccess(req, companyId);
+    const docType = docTypeOf(req.query.docType);
+    const legal = isLegalTemplateType(docType);
+    const templates: Array<Record<string, unknown>> = [];
+    const companies: Array<{ id: string; name: string; isGroup: boolean; canEdit: boolean }> = [];
+    const missing: string[] = [];
+    for (const id of store.templateLibraryCompanyIds(companyId)) {
+      const company = store.getCompanyById(id);
+      if (!company) continue;
+      const isGroup = Boolean(company.isUmbrella);
+      const keys = templateKeys(id);
+      if (!reaches(req, id) || !allowsKey(req, id, keys.view, companyManagementRoles)) {
+        missing.push(company.name);
+        continue;
+      }
+      const canEdit = allowsKey(req, id, keys.edit, companyManagementRoles);
+      // A legal kind is never issued by a group with no register.
+      companies.push({ id, name: company.name, isGroup, canEdit: canEdit && !(isGroup && legal) });
+      const canUse = !(isGroup && legal) && allowsKey(req, id, TEMPLATE_USE_KEY[docType], companyManagementRoles);
+      for (const t of store.listInvoiceTemplates(id, docType)) {
+        templates.push({
+          ...t,
+          issuingCompanyId: isGroup ? null : id,
+          issuingCompanyName: isGroup ? null : company.name,
+          canEdit, canUse,
+        });
+      }
+    }
+    res.json({ templates, companies, missing });
+  }));
+
+  /** A group template (no issuing company): only in a group with no register, only a work kind. */
+  const loadWorkTemplate = (req: AuthedRequest) => {
+    const existing = store.getInvoiceTemplateById(req.params.id);
+    if (!existing) throw new HttpError(404, 'Template not found.');
+    requireCompanyRoles(req, existing.companyId, companyManagementRoles);
+    if (!store.isUmbrellaCompany(existing.companyId)) {
+      throw new HttpError(400, 'This template belongs to a company: change it from that company’s templates.');
+    }
+    return existing;
+  };
+  const refuseLegalKind = (docType: TemplateDocType | undefined) => {
+    if (docType && isLegalTemplateType(docType)) {
+      throw new HttpError(400, 'This kind of document needs a company that issues it: choose one of the group’s companies.');
+    }
+  };
+
+  app.post('/companies/:companyId/work-templates', authMiddleware, handler((req, res) => {
+    const { companyId } = req.params;
+    requireCompanyRoles(req, companyId, companyManagementRoles);
+    if (!store.isUmbrellaCompany(companyId)) {
+      throw new HttpError(400, 'A company keeps its templates under its own templates.');
+    }
+    const payload = parseInvoiceTemplatePayload(req.body);
+    refuseLegalKind(payload.docType ?? 'invoice');
+    try {
+      res.status(201).json(withActor(req, () => store.createInvoiceTemplate(templateInput(companyId, payload))));
+    } catch (error: any) {
+      throw new HttpError(400, error?.message || 'Could not create the template.');
+    }
+  }));
+
+  app.put('/work-templates/:id', authMiddleware, handler((req, res) => {
+    loadWorkTemplate(req);
+    const payload = parseInvoiceTemplatePayload(req.body, { partial: true });
+    refuseLegalKind(payload.docType);
+    try {
+      res.json(store.updateInvoiceTemplate(req.params.id, payload));
+    } catch (error: any) {
+      throw new HttpError(400, error?.message || 'Could not update the template.');
+    }
+  }));
+
+  app.delete('/work-templates/:id', authMiddleware, handler((req, res) => {
+    loadWorkTemplate(req);
+    if (store.invoiceTemplateInUse(req.params.id)) {
+      throw new HttpError(400, 'Documents were made from this template, so it stays.');
+    }
+    store.deleteInvoiceTemplate(req.params.id);
+    res.json({ success: true });
+  }));
+
+  /** Another issuing company in the same library, while nothing was made from the template. */
+  app.put('/invoice-templates/:id/issuer', authMiddleware, handler((req, res) => {
+    const existing = store.getInvoiceTemplateById(req.params.id);
+    if (!existing) throw new HttpError(404, 'Template not found.');
+    const target = requiredString(asRecord(req.body, 'body').companyId, 'companyId');
+    requireCompanyAccess(req, existing.companyId);
+    if (!reaches(req, existing.companyId)) throw forbidden(existing.companyId, templateKeys(existing.companyId).edit);
+    requirePermission(req, existing.companyId, templateKeys(existing.companyId).edit, companyManagementRoles);
+    if (!store.getCompanyById(target)) throw new HttpError(404, 'Company not found.');
+    if (!store.templateLibraryCompanyIds(existing.companyId).includes(target)) {
+      throw new HttpError(400, 'That company is not in this template’s group.');
+    }
+    if (!reaches(req, target)) throw forbidden(target, templateKeys(target).edit);
+    requirePermission(req, target, templateKeys(target).edit, companyManagementRoles);
+    res.json(withActor(req, () => store.moveInvoiceTemplate(existing.id, target)));
+  }));
 
   app.get(
     '/positions',
@@ -3735,10 +3895,11 @@ export function createServer(options: CreateServerOptions = {}) {
     '/projects',
     authMiddleware,
     handler((req, res) => {
-      const payload = parseProjectPayload(req.body);
+      const payload: ReturnType<typeof parseProjectPayload> & { forCompanyId?: string } = parseProjectPayload(req.body);
+      placeWork(req, payload, true);
       requireCompanyRoles(req, payload.companyId!, ['Admin', 'Manager']);
-      ensureUsersBelongToCompany(payload.memberIds || [], payload.companyId!, 'memberIds');
-      ensureClientBelongsToCompany(payload.clientId, payload.companyId!);
+      ensureWorkMembers(payload.memberIds || [], payload.companyId!, 'memberIds');
+      ensureWorkClient(payload.clientId, payload.companyId!);
       const project = withActor(req, () =>
         store.createProject({
           name: payload.name!,
@@ -3747,6 +3908,7 @@ export function createServer(options: CreateServerOptions = {}) {
           description: payload.description || '',
           color: payload.color || '',
           companyId: payload.companyId!,
+          forCompanyId: payload.forCompanyId,
           visibility: payload.visibility!,
           memberIds: payload.memberIds || [],
           clientId: payload.clientId,
@@ -3776,8 +3938,8 @@ export function createServer(options: CreateServerOptions = {}) {
       const targetCompanyId = payload.companyId || existing.companyId;
       const targetMemberIds = payload.memberIds ?? existing.memberIds ?? [];
       const targetClientId = payload.clientId !== undefined ? payload.clientId : existing.clientId;
-      ensureUsersBelongToCompany(targetMemberIds, targetCompanyId, 'memberIds');
-      ensureClientBelongsToCompany(targetClientId, targetCompanyId);
+      ensureWorkMembers(targetMemberIds, targetCompanyId, 'memberIds');
+      ensureWorkClient(targetClientId, targetCompanyId);
       const effStart = payload.startDate === null ? null : payload.startDate ?? existing.startDate;
       const effEnd = payload.endDate === null ? null : payload.endDate ?? existing.endDate;
       if (effStart && effEnd && Date.parse(effStart) > Date.parse(effEnd)) {
@@ -3810,7 +3972,7 @@ export function createServer(options: CreateServerOptions = {}) {
       requireCompanyRoles(req, project.companyId, ['Admin', 'Manager']);
       const body = asRecord(req.body, 'body');
       const userId = requiredString(body.userId, 'userId');
-      ensureUsersBelongToCompany([userId], project.companyId, 'userId');
+      ensureWorkMembers([userId], project.companyId, 'userId');
       const updated = withActor(req, () => store.addProjectMember(req.params.id, userId));
       if (!updated) throw new HttpError(404, 'Project not found.');
       res.json(updated);
@@ -3824,7 +3986,7 @@ export function createServer(options: CreateServerOptions = {}) {
       const project = store.getProjectById(req.params.id);
       if (!project) throw new HttpError(404, 'Project not found.');
       requireCompanyRoles(req, project.companyId, ['Admin', 'Manager']);
-      ensureUsersBelongToCompany([req.params.userId], project.companyId, 'userId');
+      ensureWorkMembers([req.params.userId], project.companyId, 'userId');
       const updated = withActor(req, () => store.removeProjectMember(req.params.id, req.params.userId));
       if (!updated) throw new HttpError(404, 'Project not found.');
       res.json(updated);
@@ -3885,14 +4047,19 @@ export function createServer(options: CreateServerOptions = {}) {
       const companyId = req.params.companyId;
       if (!store.isModuleEnabled(companyId, 'projects')) { res.json([]); return; }
       const viewer = viewerOf(req);
-      const projects = visible(viewer, 'projects', companyId, { alias: 'cp' });
-      res.json(store.listVisibleTasks(
-        [{ companyId, viewer, platformSupport: Boolean(req.user!.isSuperAdmin) }],
-        {
-          sql: `t.projectId IN (SELECT cp.id FROM projects cp WHERE cp.companyId = ? AND cp.clientId = ? AND ${projects.sql})`,
-          params: [companyId, req.params.clientId, ...projects.params],
-        },
-      ));
+      // The client's work may live in the group (one workplace): read there too, as far as the person reaches.
+      const home = store.workHomeOf(companyId);
+      const homes = home !== companyId && companyReach(req.user!, home) && store.isModuleEnabled(home, 'projects') ? [companyId, home] : [companyId];
+      res.json(homes.flatMap((where) => {
+        const projects = visible(viewer, 'projects', where, { alias: 'cp' });
+        return store.listVisibleTasks(
+          [{ companyId: where, viewer, platformSupport: Boolean(req.user!.isSuperAdmin) }],
+          {
+            sql: `t.projectId IN (SELECT cp.id FROM projects cp WHERE cp.companyId = ? AND cp.clientId = ? AND ${projects.sql})`,
+            params: [where, req.params.clientId, ...projects.params],
+          },
+        );
+      }));
     }),
   );
 
@@ -3900,7 +4067,8 @@ export function createServer(options: CreateServerOptions = {}) {
     '/tasks',
     authMiddleware,
     handler((req, res) => {
-      const payload = parseTaskPayload(req.body);
+      const payload: ReturnType<typeof parseTaskPayload> & { forCompanyId?: string } = parseTaskPayload(req.body);
+      placeWork(req, payload);
       requireCompanyAccess(req, payload.companyId!);
       requireModuleOn(payload.companyId!, 'tasks');
       if (payload.projectId) {
@@ -3923,6 +4091,7 @@ export function createServer(options: CreateServerOptions = {}) {
           assignedUserIds: payload.assignedUserIds || [],
           tags: payload.tags || [],
           companyId: payload.companyId!,
+          forCompanyId: payload.forCompanyId,
           projectId: payload.projectId ?? '',
           color: payload.color,
           dependencies: payload.dependencies || [],

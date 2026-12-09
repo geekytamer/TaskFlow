@@ -8,6 +8,7 @@ import { slaOf } from '../conversations/sla';
 import { currentPapers, newestFirst, reminderStep, type PaperDetails } from '../documents/papers';
 import { DocumentTextStore } from '../documents/text-store';
 import { childIds, sharedSubtreeIds, subtreeIds, topOf, wouldCycle } from '../companies/tree';
+import { workHomeOf as workHomeIn } from '../companies/work-home';
 import { taskWeek, weekStartOf } from '../tasks/task-week';
 import path from 'path';
 import crypto from 'crypto';
@@ -192,6 +193,7 @@ import {
   InvoiceTemplate,
   TemplateDocType,
   templateDocTypes,
+  isLegalTemplateType,
   InvoiceTemplateLayout,
   InvoiceColumn,
   InvoiceBankAccount,
@@ -6311,8 +6313,19 @@ export class DataStore {
         },
       },
       {
+        // One workplace (owner 2026-12-09): a group with no register keeps its companies' tasks and projects, each marked for its company.
+        id: '187_one_workplace',
+        run: () => {
+          for (const table of ['tasks', 'projects']) {
+            const cols = (this.db.prepare(`PRAGMA table_info(${table})`).all() as any[]).map((c) => c.name);
+            if (!cols.includes('forCompanyId')) this.db.exec(`ALTER TABLE ${table} ADD COLUMN forCompanyId TEXT;`);
+          }
+          this.moveWorkIntoGroups();
+        },
+      },
+      {
         // Won / not won: when the client decided on the offer, and why not.
-        id: '187_campaign_outcome',
+        id: '188_campaign_outcome',
         run: () => {
           const cols = (this.db.prepare('PRAGMA table_info(crm_campaigns)').all() as any[]).map((c) => c.name);
           if (!cols.includes('wonAt')) this.db.exec('ALTER TABLE crm_campaigns ADD COLUMN wonAt TEXT;');
@@ -6522,7 +6535,9 @@ export class DataStore {
   }
 
   private ensureInvoiceTemplateDefaults() {
-    const companies = this.db.prepare('SELECT id FROM companies').all() as Array<{ id: string }>;
+    // A group with no register of its own never issues an invoice: no default for it.
+    const hasUmbrella = (this.db.prepare(`PRAGMA table_info('companies')`).all() as Array<{ name: string }>).some((c) => c.name === 'isUmbrella');
+    const companies = this.db.prepare(`SELECT id FROM companies${hasUmbrella ? ' WHERE COALESCE(isUmbrella, 0) = 0' : ''}`).all() as Array<{ id: string }>;
     const templateCount = this.db.prepare(
       'SELECT COUNT(*) as count FROM invoice_templates WHERE companyId = ?',
     );
@@ -7360,6 +7375,8 @@ export class DataStore {
     this.db.transaction(() => {
       this.db.prepare('UPDATE companies SET keepsSeparate = ? WHERE id = ?').run(on ? 1 : 0, companyId);
       this.syncHoldingGroup(topOf(this.companyTreeNodes(), companyId), actorId);
+      // Its tasks and projects follow where its work now lives.
+      this.moveWorkIntoGroups();
     })();
     return this.getCompanyById(companyId)!;
   }
@@ -7375,7 +7392,11 @@ export class DataStore {
     const company = this.getCompanyById(companyId);
     if (!company) throw new HttpError(404, 'Company not found.');
     if (on && company.parentCompanyId) throw new HttpError(400, 'Only a group, not a company inside one, can have no register of its own.');
-    this.db.prepare('UPDATE companies SET isUmbrella = ? WHERE id = ?').run(on ? 1 : 0, companyId);
+    this.db.transaction(() => {
+      this.db.prepare('UPDATE companies SET isUmbrella = ? WHERE id = ?').run(on ? 1 : 0, companyId);
+      // The group's companies' tasks and projects follow where their work now lives.
+      this.moveWorkIntoGroups();
+    })();
     return this.getCompanyById(companyId)!;
   }
 
@@ -7525,6 +7546,78 @@ export class DataStore {
     return (this.db.prepare("SELECT id FROM users WHERE json_valid(workScope) AND json_extract(workScope, '$.kind') = 'group' AND json_extract(workScope, '$.groupId') = ?").all(groupId) as Array<{ id: string }>).map((r) => r.id);
   }
 
+  /** The companies whose tasks and projects live in this one: itself, and for a group with no register its shared companies. */
+  workCompaniesOf(homeId: string): string[] {
+    const ids = (this.db.prepare('SELECT id FROM companies').all() as Array<{ id: string }>).map((r) => r.id);
+    return ids.filter((id) => id === homeId || this.workHomeOf(id) === homeId);
+  }
+
+  /** A company's costs may go on its own projects or on those of the group its work lives in. */
+  projectServes(project: { companyId: string }, companyId: string): boolean {
+    return project.companyId === companyId || project.companyId === this.workHomeOf(companyId);
+  }
+
+  /** Where a company's tasks and projects live (companies/work-home.ts). */
+  workHomeOf(companyId: string): string {
+    const rows = this.db.prepare('SELECT id, parentCompanyId, isUmbrella, keepsSeparate FROM companies').all() as Array<{ id: string; parentCompanyId: string | null; isUmbrella: number; keepsSeparate: number }>;
+    return workHomeIn(rows.map((r) => ({ id: r.id, parentCompanyId: r.parentCompanyId, isUmbrella: r.isUmbrella === 1, keepsSeparate: r.keepsSeparate === 1 })), companyId);
+  }
+
+  /**
+   * Keeps every task and project where its company's work lives
+   * (companies/work-home.ts): into a group with no register, marked with the
+   * company it is for (`forCompanyId`), and back out when the company leaves
+   * the group or keeps its own work. What hangs on each moved record (stages,
+   * time, files, history, alerts, follow-ups, shares) moves with it. Nothing
+   * is deleted; running it again changes nothing.
+   */
+  moveWorkIntoGroups(): { tasks: number; projects: number } {
+    const moved = { tasks: 0, projects: 0 };
+    const hasTable = (table: string) => Boolean(this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table));
+    const follow = (table: string, set: string, where: string, ...args: unknown[]) => {
+      if (hasTable(table)) this.db.prepare(`UPDATE ${table} SET ${set} WHERE ${where}`).run(...args);
+    };
+    const run = this.db.transaction(() => {
+      const homes = new Map<string, string>();
+      const homeOf = (id: string) => {
+        if (!homes.has(id)) homes.set(id, this.workHomeOf(id));
+        return homes.get(id)!;
+      };
+      for (const kind of ['tasks', 'projects'] as const) {
+        const rows = this.db.prepare(`SELECT id, companyId, forCompanyId FROM ${kind}`).all() as Array<{ id: string; companyId: string; forCompanyId: string | null }>;
+        for (const row of rows) {
+          const owner = row.forCompanyId ?? row.companyId;
+          const home = homeOf(owner);
+          if (home === row.companyId) continue;
+          const forCompanyId = home === owner ? null : owner;
+          this.db.prepare(`UPDATE ${kind} SET companyId = ?, forCompanyId = ? WHERE id = ?`).run(home, forCompanyId, row.id);
+          moved[kind] += 1;
+          if (kind === 'tasks') {
+            follow('time_entries', 'companyId = ?', 'taskId = ?', home, row.id);
+            follow('record_shares', 'companyId = ?', "area = 'tasks' AND recordId = ?", home, row.id);
+          } else {
+            follow('project_milestones', 'companyId = ?', 'projectId = ?', home, row.id);
+            follow('record_shares', 'companyId = ?', "area = 'projects' AND recordId = ?", home, row.id);
+          }
+          const entityType = kind === 'tasks' ? 'task' : 'project';
+          for (const table of ['record_attachments', 'activity_events', 'notifications', 'follow_ups']) {
+            follow(table, 'companyId = ?', 'entityType = ? AND entityId = ?', home, entityType, row.id);
+          }
+        }
+      }
+      // A company's project templates go where its projects are made.
+      if (hasTable('project_templates')) {
+        const templates = this.db.prepare('SELECT id, companyId FROM project_templates').all() as Array<{ id: string; companyId: string }>;
+        for (const t of templates) {
+          const home = homeOf(t.companyId);
+          if (home !== t.companyId) this.db.prepare('UPDATE project_templates SET companyId = ? WHERE id = ?').run(home, t.id);
+        }
+      }
+    });
+    run();
+    return moved;
+  }
+
   /**
    * keepsSeparate, when given with a parent, is set in the same step as the
    * move, so a company joining as separate never passes through the shared work.
@@ -7567,6 +7660,8 @@ export class DataStore {
       // Only companies that are still at the top keep a holding group.
       const tops = new Set([oldTop, newTop].filter((id) => !companies.find((c) => c.id === id)?.parentCompanyId));
       tops.forEach((top) => this.syncHoldingGroup(top, actorId));
+      // Tasks and projects follow where the moved companies' work now lives.
+      this.moveWorkIntoGroups();
     })();
     return this.getCompanyById(childId)!;
   }
@@ -8551,6 +8646,7 @@ export class DataStore {
       nameEn: row.nameEn ?? undefined,
       memberIds: this.parseJson<string[]>(row.memberIds) || [],
       clientId: row.clientId || undefined,
+      forCompanyId: row.forCompanyId || undefined,
       status: row.status || 'Active',
       priority: row.priority || 'Medium',
       postponedFrom: row.postponedFrom || undefined,
@@ -8572,7 +8668,7 @@ export class DataStore {
     };
     this.db
       .prepare(
-        'INSERT INTO projects (id, name, nameAr, nameEn, description, color, companyId, visibility, memberIds, clientId, status, priority, startDate, endDate, budget) VALUES (@id, @name, @nameAr, @nameEn, @description, @color, @companyId, @visibility, @memberIds, @clientId, @status, @priority, @startDate, @endDate, @budget)',
+        'INSERT INTO projects (id, name, nameAr, nameEn, description, color, companyId, forCompanyId, visibility, memberIds, clientId, status, priority, startDate, endDate, budget) VALUES (@id, @name, @nameAr, @nameEn, @description, @color, @companyId, @forCompanyId, @visibility, @memberIds, @clientId, @status, @priority, @startDate, @endDate, @budget)',
       )
       .run({
         status: newProject.status ?? 'Active',
@@ -8580,6 +8676,7 @@ export class DataStore {
         startDate: newProject.startDate ?? null,
         endDate: newProject.endDate ?? null,
         budget: newProject.budget ?? null,
+        forCompanyId: newProject.forCompanyId ?? null,
         id: newProject.id,
         name: newProject.name,
         nameAr: newProject.nameAr ?? null,
@@ -8799,6 +8896,7 @@ export class DataStore {
       dueDate: row.dueDate ? new Date(row.dueDate) : undefined,
       startDate: row.startDate ? new Date(row.startDate) : undefined,
       milestoneId: row.milestoneId || undefined,
+      forCompanyId: row.forCompanyId || undefined,
       assignedUserIds: this.parseJson<string[]>(row.assignedUserIds) || [],
       tags: this.parseJson<string[]>(row.tags) || [],
       dependencies: this.parseJson<string[]>(row.dependencies) || [],
@@ -8823,7 +8921,7 @@ export class DataStore {
     };
     this.db
       .prepare(
-        'INSERT INTO tasks (id, title, description, status, priority, createdAt, dueDate, assignedUserIds, tags, companyId, projectId, color, dependencies, parentTaskId, ownerId, isPrivate, invoiceImage, invoiceVendor, invoiceNumber, invoiceAmount, invoiceDate, generatedInvoiceId, recurrence, startDate, startNotifiedAt, milestoneId) VALUES (@id, @title, @description, @status, @priority, @createdAt, @dueDate, @assignedUserIds, @tags, @companyId, @projectId, @color, @dependencies, @parentTaskId, @ownerId, @isPrivate, @invoiceImage, @invoiceVendor, @invoiceNumber, @invoiceAmount, @invoiceDate, @generatedInvoiceId, @recurrence, @startDate, @startNotifiedAt, @milestoneId)',
+        'INSERT INTO tasks (id, title, description, status, priority, createdAt, dueDate, assignedUserIds, tags, companyId, projectId, color, dependencies, parentTaskId, ownerId, isPrivate, invoiceImage, invoiceVendor, invoiceNumber, invoiceAmount, invoiceDate, generatedInvoiceId, recurrence, startDate, startNotifiedAt, milestoneId, forCompanyId) VALUES (@id, @title, @description, @status, @priority, @createdAt, @dueDate, @assignedUserIds, @tags, @companyId, @projectId, @color, @dependencies, @parentTaskId, @ownerId, @isPrivate, @invoiceImage, @invoiceVendor, @invoiceNumber, @invoiceAmount, @invoiceDate, @generatedInvoiceId, @recurrence, @startDate, @startNotifiedAt, @milestoneId, @forCompanyId)',
       )
       .run({
         id: newTask.id,
@@ -8836,6 +8934,7 @@ export class DataStore {
         assignedUserIds: JSON.stringify(newTask.assignedUserIds || []),
         tags: JSON.stringify(newTask.tags || []),
         companyId: newTask.companyId,
+        forCompanyId: newTask.forCompanyId ?? null,
         projectId: newTask.projectId,
         color: newTask.color ?? null,
         dependencies: JSON.stringify(newTask.dependencies || []),
@@ -9155,7 +9254,8 @@ export class DataStore {
   /** A new project from a template, every date laid out from the chosen start. People who left the company are dropped. */
   createProjectFromTemplate(template: ProjectTemplate, input: { name: string; startDate: Date; clientId?: string; ownerId: string }): Project {
     const body = template.body;
-    const staff = new Set(this.listUserIdsByCompanyRoles(template.companyId, ['Admin', 'Manager', 'Employee', 'Accountant']));
+    // A group's template keeps the people of every company whose work lives there.
+    const staff = new Set(this.workCompaniesOf(template.companyId).flatMap((id) => this.listUserIdsByCompanyRoles(id, ['Admin', 'Manager', 'Employee', 'Accountant'])));
     const keep = (ids: string[]) => ids.filter((id) => staff.has(id));
     const start = input.startDate;
     const projectStart = shiftDays(start, body.startOffset ?? 0)!;
@@ -15605,6 +15705,59 @@ export class DataStore {
     return this.getInvoiceTemplateById(id);
   }
 
+  /**
+   * The companies whose templates make the library seen from this company
+   * (group one workplace, phase 2): the group's shared companies once, from
+   * any of them. A separate company (and what is under it) keeps its own.
+   * A template's company is its issuing company; nothing is moved.
+   */
+  templateLibraryCompanyIds(companyId: string): string[] {
+    const nodes = this.companyTreeNodes();
+    const separate = this.separateCompanyIds();
+    const byId = new Map(nodes.map((c) => [c.id, c]));
+    // The nearest separate company at or above this one roots its own library.
+    let root: string | undefined;
+    let current: string | null | undefined = companyId;
+    for (let hops = 0; current && hops < 64; hops += 1) {
+      if (separate.has(current)) { root = current; break; }
+      current = byId.get(current)?.parentCompanyId;
+    }
+    return sharedSubtreeIds(nodes, root ?? topOf(nodes, companyId), separate);
+  }
+
+  /** Records made from the template: a template in use keeps its issuing company and is not deleted from the library. */
+  invoiceTemplateInUse(id: string): boolean {
+    const used = (sql: string) => Boolean(this.db.prepare(sql).get(id));
+    return used('SELECT 1 FROM invoices WHERE templateId = ? LIMIT 1')
+      || used('SELECT 1 FROM quotations WHERE templateId = ? LIMIT 1')
+      || used('SELECT 1 FROM deliveries WHERE templateId = ? LIMIT 1')
+      || used('SELECT 1 FROM vendor_bills WHERE templateId = ? LIMIT 1')
+      || used('SELECT 1 FROM documents WHERE templateId = ? LIMIT 1')
+      || Boolean(this.db.prepare('SELECT 1 FROM recurring_documents WHERE content LIKE ? LIMIT 1').get(`%"templateId":"${id}"%`));
+  }
+
+  /**
+   * Gives an unused template another issuing company of the same library: a
+   * legal kind only to a company with a register. Not a default there.
+   */
+  moveInvoiceTemplate(id: string, companyId: string): InvoiceTemplate {
+    const template = this.getInvoiceTemplateById(id);
+    if (!template) throw new HttpError(404, 'Template not found.');
+    if (template.companyId === companyId) return template;
+    if (!this.templateLibraryCompanyIds(template.companyId).includes(companyId)) {
+      throw new HttpError(400, 'That company is not in this template’s group.');
+    }
+    if (isLegalTemplateType(template.docType ?? 'invoice') && this.isUmbrellaCompany(companyId)) {
+      throw new HttpError(400, 'This kind of document needs a company that issues it.');
+    }
+    if (this.invoiceTemplateInUse(id)) {
+      throw new HttpError(400, 'Records were made from this template, so it stays with its company. Copy it instead.');
+    }
+    this.db.prepare('UPDATE invoice_templates SET companyId = ?, isDefault = 0, updatedAt = ? WHERE id = ?')
+      .run(companyId, new Date().toISOString(), id);
+    return this.getInvoiceTemplateById(id)!;
+  }
+
   deleteInvoiceTemplate(id: string): boolean {
     const existing = this.getInvoiceTemplateById(id);
     if (!existing) return false;
@@ -16362,7 +16515,7 @@ export class DataStore {
 
     if (input.projectId) {
       const project = this.getProjectById(input.projectId);
-      if (!project || project.companyId !== input.companyId) {
+      if (!project || !this.projectServes(project, input.companyId)) {
         throw new Error('Project does not belong to this company.');
       }
     }
@@ -19780,7 +19933,7 @@ export class DataStore {
     if (!(amount > 0)) throw new Error('Expense amount must be greater than zero.');
     if (input.projectId) {
       const project = this.getProjectById(input.projectId);
-      if (!project || project.companyId !== input.companyId) {
+      if (!project || !this.projectServes(project, input.companyId)) {
         throw new Error('Project does not belong to this company.');
       }
     }
@@ -19885,7 +20038,7 @@ export class DataStore {
     const projectId = pick(input.projectId, existing.projectId) || undefined;
     if (projectId) {
       const project = this.getProjectById(projectId);
-      if (!project || project.companyId !== existing.companyId) throw new Error('Project does not belong to this company.');
+      if (!project || !this.projectServes(project, existing.companyId)) throw new Error('Project does not belong to this company.');
     }
     const expenseDate = input.expenseDate ? new Date(input.expenseDate) : existing.expenseDate;
     this.assertOpenFinancialDate(existing.companyId, expenseDate, 'Expense date');

@@ -27,7 +27,7 @@ import { useCompany } from '@/context/company-context';
 import { useCompanyScope } from '@/context/company-scope-context';
 import type { MissingCompany } from '@/lib/fan-out';
 import { CompanyLabel } from '@/modules/groups/components/company-cell';
-import { CreateInCompany } from '@/modules/groups/components/company-picker';
+import { CreateFromTemplate } from '@/modules/groups/components/template-target';
 import { CurrencyTotals } from '@/modules/groups/components/currency-totals';
 import { InCompany } from '@/modules/groups/components/in-company';
 import { MissingCompanies } from '@/modules/groups/components/missing-companies';
@@ -516,18 +516,21 @@ export function InvoiceTable() {
               {t('finance.exportCsv')}
             </Button>
             {(inTree || canManage(only)) && (
-              <CreateInCompany permission="invoices.create">
-                <CreateInvoiceSheet
-                  open={isSheetOpen}
-                  onOpenChange={setIsSheetOpen}
-                  onInvoiceCreated={fetchData}
-                >
-                  <Button data-tutorial="invoice-create-btn">
-                    <PlusCircle className="me-2 h-4 w-4" />
-                    {t('finance.createInvoice')}
-                  </Button>
-                </CreateInvoiceSheet>
-              </CreateInCompany>
+              <CreateFromTemplate docType="invoice" permission="invoices.create">
+                {(_companyId, templateId) => (
+                  <CreateInvoiceSheet
+                    open={isSheetOpen}
+                    onOpenChange={setIsSheetOpen}
+                    onInvoiceCreated={fetchData}
+                    initialTemplateId={templateId || undefined}
+                  >
+                    <Button data-tutorial="invoice-create-btn">
+                      <PlusCircle className="me-2 h-4 w-4" />
+                      {t('finance.createInvoice')}
+                    </Button>
+                  </CreateInvoiceSheet>
+                )}
+              </CreateFromTemplate>
             )}
             {editingInvoice && canManage(editingInvoice.companyId) && (
               <InCompany companyId={editingInvoice.companyId}>

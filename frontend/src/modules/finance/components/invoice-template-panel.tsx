@@ -26,11 +26,16 @@ import { useI18n } from '@/context/i18n-context';
 import { useToast } from '@/hooks/use-toast';
 import {
   createInvoiceTemplate,
+  createWorkTemplate,
   deleteInvoiceTemplate,
-  getInvoiceTemplates,
+  deleteWorkTemplate,
+  getTemplateLibrary,
+  moveTemplateIssuer,
   updateInvoiceTemplate,
+  updateWorkTemplate,
 } from '@/services/financeService';
-import type { InvoiceTemplateInput } from '@/services/financeService';
+import type { InvoiceTemplateInput, LibraryTemplate, TemplateLibrary } from '@/services/financeService';
+import { issuerChoices, pickTemplate } from '@/lib/template-library';
 import type { InvoiceTemplate, InvoiceTemplateLayout, InvoiceColumn, InvoiceColumnAlign, InvoiceBankAccount, InvoiceSectionKey, Invoice, Client, TemplateDocumentType } from '../types';
 import { invoiceSections } from '../types';
 import type { Company } from '@/modules/companies/types';
@@ -262,7 +267,7 @@ export function InvoiceTemplatePanel({
   /** Show another kind's templates (after copying a template as that kind). */
   onOpenType?: (type: TemplateDocumentType) => void;
 } = {}) {
-  const { selectedCompany } = useCompany();
+  const { selectedCompany, companies: allCompanies } = useCompany();
   const { language } = useI18n();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
   const { toast } = useToast();
@@ -295,8 +300,25 @@ export function InvoiceTemplatePanel({
     () => ({ ...emptyForm, docType, ...(brandColour ? { accentColor: brandColour } : {}) }),
     [docType, brandColour],
   );
-  const [templates, setTemplates] = React.useState<InvoiceTemplate[]>([]);
+  // The group's one library (a separate or single company: its own): each template with its issuing company.
+  const [library, setLibrary] = React.useState<TemplateLibrary>({ templates: [], companies: [], missing: [] });
+  const templates: LibraryTemplate[] = library.templates;
   const [selectedTemplateId, setSelectedTemplateId] = React.useState<string | undefined>();
+  /** The issuing company of a new template. */
+  const [issuerId, setIssuerId] = React.useState('');
+  const issuers = React.useMemo(() => issuerChoices(library.companies, docType), [library.companies, docType]);
+  const manyIssuers = library.companies.length > 1;
+  const isGroupCompany = (id: string) => Boolean(library.companies.find((c) => c.id === id)?.isGroup);
+  const issuerName = (id: string) => {
+    const c = library.companies.find((x) => x.id === id);
+    return c?.isGroup ? tr('Group — no company', 'المجموعة — بدون شركة') : (c?.name ?? '');
+  };
+  const defaultIssuer = (list = issuers) => (list.some((c) => c.id === selectedCompany?.id) ? selectedCompany!.id : list[0]?.id ?? '');
+  const reload = async () => {
+    const data = await getTemplateLibrary(selectedCompany!.id, docType);
+    setLibrary(data);
+    return data;
+  };
   const [form, setForm] = React.useState<InvoiceTemplateInput>(newTemplateForm);
   const [loading, setLoading] = React.useState(true);
   const [designing, setDesigning] = React.useState(false);
@@ -304,7 +326,7 @@ export function InvoiceTemplatePanel({
 
   const loadTemplates = React.useCallback(async () => {
     if (!selectedCompany) {
-      setTemplates([]);
+      setLibrary({ templates: [], companies: [], missing: [] });
       setSelectedTemplateId(undefined);
       setForm(newTemplateForm);
       setLoading(false);
@@ -312,13 +334,14 @@ export function InvoiceTemplatePanel({
     }
     setLoading(true);
     try {
-      const data = await getInvoiceTemplates(selectedCompany.id, docType);
-      setTemplates(data);
-      const nextSelected = data.find((template) => template.isDefault) || data[0];
+      const data = await getTemplateLibrary(selectedCompany.id, docType);
+      setLibrary(data);
+      const nextSelected = pickTemplate(data.templates, '', selectedCompany.id);
       setSelectedTemplateId(nextSelected?.id);
       setForm(nextSelected ? toForm(nextSelected) : newTemplateForm);
+      setIssuerId(defaultIssuer(issuerChoices(data.companies, docType)));
     } catch (error: any) {
-      setTemplates([]);
+      setLibrary({ templates: [], companies: [], missing: [] });
       toast({
         variant: 'destructive',
         title: tr('Templates unavailable', 'القوالب غير متاحة'),
@@ -327,6 +350,7 @@ export function InvoiceTemplatePanel({
     } finally {
       setLoading(false);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedCompany, toast, docType, newTemplateForm]);
 
   React.useEffect(() => {
@@ -373,6 +397,7 @@ export function InvoiceTemplatePanel({
 
   const startNewTemplate = () => {
     setSelectedTemplateId(undefined);
+    setIssuerId(defaultIssuer());
     setForm({ ...newTemplateForm, name: `Template ${templates.length + 1}` });
   };
 
@@ -387,13 +412,18 @@ export function InvoiceTemplatePanel({
       });
       return;
     }
+    const current = templates.find((t) => t.id === selectedTemplateId);
+    if (!current && !issuerId) {
+      toast({ variant: 'destructive', title: tr('Choose the issuing company', 'اختر الشركة المُصدِرة') });
+      return;
+    }
     setSaving(true);
     try {
-      const saved = selectedTemplateId
-        ? await updateInvoiceTemplate(selectedTemplateId, payload)
-        : await createInvoiceTemplate(selectedCompany.id, payload);
-      const data = await getInvoiceTemplates(selectedCompany.id, docType);
-      setTemplates(data);
+      // A group template (no issuing company) is kept through the group's own routes.
+      const saved = current
+        ? await (isGroupCompany(current.companyId) ? updateWorkTemplate : updateInvoiceTemplate)(current.id, payload)
+        : await (isGroupCompany(issuerId) ? createWorkTemplate : createInvoiceTemplate)(issuerId, payload);
+      await reload();
       setSelectedTemplateId(saved.id);
       setForm(toForm(saved));
       onChanged?.();
@@ -413,19 +443,25 @@ export function InvoiceTemplatePanel({
   };
 
   // Copy: what is on screen (unsaved edits included), under a new name, as this or a sibling kind.
-  const [copying, setCopying] = React.useState<{ name: string; docType: TemplateDocumentType } | null>(null);
+  // The copy may be issued by another company of the group (the way to reuse a template already in use).
+  const [copying, setCopying] = React.useState<{ name: string; docType: TemplateDocumentType; companyId: string } | null>(null);
+  const copyIssuers = copying ? issuerChoices(library.companies, copying.docType) : [];
+  const startCopy = () => {
+    const current = templates.find((t) => t.id === selectedTemplateId);
+    const own = current && issuers.some((c) => c.id === current.companyId) ? current.companyId : defaultIssuer();
+    setCopying({ name: tr(`${form.name} (copy)`, `${form.name} (نسخة)`), docType, companyId: own });
+  };
   const handleCopy = async () => {
     const current = templates.find((t) => t.id === selectedTemplateId);
-    if (!copying || !current || !selectedCompany) return;
+    if (!copying || !current || !selectedCompany || !copying.companyId) return;
     setSaving(true);
     try {
       const input = copyTemplateInput({ ...current, ...cleanForm(form) } as InvoiceTemplate, copying);
-      const saved = await createInvoiceTemplate(selectedCompany.id, input);
+      const saved = await (isGroupCompany(copying.companyId) ? createWorkTemplate : createInvoiceTemplate)(copying.companyId, input);
       setCopying(null);
       onChanged?.();
       if (copying.docType === docType) {
-        const data = await getInvoiceTemplates(selectedCompany.id, docType);
-        setTemplates(data);
+        await reload();
         setSelectedTemplateId(saved.id);
         setForm(toForm(saved));
       } else {
@@ -440,10 +476,11 @@ export function InvoiceTemplatePanel({
   };
 
   const handleDelete = async () => {
-    if (!selectedTemplateId || !selectedCompany) return;
+    const current = templates.find((t) => t.id === selectedTemplateId);
+    if (!current || !selectedCompany) return;
     setSaving(true);
     try {
-      await deleteInvoiceTemplate(selectedTemplateId);
+      await (isGroupCompany(current.companyId) ? deleteWorkTemplate : deleteInvoiceTemplate)(current.id);
       await loadTemplates();
       onChanged?.();
       toast({
@@ -456,6 +493,23 @@ export function InvoiceTemplatePanel({
         title: tr('Delete failed', 'فشل الحذف'),
         description: error?.message || tr('Could not delete invoice template.', 'تعذّر حذف قالب الفاتورة.'),
       });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  /** Another issuing company for an unused template (the server says when it is in use). */
+  const handleMove = async (companyId: string) => {
+    const current = templates.find((t) => t.id === selectedTemplateId);
+    if (!current || current.companyId === companyId) return;
+    setSaving(true);
+    try {
+      await moveTemplateIssuer(current.id, companyId);
+      await reload();
+      onChanged?.();
+      toast({ title: tr('Issuing company changed', 'تم تغيير الشركة المُصدِرة'), description: issuerName(companyId) });
+    } catch (error: any) {
+      toast({ variant: 'destructive', title: tr('Could not change the issuing company', 'تعذّر تغيير الشركة المُصدِرة'), description: error?.message });
     } finally {
       setSaving(false);
     }
@@ -526,11 +580,14 @@ export function InvoiceTemplatePanel({
   }
 
   const selectedTemplate = templates.find((t) => t.id === selectedTemplateId);
+  // The issuing company's own details print on the template: preview and design with them.
+  const issuingCompany = allCompanies.find((c) => c.id === (selectedTemplate?.companyId ?? issuerId)) ?? selectedCompany;
+  const readOnly = Boolean(selectedTemplate && !selectedTemplate.canEdit);
   if (designing && selectedTemplate) {
     return (
       <InvoiceDesigner
         template={selectedTemplate}
-        company={selectedCompany}
+        company={issuingCompany}
         onClose={() => setDesigning(false)}
         onSaved={() => {
           setDesigning(false);
@@ -544,7 +601,7 @@ export function InvoiceTemplatePanel({
   return (
     <div className="grid gap-4 lg:grid-cols-[280px_1fr]">
       <div className="space-y-3">
-        <Button type="button" className="w-full justify-start" onClick={startNewTemplate}>
+        <Button type="button" className="w-full justify-start" onClick={startNewTemplate} disabled={issuers.length === 0}>
           <PlusCircle className="me-2 h-4 w-4" />
           {tr('New Template', 'قالب جديد')}
         </Button>
@@ -567,6 +624,11 @@ export function InvoiceTemplatePanel({
                 <span className="font-medium">{template.name}</span>
                 {template.isDefault && <Badge>{tr('Default', 'افتراضي')}</Badge>}
               </div>
+              {manyIssuers && (
+                <div className="mt-1 text-xs text-muted-foreground">
+                  {template.issuingCompanyName ?? tr('Group — choose a company to issue it', 'المجموعة — اختر شركة تُصدِره')}
+                </div>
+              )}
               <div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
                 <span>{layoutLabel(template.layout)}</span>
                 <span
@@ -580,6 +642,11 @@ export function InvoiceTemplatePanel({
               </div>
             </button>
           ))}
+          {library.missing.length > 0 && (
+            <p className="text-xs text-muted-foreground">
+              {tr(`Not shown (no access): ${library.missing.join(', ')}`, `غير معروضة (لا صلاحية): ${library.missing.join('، ')}`)}
+            </p>
+          )}
         </div>
       </div>
 
@@ -591,7 +658,7 @@ export function InvoiceTemplatePanel({
               : tr(`New ${documentTypeLabel} Template`, `قالب ${documentTypeLabel} جديد`)}
           </CardTitle>
           <div className="flex gap-2">
-            {selectedTemplateId && (
+            {selectedTemplateId && !readOnly && (
               <Button type="button" variant="secondary" size="sm" onClick={() => setDesigning(true)}>
                 {tr('Design visually', 'تصميم مرئي')}
               </Button>
@@ -601,32 +668,66 @@ export function InvoiceTemplatePanel({
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => setCopying({ name: tr(`${form.name} (copy)`, `${form.name} (نسخة)`), docType })}
-                disabled={saving}
+                onClick={startCopy}
+                disabled={saving || issuers.length === 0}
               >
                 <Copy className="me-2 h-4 w-4" />
                 {tr('Copy', 'نسخ')}
               </Button>
             )}
-            {selectedTemplateId && (
+            {selectedTemplateId && !readOnly && (
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
                 onClick={handleDelete}
-                disabled={saving || (docType === 'invoice' && templates.length <= 1)}
+                disabled={saving || (docType === 'invoice' && templates.filter((t) => t.companyId === selectedTemplate?.companyId).length <= 1)}
               >
                 <Trash2 className="me-2 h-4 w-4" />
                 {tr('Delete', 'حذف')}
               </Button>
             )}
-            <Button type="button" size="sm" onClick={handleSave} disabled={saving}>
+            <Button type="button" size="sm" onClick={handleSave} disabled={saving || readOnly}>
               <Check className="me-2 h-4 w-4" />
               {tr('Save', 'حفظ')}
             </Button>
           </div>
         </CardHeader>
         <CardContent className="space-y-5">
+          {manyIssuers && (
+            <div className="space-y-1">
+              <Label>{tr('Issued by', 'الشركة المُصدِرة')}</Label>
+              {!selectedTemplate ? (
+                <Select value={issuerId} onValueChange={setIssuerId}>
+                  <SelectTrigger className="max-w-sm"><SelectValue placeholder={tr('Choose a company', 'اختر شركة')} /></SelectTrigger>
+                  <SelectContent>
+                    {issuers.map((c) => <SelectItem key={c.id} value={c.id}>{issuerName(c.id)}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              ) : selectedTemplate.canEdit && issuers.length > 0 ? (
+                <Select value={selectedTemplate.companyId} onValueChange={(id) => void handleMove(id)} disabled={saving}>
+                  <SelectTrigger className="max-w-sm"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {!issuers.some((c) => c.id === selectedTemplate.companyId) && (
+                      <SelectItem value={selectedTemplate.companyId}>{issuerName(selectedTemplate.companyId)}</SelectItem>
+                    )}
+                    {issuers.map((c) => <SelectItem key={c.id} value={c.id}>{issuerName(c.id)}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              ) : (
+                <p className="text-sm">{issuerName(selectedTemplate.companyId)}</p>
+              )}
+              <p className="text-xs text-muted-foreground">
+                {tr(
+                  'Its logo, numbering, tax and bank come from this company, and what is made from it is recorded there.',
+                  'منها يأخذ الشعار والترقيم والضريبة والحساب البنكي، وما يُنشأ منه يُسجَّل فيها.',
+                )}
+              </p>
+              {readOnly && (
+                <p className="text-xs text-muted-foreground">{tr('You can use this template but not change it.', 'يمكنك استخدام هذا القالب لكن لا يمكنك تعديله.')}</p>
+              )}
+            </div>
+          )}
           <div className="grid gap-4 md:grid-cols-2">
             <div className="space-y-1">
               <Label>{tr('Name', 'الاسم')}</Label>
@@ -977,11 +1078,22 @@ export function InvoiceTemplatePanel({
                   </p>
                 )}
               </div>
+              {manyIssuers && (
+                <div className="space-y-1">
+                  <Label>{tr('Issued by', 'الشركة المُصدِرة')}</Label>
+                  <Select value={copyIssuers.some((c) => c.id === copying.companyId) ? copying.companyId : ''} onValueChange={(id) => setCopying({ ...copying, companyId: id })}>
+                    <SelectTrigger><SelectValue placeholder={tr('Choose a company', 'اختر شركة')} /></SelectTrigger>
+                    <SelectContent>
+                      {copyIssuers.map((c) => <SelectItem key={c.id} value={c.id}>{issuerName(c.id)}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
             </div>
           )}
           <DialogFooter>
             <Button variant="outline" onClick={() => setCopying(null)}>{tr('Cancel', 'إلغاء')}</Button>
-            <Button onClick={handleCopy} disabled={saving || !copying?.name.trim()}>
+            <Button onClick={handleCopy} disabled={saving || !copying?.name.trim() || !copyIssuers.some((c) => c.id === copying?.companyId)}>
               <Copy className="me-2 h-4 w-4" />
               {tr('Make the copy', 'إنشاء النسخة')}
             </Button>

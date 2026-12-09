@@ -80,6 +80,19 @@ import {
   type Commission,
 } from '@/services/crmService';
 import { deliverableNet } from '../lib/campaign-money';
+import { firstReason } from '../lib/followups-merge';
+import { formatCurrency } from '@/lib/currency';
+import type { MissingCompany } from '@/lib/fan-out';
+import { sumByCurrency } from '@/lib/money-by-currency';
+import { useAcross } from '@/modules/groups/hooks/use-across';
+import { useModuleSkip } from '@/modules/groups/hooks/use-module-skip';
+import { useCompanyAccess } from '@/modules/groups/hooks/use-company-access';
+import { useCurrencyOf } from '@/modules/groups/hooks/use-currency-of';
+import { CompanyLabel } from '@/modules/groups/components/company-cell';
+import { MissingCompanies } from '@/modules/groups/components/missing-companies';
+import { CreateInGroup, ForCompanyLine } from '@/modules/groups/components/create-in-group';
+import { InCompany } from '@/modules/groups/components/in-company';
+import { CurrencyTotals } from '@/modules/groups/components/currency-totals';
 import {
   CheckCircle2,
   Plus,
@@ -492,21 +505,75 @@ export function ProposalsPage() {
 
 // ─── Campaigns Page ───────────────────────────────────────────────────────────
 
+/**
+ * A campaign of a whole-group list, opened (or created) in its own company:
+ * the workspace renders only its windows, inside that company.
+ */
+interface CampaignHost {
+  /** The campaign whose window opens (a row of the group list). */
+  campaign?: CrmCampaign;
+  /** The new-campaign window, opened by CreateInGroup. */
+  createOpen?: boolean;
+  onCreateOpenChange?: (open: boolean) => void;
+  /** The company the windows work in, named in the form. */
+  forCompanyId?: string;
+  onClose?: () => void;
+  /** Something changed: the group list reloads. */
+  onChanged: () => void;
+}
+
+/** The page frame, or nothing around the windows of a hosted workspace. */
+function CampaignsShell({ hosted, children, ...shell }: React.ComponentProps<typeof SectionPageShell> & { hosted: boolean }) {
+  return hosted ? <>{children}</> : <SectionPageShell {...shell}>{children}</SectionPageShell>;
+}
+
 export function CampaignsPage() {
-  const { selectedCompany, contacts, opportunities, contactName } = useCrmBaseData();
-  const canManageFinance = usePermissions().can('campaigns.invoice');
+  return <CampaignsWorkspace />;
+}
+
+function CampaignsWorkspace({ host }: { host?: CampaignHost }) {
+  const { selectedCompany, contacts, opportunities, contactName: ownContactName } = useCrmBaseData();
+  const hosted = Boolean(host);
+  const hostRef = React.useRef(host);
+  hostRef.current = host;
+  const hostCreates = Boolean(host?.onCreateOpenChange);
+  // A group shown whole: one list of every company's campaigns, each in its
+  // own currency; opening or creating one works inside its company.
+  const { inTree: groupWhole, read, ids: scopeIds, key: scopeKey } = useAcross();
+  const inTree = groupWhole && !hosted;
+  const skipOff = useModuleSkip();
+  const access = useCompanyAccess();
+  const currencyOf = useCurrencyOf();
+  const ownCanInvoice = usePermissions().can('campaigns.invoice');
+  /** Companies whose campaign money this person handles (a group shown whole). */
+  const invoiceKey = inTree ? scopeIds.filter((id) => access.accessOf(id).can('campaigns.invoice')).join(',') : '';
+  const canManageFinance = inTree ? invoiceKey !== '' : ownCanInvoice;
   const canManagePortal = useCanManagePortal();
-  const { amount, money } = useCompanyCurrency();
+  const { amount, money, amountIn } = useCompanyCurrency();
+  const [missing, setMissing] = React.useState<MissingCompany[]>([]);
+  const [groupContacts, setGroupContacts] = React.useState<Record<string, string>>({});
+  const [openRow, setOpenRow] = React.useState<CrmCampaign | null>(null);
+  const loadTicket = React.useRef(0);
+  const contactName = React.useCallback(
+    (id?: string) => (inTree ? (id ? groupContacts[id] ?? id : '-') : ownContactName(id)),
+    [inTree, groupContacts, ownContactName],
+  );
+  /** A campaign's money: in its own company's currency when the group is shown whole. */
+  const rowAmount = (value: number, companyId: string) => (inTree ? amountIn(value, currencyOf(companyId)) : amount(value));
+  const rowMoneyText = (value: number, companyId: string) => (inTree ? formatCurrency(value, currencyOf(companyId)) : amount(value));
   const { toast } = useToast();
   const { t, language } = useI18n();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
   const campaignStatusLabel = (s: string) => t(`campaignsPage.status${s.replace(/\s/g, '')}`, s);
   const [campaigns, setCampaigns] = React.useState<CrmCampaign[]>([]);
-  const [selectedCampaign, setSelectedCampaign] = React.useState<CrmCampaign | null>(null);
+  const [selectedCampaign, setSelectedCampaign] = React.useState<CrmCampaign | null>(host?.campaign ?? null);
   const [deliverables, setDeliverables] = React.useState<CampaignDeliverable[]>([]);
   const [assignments, setAssignments] = React.useState<CampaignAssignment[]>([]);
   const [expenses, setExpenses] = React.useState<CampaignExpense[]>([]);
-  const [dialogOpen, setDialogOpen] = React.useState(false);
+  const [ownDialogOpen, setOwnDialogOpen] = React.useState(false);
+  // The new-campaign window of a group page is opened by CreateInGroup.
+  const dialogOpen = hostCreates ? Boolean(host?.createOpen) : ownDialogOpen;
+  const setDialogOpen = (open: boolean) => (hostCreates ? hostRef.current?.onCreateOpenChange?.(open) : setOwnDialogOpen(open));
   const [submitting, setSubmitting] = React.useState(false);
   const [campaignForm, setCampaignForm] = React.useState({
     name: '', contactId: '', opportunityId: '', startDate: '', endDate: '', budget: '', clientDiscount: '',
@@ -577,27 +644,58 @@ export function CampaignsPage() {
 
   // Money + open issues per campaign; only for people who handle campaign money.
   const loadCampaignHealth = React.useCallback(async () => {
+    // A hosted workspace shows one campaign's window: the list's health is the group page's.
+    if (hosted) return;
     if (!selectedCompany || !canManageFinance) { setCampaignHealth({}); return; }
     try {
+      if (inTree) {
+        const allowed = new Set(invoiceKey.split(','));
+        const { rows } = await read((id) => getCampaignHealth(id), firstReason(skipOff('campaigns'), (id) => (allowed.has(id) ? null : 'forbidden' as const)));
+        setCampaignHealth(Object.fromEntries(rows.map((r) => [r.campaignId, r])));
+        return;
+      }
       const rows = await getCampaignHealth(selectedCompany.id);
       setCampaignHealth(Object.fromEntries(rows.map((r) => [r.campaignId, r])));
     } catch {
       setCampaignHealth({});
     }
-  }, [selectedCompany, canManageFinance]);
+  }, [hosted, selectedCompany, canManageFinance, inTree, invoiceKey, read, skipOff]);
   const loadCampaigns = React.useCallback(async () => {
+    // Hosted: the list lives on the group page, which reloads it.
+    if (hosted) { hostRef.current?.onChanged(); return; }
     if (!selectedCompany) { setCampaigns([]); return; }
     setCampaignsLoading(true);
+    // Only the newest load lands: an answer for an earlier scope is dropped.
+    const ticket = ++loadTicket.current;
     try {
-      const data = await getCampaigns(selectedCompany.id);
-      setCampaigns(data);
+      if (inTree) {
+        const { rows, missing: refused } = await read((id) => getCampaigns(id), skipOff('campaigns'));
+        if (ticket !== loadTicket.current) return;
+        setCampaigns(rows);
+        setMissing(refused);
+      } else {
+        const data = await getCampaigns(selectedCompany.id);
+        if (ticket !== loadTicket.current) return;
+        setCampaigns(data);
+      }
       void loadCampaignHealth();
     } catch (error: any) {
+      if (ticket !== loadTicket.current) return;
       toast({ variant: 'destructive', title: t('campaignsPage.toastLoadFailed'), description: error?.message });
     } finally {
-      setCampaignsLoading(false);
+      if (ticket === loadTicket.current) setCampaignsLoading(false);
     }
-  }, [selectedCompany, toast, loadCampaignHealth]);
+  }, [hosted, selectedCompany, toast, loadCampaignHealth, inTree, read, skipOff]);
+
+  // Client names for a group's list: every company's contacts.
+  React.useEffect(() => {
+    if (!inTree) return;
+    let active = true;
+    void read((id) => getContacts(id), skipOff('campaigns')).then(({ rows }) => {
+      if (active) setGroupContacts(Object.fromEntries(rows.map((c) => [c.id, c.name])));
+    }).catch(() => { /* names fall back to ids */ });
+    return () => { active = false; };
+  }, [inTree, scopeKey, read, skipOff]);
 
   const loadExecution = React.useCallback(async (id: string) => {
     const [d, a, e] = await Promise.allSettled([
@@ -610,7 +708,7 @@ export function CampaignsPage() {
     if (e.status === 'fulfilled') setExpenses(e.value);
   }, []);
 
-  React.useEffect(() => { loadCampaigns(); }, [loadCampaigns]);
+  React.useEffect(() => { if (!hosted) loadCampaigns(); }, [hosted, loadCampaigns]);
 
   // Deep link from elsewhere in the system (e.g. an unbilled deliverable in
   // Finance) — open the campaign that was linked to instead of dropping the
@@ -621,17 +719,17 @@ export function CampaignsPage() {
   }
   React.useEffect(() => {
     const wanted = requestedCampaignId.current;
-    if (!wanted || selectedCampaign) return;
+    if (!wanted || selectedCampaign || openRow || hosted) return;
     const match = campaigns.find((c) => c.id === wanted);
     if (!match) return;
     // Open it once. Keeping the id would reopen the campaign every time the
     // user closes it, trapping them on it (only Back got out).
     requestedCampaignId.current = '';
-    setSelectedCampaign(match);
+    if (inTree) setOpenRow(match); else setSelectedCampaign(match);
     const url = new URL(window.location.href);
     url.searchParams.delete('campaign');
     window.history.replaceState(window.history.state, '', url.toString());
-  }, [campaigns, selectedCampaign]);
+  }, [campaigns, selectedCampaign, openRow, hosted, inTree]);
 
   // A deliverable edit/bill changes the campaign's money and issues.
   React.useEffect(() => { if (deliverables.length) void loadCampaignHealth(); }, [deliverables, loadCampaignHealth]);
@@ -767,7 +865,7 @@ export function CampaignsPage() {
     }
   };
 
-  if (!selectedCompany) return (
+  if (!selectedCompany) return hosted ? null : (
     <SectionPageShell title={t('campaignsPage.title')} description={t('campaignsPage.shortDescription')}>
       <SectionEmptyState title={t('crm.chooseCompany')} description={t('campaignsPage.chooseCompanyDesc')} />
     </SectionPageShell>
@@ -880,14 +978,21 @@ export function CampaignsPage() {
     }
   };
 
+  const openedId = (inTree ? openRow : selectedCampaign)?.id;
+
   return (
-    <SectionPageShell title={t('campaignsPage.title')} description={t('campaignsPage.description')} actions={<GamesLink />}>
+    <CampaignsShell hosted={hosted} title={t('campaignsPage.title')} description={t('campaignsPage.description')} actions={<GamesLink />}>
+      {!hosted && (<>
+      <MissingCompanies missing={missing} />
       {/* Stats */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard icon={Megaphone} label={t('campaignsPage.statTotal')} value={campaigns.length} />
         <StatCard icon={TrendingUp} label={t('campaignsPage.statActive')} value={active} color="text-green-600 dark:text-green-400" />
         <StatCard icon={Clock} label={t('campaignsPage.statPlanned')} value={planned} color="text-purple-600 dark:text-purple-400" />
-        <StatCard icon={DollarSign} label={t('campaignsPage.statBudget')} value={amount(totalBudget)} color="text-blue-600 dark:text-blue-400" />
+        <StatCard icon={DollarSign} label={t('campaignsPage.statBudget')} color="text-blue-600 dark:text-blue-400"
+          value={inTree
+            ? <CurrencyTotals totals={sumByCurrency(campaigns, (c) => currencyOf(c.companyId), (c) => c.budget ?? 0, currencyOf(scopeIds[0] ?? ''))} />
+            : amount(totalBudget)} />
       </div>
 
       {/* Toolbar */}
@@ -951,9 +1056,19 @@ export function CampaignsPage() {
               ? tr(`${filteredCampaigns.length} of ${campaigns.length} campaigns`, `${filteredCampaigns.length} من ${campaigns.length} حملة`)
               : (campaigns.length !== 1 ? t('campaignsPage.countPlural') : t('campaignsPage.countSingular')).replace('{count}', String(campaigns.length))}
           </p>
-          <Button onClick={() => setDialogOpen(true)} data-tutorial="campaigns-create">
-            <Plus className="me-2 h-4 w-4" /> {t('campaignsPage.newCampaign')}
-          </Button>
+          <CreateInGroup
+            permission="campaigns.create"
+            label={t('campaignsPage.newCampaign')}
+            outside={(
+              <Button onClick={() => setDialogOpen(true)} data-tutorial="campaigns-create">
+                <Plus className="me-2 h-4 w-4" /> {t('campaignsPage.newCampaign')}
+              </Button>
+            )}
+          >
+            {({ open, onOpenChange, companyId }) => (
+              <CampaignsWorkspace host={{ createOpen: open, onCreateOpenChange: onOpenChange, forCompanyId: companyId, onChanged: () => void loadCampaigns() }} />
+            )}
+          </CreateInGroup>
         </div>
       </div>
 
@@ -979,19 +1094,22 @@ export function CampaignsPage() {
             {!campaignsLoading && filteredCampaigns.map((item) => (
               <TableRow
                 key={item.id}
-                className={`hover:bg-muted/30 transition-colors cursor-pointer ${selectedCampaign?.id === item.id ? 'bg-primary/5 border-l-2 border-l-primary' : ''}`}
-                onClick={() => setSelectedCampaign(selectedCampaign?.id === item.id ? null : item)}
+                className={`hover:bg-muted/30 transition-colors cursor-pointer ${openedId === item.id ? 'bg-primary/5 border-l-2 border-l-primary' : ''}`}
+                onClick={() => (inTree
+                  ? setOpenRow(openRow?.id === item.id ? null : item)
+                  : setSelectedCampaign(selectedCampaign?.id === item.id ? null : item))}
               >
                 <TableCell>
                   <div className="font-semibold text-sm">{item.name}</div>
                   {item.opportunityId && <div className="text-xs text-muted-foreground">{t('campaignsPage.linkedToOpp')}</div>}
+                  <CompanyLabel companyId={item.companyId} />
                 </TableCell>
                 <TableCell className="text-sm">{contactName(item.contactId)}</TableCell>
                 <TableCell className="text-sm text-muted-foreground">
                   {item.startDate ? new Date(item.startDate).toLocaleDateString() : '—'}
                   {item.endDate ? ` → ${new Date(item.endDate).toLocaleDateString()}` : ''}
                 </TableCell>
-                <TableCell className="text-sm font-medium">{item.budget ? amount(item.budget) : '—'}</TableCell>
+                <TableCell className="text-sm font-medium">{item.budget ? rowAmount(item.budget, item.companyId) : '—'}</TableCell>
                 {showCampaignMoney && (() => {
                   const h = campaignHealth[item.id];
                   if (!h || (!h.revenue && !h.cost && !h.expenses)) return <TableCell className="text-sm text-muted-foreground">—</TableCell>;
@@ -999,11 +1117,11 @@ export function CampaignsPage() {
                     <TableCell
                       className={`text-sm font-medium tabular-nums ${h.profit < 0 ? 'text-red-600 dark:text-red-400' : ''}`}
                       title={tr(
-                        `Client ${amount(h.revenue)} − cost ${amount(h.cost)} − expenses ${amount(h.expenses)}`,
-                        `العميل ${amount(h.revenue)} − التكلفة ${amount(h.cost)} − المصروفات ${amount(h.expenses)}`,
+                        `Client ${rowMoneyText(h.revenue, item.companyId)} − cost ${rowMoneyText(h.cost, item.companyId)} − expenses ${rowMoneyText(h.expenses, item.companyId)}`,
+                        `العميل ${rowMoneyText(h.revenue, item.companyId)} − التكلفة ${rowMoneyText(h.cost, item.companyId)} − المصروفات ${rowMoneyText(h.expenses, item.companyId)}`,
                       )}
                     >
-                      {amount(h.profit)}
+                      {rowAmount(h.profit, item.companyId)}
                     </TableCell>
                   );
                 })()}
@@ -1071,7 +1189,7 @@ export function CampaignsPage() {
                       onClick={async (e) => {
                         e.stopPropagation();
                         if (!(await confirm({ title: t('campaignsPage.deleteCampaignTitle'), description: t('campaignsPage.deleteCampaignDesc').replace('{name}', item.name), confirmText: t('common.delete'), cancelText: t('common.cancel'), destructive: true }))) return;
-                        await deleteCampaign(item.id); setSelectedCampaign(null); await loadCampaigns();
+                        await deleteCampaign(item.id); setSelectedCampaign(null); setOpenRow(null); await loadCampaigns();
                       }}>
                       <Trash2 className="h-3.5 w-3.5" />
                     </Button>
@@ -1093,6 +1211,14 @@ export function CampaignsPage() {
           </TableBody>
         </Table>
       </div>
+
+      {/* A group's campaign opens in its own company. */}
+      {inTree && openRow && (
+        <InCompany key={openRow.id} companyId={openRow.companyId}>
+          <CampaignsWorkspace host={{ campaign: openRow, forCompanyId: openRow.companyId, onClose: () => setOpenRow(null), onChanged: () => void loadCampaigns() }} />
+        </InCompany>
+      )}
+      </>)}
 
       {/* Not won: ask why, so the team learns from it */}
       <Dialog open={!!lostTarget} onOpenChange={(v) => { if (!v) setLostTarget(null); }}>
@@ -1119,7 +1245,7 @@ export function CampaignsPage() {
       </Dialog>
 
       {/* Campaign detail dialog */}
-      <Dialog open={!!selectedCampaign} onOpenChange={(v) => { if (!v) setSelectedCampaign(null); }}>
+      <Dialog open={!!selectedCampaign} onOpenChange={(v) => { if (!v) { setSelectedCampaign(null); hostRef.current?.onClose?.(); } }}>
         <DialogContent className="max-w-4xl gap-0 overflow-y-auto p-0 max-h-[90vh]">
         {selectedCampaign && (
         <div className="overflow-hidden rounded-xl bg-card">
@@ -1516,6 +1642,7 @@ export function CampaignsPage() {
               <Megaphone className="h-5 w-5 text-primary" />{' '}
               {editingCampaignId ? t('campaignsPage.editCampaign', 'Edit Campaign') : t('campaignsPage.newCampaign')}
             </DialogTitle>
+            <ForCompanyLine companyId={host?.forCompanyId} />
           </DialogHeader>
           <div className="space-y-4 py-2">
             <div className="space-y-1.5">
@@ -1849,36 +1976,30 @@ export function CampaignsPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </SectionPageShell>
+    </CampaignsShell>
   );
 }
 
 // ─── Vendor Requests Page ─────────────────────────────────────────────────────
 
-export function VendorRequestsPage() {
-  const { selectedCompany, loading } = useCrmBaseData();
-  const { amount } = useCompanyCurrency();
+/**
+ * The new vendor/influencer request window. It writes to the company open
+ * (inside a group page, the company CreateInGroup chose: `forCompanyId`).
+ */
+function NewVendorRequestDialog({ open, onOpenChange, onCreated, forCompanyId }: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onCreated: () => void | Promise<void>;
+  forCompanyId?: string;
+}) {
+  const { selectedCompany } = useCompany();
   const { toast } = useToast();
   const { t } = useI18n();
-  const vendorStatusLabel = (s: string) => t(`vendorRequestsPage.status${s.replace(/\s/g, '')}`, s);
-  const [requests, setRequests] = React.useState<VendorRequest[]>([]);
-  const [dialogOpen, setDialogOpen] = React.useState(false);
-  const [rejectDialogItem, setRejectDialogItem] = React.useState<VendorRequest | null>(null);
-  const [rejectNote, setRejectNote] = React.useState('');
   const [submitting, setSubmitting] = React.useState(false);
   const [form, setForm] = React.useState({
     name: '', role: 'Influencer' as 'Influencer' | 'Vendor', requestType: '',
     platform: '', handle: '', dueDate: '', cost: '', details: '',
   });
-
-  const load = React.useCallback(async () => {
-    if (!selectedCompany) return setRequests([]);
-    try { setRequests(await getVendorRequests(selectedCompany.id)); }
-    catch (error: any) { toast({ variant: 'destructive', title: t('vendorRequestsPage.toastLoadFailed'), description: error?.message }); }
-  }, [selectedCompany, toast, t]);
-
-  React.useEffect(() => { load(); }, [load]);
-
   const resetForm = () => setForm({ name: '', role: 'Influencer', requestType: '', platform: '', handle: '', dueDate: '', cost: '', details: '' });
 
   const submit = async () => {
@@ -1896,127 +2017,23 @@ export function VendorRequestsPage() {
         details: form.details || undefined,
       });
       resetForm();
-      setDialogOpen(false);
-      await load();
+      onOpenChange(false);
+      await onCreated();
       toast({ title: t('vendorRequestsPage.toastSubmitted') });
     } catch (error: any) {
       toast({ variant: 'destructive', title: t('vendorRequestsPage.toastSubmitFailed'), description: error?.message });
     } finally { setSubmitting(false); }
   };
 
-  const handleReject = async () => {
-    if (!rejectDialogItem) return;
-    await updateVendorRequestStatus(rejectDialogItem.id, 'Rejected', rejectNote || undefined);
-    setRejectDialogItem(null);
-    setRejectNote('');
-    await load();
-  };
-
-  if (!selectedCompany) return (
-    <SectionPageShell title={t('vendorRequestsPage.title')} description={t('vendorRequestsPage.shortDescription')}>
-      <SectionEmptyState title={t('crm.chooseCompany')} description={t('vendorRequestsPage.chooseCompanyDesc')} />
-    </SectionPageShell>
-  );
-
-  const pending = requests.filter((r) => ['New', 'Under Review'].includes(r.status)).length;
-  const approved = requests.filter((r) => r.status === 'Approved').length;
-  const rejected = requests.filter((r) => r.status === 'Rejected').length;
-
   return (
-    <SectionPageShell title={t('vendorRequestsPage.title')} description={t('vendorRequestsPage.description')}>
-      {/* Stats */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-        <StatCard icon={AlertCircle} label={t('vendorRequestsPage.statPending')} value={pending} color={pending > 0 ? 'text-yellow-600 dark:text-yellow-400' : 'text-foreground'} />
-        <StatCard icon={CheckCircle2} label={t('vendorRequestsPage.statApproved')} value={approved} color="text-green-600 dark:text-green-400" />
-        <StatCard icon={XCircle} label={t('vendorRequestsPage.statRejected')} value={rejected} color="text-red-600 dark:text-red-400" />
-      </div>
-
-      {/* Toolbar */}
-      <div className="flex items-center justify-between">
-        <p className="text-sm text-muted-foreground">{(requests.length !== 1 ? t('vendorRequestsPage.countPlural') : t('vendorRequestsPage.countSingular')).replace('{count}', String(requests.length))}</p>
-        <Button onClick={() => setDialogOpen(true)} data-tutorial="vendor-requests-create">
-          <Plus className="me-2 h-4 w-4" /> {t('vendorRequestsPage.newRequest')}
-        </Button>
-      </div>
-
-      {/* Table */}
-      <div className="rounded-xl border overflow-hidden">
-        <Table>
-          <TableHeader>
-            <TableRow className="">
-              <TableHead>{t('vendorRequestsPage.colRequest')}</TableHead>
-              <TableHead>{t('vendorRequestsPage.colType')}</TableHead>
-              <TableHead>{t('vendorRequestsPage.colPlatformHandle')}</TableHead>
-              <TableHead>{t('vendorRequestsPage.colDue')}</TableHead>
-              <TableHead>{t('vendorRequestsPage.colEstCost')}</TableHead>
-              <TableHead>{t('common.status')}</TableHead>
-              <TableHead className="text-right">{t('common.actions')}</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {loading && [...Array(3)].map((_, i) => (
-              <TableRow key={i}><TableCell colSpan={7}><Skeleton className="h-8 w-full" /></TableCell></TableRow>
-            ))}
-            {!loading && requests.map((item) => (
-              <TableRow key={item.id} className="hover:bg-muted/30 transition-colors">
-                <TableCell>
-                  <div className="font-semibold text-sm">{item.name}</div>
-                  <div className="text-xs text-muted-foreground">
-                    {item.role}{item.requestedByName ? ` · ${t('vendorRequestsPage.requestedBy').replace('{name}', item.requestedByName)}` : ''}
-                  </div>
-                </TableCell>
-                <TableCell className="text-sm">{item.requestType || '—'}</TableCell>
-                <TableCell className="text-sm">
-                  {item.platform && <span className="font-medium">{item.platform}</span>}
-                  {item.handle && <span className="text-muted-foreground"> @{item.handle}</span>}
-                  {!item.platform && !item.handle && '—'}
-                </TableCell>
-                <TableCell className="text-sm text-muted-foreground">
-                  {item.dueDate ? new Date(item.dueDate).toLocaleDateString() : '—'}
-                </TableCell>
-                <TableCell className="text-sm font-medium">{item.cost ? amount(item.cost) : '—'}</TableCell>
-                <TableCell><ColorBadge status={item.status} map={vendorStatusColor} label={vendorStatusLabel(item.status)} /></TableCell>
-                <TableCell className="text-right">
-                  <div className="flex justify-end gap-1">
-                    {['New', 'Under Review'].includes(item.status) && (
-                      <>
-                        <Button size="sm" className="h-7 gap-1 text-xs bg-green-600 hover:bg-green-700 text-white"
-                          onClick={async () => { await updateVendorRequestStatus(item.id, 'Approved'); await load(); }}>
-                          <CheckCircle2 className="h-3 w-3" /> {t('vendorRequestsPage.actionApprove')}
-                        </Button>
-                        <Button size="sm" variant="outline" className="h-7 gap-1 text-xs text-red-600 dark:text-red-400 border-red-200 dark:border-red-500/30 hover:bg-red-50 dark:hover:bg-red-500/10"
-                          onClick={() => { setRejectDialogItem(item); setRejectNote(''); }}>
-                          <XCircle className="h-3 w-3" /> {t('vendorRequestsPage.actionReject')}
-                        </Button>
-                      </>
-                    )}
-                    {item.status !== 'Archived' && (
-                      <Button size="sm" variant="ghost" className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive"
-                        onClick={async () => { await deleteVendorRequest(item.id); await load(); }}>
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </Button>
-                    )}
-                  </div>
-                </TableCell>
-              </TableRow>
-            ))}
-            {!loading && requests.length === 0 && (
-              <TableRow><TableCell colSpan={7} className="h-32 text-center text-muted-foreground">
-                {t('vendorRequestsPage.emptyState')}
-              </TableCell></TableRow>
-            )}
-          </TableBody>
-        </Table>
-      </div>
-
-      {/* Create dialog */}
-      <Dialog open={dialogOpen} onOpenChange={(v) => { if (!v) resetForm(); setDialogOpen(v); }}>
-        <DialogContent className="max-w-lg">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <UserRoundSearch className="h-5 w-5 text-primary" /> {t('vendorRequestsPage.dialogNewTitle')}
-            </DialogTitle>
-          </DialogHeader>
+    <Dialog open={open} onOpenChange={(v) => { if (!v) resetForm(); onOpenChange(v); }}>
+      <DialogContent className="max-w-lg">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <UserRoundSearch className="h-5 w-5 text-primary" /> {t('vendorRequestsPage.dialogNewTitle')}
+          </DialogTitle>
+          <ForCompanyLine companyId={forCompanyId} />
+        </DialogHeader>
           <div className="space-y-4 py-2">
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
@@ -2070,13 +2087,174 @@ export function VendorRequestsPage() {
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => { resetForm(); setDialogOpen(false); }}>{t('common.cancel')}</Button>
+            <Button variant="outline" onClick={() => { resetForm(); onOpenChange(false); }}>{t('common.cancel')}</Button>
             <Button onClick={submit} disabled={submitting || !form.name.trim()}>
               {submitting ? t('vendorRequestsPage.submitting') : t('vendorRequestsPage.submitRequest')}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
+  );
+}
+
+export function VendorRequestsPage() {
+  const { selectedCompany, loading } = useCrmBaseData();
+  const { amount, amountIn } = useCompanyCurrency();
+  const { toast } = useToast();
+  const { t } = useI18n();
+  const vendorStatusLabel = (s: string) => t(`vendorRequestsPage.status${s.replace(/\s/g, '')}`, s);
+  // A group shown whole: every company's requests in one list, each cost in its company's currency.
+  const { inTree, read } = useAcross();
+  const skipOff = useModuleSkip();
+  const currencyOf = useCurrencyOf();
+  const [missing, setMissing] = React.useState<MissingCompany[]>([]);
+  const loadTicket = React.useRef(0);
+  const [requests, setRequests] = React.useState<VendorRequest[]>([]);
+  const [dialogOpen, setDialogOpen] = React.useState(false);
+  const [rejectDialogItem, setRejectDialogItem] = React.useState<VendorRequest | null>(null);
+  const [rejectNote, setRejectNote] = React.useState('');
+
+  const load = React.useCallback(async () => {
+    if (!selectedCompany) return setRequests([]);
+    // Only the newest load lands: an answer for an earlier scope is dropped.
+    const ticket = ++loadTicket.current;
+    try {
+      if (inTree) {
+        const { rows, missing: refused } = await read((id) => getVendorRequests(id), skipOff('crm'));
+        if (ticket !== loadTicket.current) return;
+        setRequests([...rows].sort((x, y) => new Date(y.createdAt ?? 0).getTime() - new Date(x.createdAt ?? 0).getTime()));
+        setMissing(refused);
+        return;
+      }
+      const data = await getVendorRequests(selectedCompany.id);
+      if (ticket !== loadTicket.current) return;
+      setRequests(data);
+      setMissing([]);
+    }
+    catch (error: any) { if (ticket === loadTicket.current) toast({ variant: 'destructive', title: t('vendorRequestsPage.toastLoadFailed'), description: error?.message }); }
+  }, [selectedCompany, toast, t, inTree, read, skipOff]);
+
+  React.useEffect(() => { load(); }, [load]);
+
+  const handleReject = async () => {
+    if (!rejectDialogItem) return;
+    await updateVendorRequestStatus(rejectDialogItem.id, 'Rejected', rejectNote || undefined);
+    setRejectDialogItem(null);
+    setRejectNote('');
+    await load();
+  };
+
+  if (!selectedCompany) return (
+    <SectionPageShell title={t('vendorRequestsPage.title')} description={t('vendorRequestsPage.shortDescription')}>
+      <SectionEmptyState title={t('crm.chooseCompany')} description={t('vendorRequestsPage.chooseCompanyDesc')} />
+    </SectionPageShell>
+  );
+
+  const pending = requests.filter((r) => ['New', 'Under Review'].includes(r.status)).length;
+  const approved = requests.filter((r) => r.status === 'Approved').length;
+  const rejected = requests.filter((r) => r.status === 'Rejected').length;
+
+  return (
+    <SectionPageShell title={t('vendorRequestsPage.title')} description={t('vendorRequestsPage.description')}>
+      <MissingCompanies missing={missing} />
+      {/* Stats */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+        <StatCard icon={AlertCircle} label={t('vendorRequestsPage.statPending')} value={pending} color={pending > 0 ? 'text-yellow-600 dark:text-yellow-400' : 'text-foreground'} />
+        <StatCard icon={CheckCircle2} label={t('vendorRequestsPage.statApproved')} value={approved} color="text-green-600 dark:text-green-400" />
+        <StatCard icon={XCircle} label={t('vendorRequestsPage.statRejected')} value={rejected} color="text-red-600 dark:text-red-400" />
+      </div>
+
+      {/* Toolbar */}
+      <div className="flex items-center justify-between">
+        <p className="text-sm text-muted-foreground">{(requests.length !== 1 ? t('vendorRequestsPage.countPlural') : t('vendorRequestsPage.countSingular')).replace('{count}', String(requests.length))}</p>
+        <CreateInGroup
+          permission="crm.create"
+          label={t('vendorRequestsPage.newRequest')}
+          outside={(
+            <Button onClick={() => setDialogOpen(true)} data-tutorial="vendor-requests-create">
+              <Plus className="me-2 h-4 w-4" /> {t('vendorRequestsPage.newRequest')}
+            </Button>
+          )}
+        >
+          {({ open, onOpenChange, companyId }) => (
+            <NewVendorRequestDialog open={open} onOpenChange={onOpenChange} onCreated={load} forCompanyId={companyId} />
+          )}
+        </CreateInGroup>
+      </div>
+
+      {/* Table */}
+      <div className="rounded-xl border overflow-hidden">
+        <Table>
+          <TableHeader>
+            <TableRow className="">
+              <TableHead>{t('vendorRequestsPage.colRequest')}</TableHead>
+              <TableHead>{t('vendorRequestsPage.colType')}</TableHead>
+              <TableHead>{t('vendorRequestsPage.colPlatformHandle')}</TableHead>
+              <TableHead>{t('vendorRequestsPage.colDue')}</TableHead>
+              <TableHead>{t('vendorRequestsPage.colEstCost')}</TableHead>
+              <TableHead>{t('common.status')}</TableHead>
+              <TableHead className="text-right">{t('common.actions')}</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {loading && [...Array(3)].map((_, i) => (
+              <TableRow key={i}><TableCell colSpan={7}><Skeleton className="h-8 w-full" /></TableCell></TableRow>
+            ))}
+            {!loading && requests.map((item) => (
+              <TableRow key={item.id} className="hover:bg-muted/30 transition-colors">
+                <TableCell>
+                  <div className="font-semibold text-sm">{item.name}</div>
+                  <CompanyLabel companyId={item.companyId} />
+                  <div className="text-xs text-muted-foreground">
+                    {item.role}{item.requestedByName ? ` · ${t('vendorRequestsPage.requestedBy').replace('{name}', item.requestedByName)}` : ''}
+                  </div>
+                </TableCell>
+                <TableCell className="text-sm">{item.requestType || '—'}</TableCell>
+                <TableCell className="text-sm">
+                  {item.platform && <span className="font-medium">{item.platform}</span>}
+                  {item.handle && <span className="text-muted-foreground"> @{item.handle}</span>}
+                  {!item.platform && !item.handle && '—'}
+                </TableCell>
+                <TableCell className="text-sm text-muted-foreground">
+                  {item.dueDate ? new Date(item.dueDate).toLocaleDateString() : '—'}
+                </TableCell>
+                <TableCell className="text-sm font-medium">{item.cost ? (inTree ? amountIn(item.cost, currencyOf(item.companyId)) : amount(item.cost)) : '—'}</TableCell>
+                <TableCell><ColorBadge status={item.status} map={vendorStatusColor} label={vendorStatusLabel(item.status)} /></TableCell>
+                <TableCell className="text-right">
+                  <div className="flex justify-end gap-1">
+                    {['New', 'Under Review'].includes(item.status) && (
+                      <>
+                        <Button size="sm" className="h-7 gap-1 text-xs bg-green-600 hover:bg-green-700 text-white"
+                          onClick={async () => { await updateVendorRequestStatus(item.id, 'Approved'); await load(); }}>
+                          <CheckCircle2 className="h-3 w-3" /> {t('vendorRequestsPage.actionApprove')}
+                        </Button>
+                        <Button size="sm" variant="outline" className="h-7 gap-1 text-xs text-red-600 dark:text-red-400 border-red-200 dark:border-red-500/30 hover:bg-red-50 dark:hover:bg-red-500/10"
+                          onClick={() => { setRejectDialogItem(item); setRejectNote(''); }}>
+                          <XCircle className="h-3 w-3" /> {t('vendorRequestsPage.actionReject')}
+                        </Button>
+                      </>
+                    )}
+                    {item.status !== 'Archived' && (
+                      <Button size="sm" variant="ghost" className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive"
+                        onClick={async () => { await deleteVendorRequest(item.id); await load(); }}>
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    )}
+                  </div>
+                </TableCell>
+              </TableRow>
+            ))}
+            {!loading && requests.length === 0 && (
+              <TableRow><TableCell colSpan={7} className="h-32 text-center text-muted-foreground">
+                {t('vendorRequestsPage.emptyState')}
+              </TableCell></TableRow>
+            )}
+          </TableBody>
+        </Table>
+      </div>
+
+      {/* Create dialog */}
+      <NewVendorRequestDialog open={dialogOpen} onOpenChange={setDialogOpen} onCreated={load} />
 
       {/* Reject with reason dialog */}
       <Dialog open={!!rejectDialogItem} onOpenChange={(v) => { if (!v) { setRejectDialogItem(null); setRejectNote(''); } }}>

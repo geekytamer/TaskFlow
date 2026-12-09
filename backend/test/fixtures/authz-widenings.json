@@ -115,13 +115,18 @@
     "GET /companies/:companyId/dashboard/insights",
     "POST /companies/:companyId/name-suggestion"
   ],
+  "documents:delete": [
+    "DELETE /work-templates/:id"
+  ],
   "documents:read": [
     "GET /companies/:companyId/papers",
     "GET /documents/:id/text",
     "GET /record-attachments/:id/text"
   ],
   "documents:write": [
-    "PATCH /record-attachments/:id"
+    "PATCH /record-attachments/:id",
+    "POST /companies/:companyId/work-templates",
+    "PUT /work-templates/:id"
   ],
   "finance:create": [
     "PATCH /vendor-bills/:id/status",

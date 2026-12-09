@@ -9,6 +9,7 @@ import {
   getStockCounts, getStockCount, createStockCount, saveStockCount,
   postStockCount, deleteStockCount, type StockCount,
 } from '@/services/operationsService';
+import { OneCompany } from '@/modules/groups/components/one-company';
 import { SectionPageShell } from '@/modules/operations/components/section-page-shell';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -133,6 +134,21 @@ function CountDetail({ count, onBack, onChanged }: {
 }
 
 export function StockCountPage() {
+  const { language } = useI18n();
+  const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
+  return (
+    <SectionPageShell
+      title={tr('Cycle Counts', 'جرد المخزون')}
+      description={tr('Count physical stock and post adjustments to reconcile on-hand quantities.',
+                      'اجرد المخزون الفعلي ورحّل التعديلات لمطابقة الكميات.')}
+    >
+      {/* A count is one company's stock: with a group open whole, the company is chosen here, once. */}
+      <OneCompany permission="inventory.view"><StockCounts /></OneCompany>
+    </SectionPageShell>
+  );
+}
+
+function StockCounts() {
   const { selectedCompany } = useCompany();
   const { language } = useI18n();
   const { toast } = useToast();
@@ -180,11 +196,7 @@ export function StockCountPage() {
   };
 
   return (
-    <SectionPageShell
-      title={tr('Cycle Counts', 'جرد المخزون')}
-      description={tr('Count physical stock and post adjustments to reconcile on-hand quantities.',
-                      'اجرد المخزون الفعلي ورحّل التعديلات لمطابقة الكميات.')}
-    >
+    <>
       {active ? (
         <CountDetail
           count={active}
@@ -206,7 +218,7 @@ export function StockCountPage() {
               <p className="text-sm text-muted-foreground">{tr('No stock counts yet.', 'لا توجد عمليات جرد بعد.')}</p>
             </div>
           ) : (
-            <div className="rounded-lg border">
+            <div className="overflow-x-auto rounded-lg border">
               <Table>
                 <TableHeader>
                   <TableRow>
@@ -236,6 +248,6 @@ export function StockCountPage() {
           )}
         </div>
       )}
-    </SectionPageShell>
+    </>
   );
 }

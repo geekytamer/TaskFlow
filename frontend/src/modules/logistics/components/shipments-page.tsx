@@ -18,6 +18,13 @@ import { useCompany } from '@/context/company-context';
 import { useI18n } from '@/context/i18n-context';
 import { useToast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
+import { latest, type MissingCompany } from '@/lib/fan-out';
+import { CompanyLabel } from '@/modules/groups/components/company-cell';
+import { CreateInGroup, ForCompanyLine } from '@/modules/groups/components/create-in-group';
+import { MissingCompanies } from '@/modules/groups/components/missing-companies';
+import { useAcross, type AcrossRow } from '@/modules/groups/hooks/use-across';
+import { useModuleSkip } from '@/modules/groups/hooks/use-module-skip';
+import { shipmentsInOrder } from '../lib/shipment-order';
 import { SectionPageShell } from '@/modules/operations/components/section-page-shell';
 import {
   createShipment, deleteShipment, getShipments, moveShipment, updateShipment,
@@ -36,6 +43,8 @@ const modeLabel = (m: ShipmentMode, tr: Tr) => ({ sea: tr('Sea', 'بحري'), ai
 /**
  * Containers on the way in and out: where each one is, when it is due, and
  * which papers are still missing. Clearing waits for every document.
+ * A group open whole shows every company's shipments in one list, each
+ * labelled with its company; a new one asks which company it is for.
  */
 export function ShipmentsPage() {
   const { selectedCompany } = useCompany();
@@ -44,18 +53,29 @@ export function ShipmentsPage() {
   const { toast } = useToast();
   const confirm = useConfirm();
   const companyId = selectedCompany?.id ?? '';
-  const [items, setItems] = React.useState<Shipment[]>([]);
+  const { read, key: scopeKey, inTree } = useAcross();
+  const skipOff = useModuleSkip();
+  const tickets = React.useRef(latest()).current;
+  const [items, setItems] = React.useState<Array<AcrossRow<Shipment>>>([]);
+  const [missing, setMissing] = React.useState<MissingCompany[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [showClosed, setShowClosed] = React.useState(false);
   const [editing, setEditing] = React.useState<Shipment | 'new' | null>(null);
 
   const load = React.useCallback(async () => {
-    if (!companyId) return;
+    if (!companyId || !scopeKey) return;
+    const ticket = tickets.next();
     setLoading(true);
-    try { setItems(await getShipments(companyId)); }
-    catch (error: any) { toast({ variant: 'destructive', title: tr('Could not load shipments', 'تعذّر تحميل الشحنات'), description: error?.message }); }
-    finally { setLoading(false); }
-  }, [companyId, toast, tr]);
+    try {
+      const { rows, missing: refused } = await read((id) => getShipments(id), inTree ? skipOff('logistics') : undefined);
+      if (!tickets.isCurrent(ticket)) return;
+      // One company keeps the server's order; a merged group is put back in that same order.
+      setItems(inTree ? shipmentsInOrder(rows) : rows);
+      setMissing(refused);
+    } catch (error: any) {
+      if (tickets.isCurrent(ticket)) toast({ variant: 'destructive', title: tr('Could not load shipments', 'تعذّر تحميل الشحنات'), description: error?.message });
+    } finally { if (tickets.isCurrent(ticket)) setLoading(false); }
+  }, [companyId, scopeKey, inTree, read, skipOff, tickets, toast, tr]);
   React.useEffect(() => { void load(); }, [load]);
 
   const today = format(new Date(), 'yyyy-MM-dd');
@@ -68,8 +88,28 @@ export function ShipmentsPage() {
     <SectionPageShell
       title={tr('Shipments', 'الشحنات')}
       description={tr('Imports and exports on the way: where each one is, when it is due, and which papers are still missing.', 'الواردات والصادرات في الطريق: أين كل شحنة، ومتى تصل، وما المستندات الناقصة.')}
-      actions={<Button onClick={() => setEditing('new')}><PlusCircle className="me-2 h-4 w-4" />{tr('New shipment', 'شحنة جديدة')}</Button>}
+      actions={(
+        <CreateInGroup
+          permission="logistics.create"
+          label={tr('New shipment', 'شحنة جديدة')}
+          icon={<PlusCircle className="me-2 h-4 w-4" />}
+          outside={<Button onClick={() => setEditing('new')}><PlusCircle className="me-2 h-4 w-4" />{tr('New shipment', 'شحنة جديدة')}</Button>}
+        >
+          {({ open, onOpenChange, companyId: target }) => open && (
+            <ShipmentDialog shipment={null} forCompanyId={target} tr={tr} onClose={() => onOpenChange(false)} onSave={async (data) => {
+              try {
+                await createShipment(target, data);
+                onOpenChange(false);
+                await load();
+              } catch (error: any) {
+                toast({ variant: 'destructive', title: tr('Could not save', 'تعذّر الحفظ'), description: error?.message });
+              }
+            }} />
+          )}
+        </CreateInGroup>
+      )}
     >
+      <MissingCompanies missing={missing} />
       <label className="flex items-center gap-2 text-sm text-muted-foreground">
         <Checkbox checked={showClosed} onCheckedChange={(v) => setShowClosed(v === true)} />{tr('Show delivered and cancelled', 'إظهار المسلّمة والملغاة')}
       </label>
@@ -88,7 +128,7 @@ export function ShipmentsPage() {
               <article key={s.id} className="rounded-lg border p-4">
                 <header className="flex flex-wrap items-center gap-2">
                   {s.direction === 'import' ? <ArrowDownToLine className="h-4 w-4 text-sky-600 dark:text-sky-400" aria-label={tr('Import', 'وارد')} /> : <ArrowUpFromLine className="h-4 w-4 text-violet-600 dark:text-violet-400" aria-label={tr('Export', 'صادر')} />}
-                  <h3 className="font-semibold">{s.reference}</h3>
+                  <h3 className="font-semibold">{s.reference}<CompanyLabel companyId={s.companyId} /></h3>
                   <span className="text-sm text-muted-foreground">{modeLabel(s.mode, tr)}{s.carrier ? ` · ${s.carrier}` : ''}</span>
                   <Badge variant="outline" className={cn('ms-auto', s.status === 'cancelled' && 'opacity-60', late && 'border-red-300 dark:border-red-500/30 text-red-800 dark:text-red-200')}>
                     {late ? tr('Late', 'متأخرة') : statusLabel(s.status, tr)}
@@ -153,8 +193,11 @@ export function ShipmentsPage() {
   );
 }
 
-function ShipmentDialog({ shipment, tr, onClose, onSave }: {
-  shipment: Shipment | null; tr: Tr; onClose: () => void; onSave: (data: Parameters<typeof createShipment>[1]) => Promise<void>;
+function ShipmentDialog({ shipment, forCompanyId, tr, onClose, onSave }: {
+  shipment: Shipment | null;
+  /** A new shipment from a group open whole: the company it is recorded in. */
+  forCompanyId?: string;
+  tr: Tr; onClose: () => void; onSave: (data: Parameters<typeof createShipment>[1]) => Promise<void>;
 }) {
   const [f, setF] = React.useState({
     direction: (shipment?.direction ?? 'import') as ShipmentDirection, mode: (shipment?.mode ?? 'sea') as ShipmentMode,
@@ -171,6 +214,7 @@ function ShipmentDialog({ shipment, tr, onClose, onSave }: {
       <DialogContent className="sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>{shipment ? shipment.reference : tr('New shipment', 'شحنة جديدة')}</DialogTitle>
+          <ForCompanyLine companyId={forCompanyId} />
           <DialogDescription>{shipment ? tr('Tick each document as it arrives. Remove ones that do not apply to this shipment.', 'أشّر على كل مستند عند وصوله. واحذف ما لا ينطبق على هذه الشحنة.') : tr('The usual documents are listed for you once it is saved.', 'تُدرج المستندات المعتادة تلقائياً بعد الحفظ.')}</DialogDescription>
         </DialogHeader>
         <div className="grid gap-3 sm:grid-cols-2">

@@ -15,3 +15,40 @@ export function issuingCompanies<T extends { id: string; isUmbrella?: boolean }>
   const umbrellas = new Set(companies.filter((c) => c.isUmbrella).map((c) => c.id));
   return ids.filter((id) => !umbrellas.has(id));
 }
+
+/** Day-to-day work: in a group with no register it all lives in the group (one workplace, owner 2026-12-09). */
+const WORK_MODULES = ['tasks', 'projects'];
+
+export function isWorkRecord(permission: string): boolean {
+  return Boolean(permission) && WORK_MODULES.includes(permission.split('.')[0]);
+}
+
+/** The app section of tasks and projects (lib/company-section.ts). */
+export const WORK_SECTION = 'work';
+
+/** Whether a section of a group with no register is one workplace: no company filter, nothing to pick. */
+export function isOneWorkplace(section: string, company: { isUmbrella?: boolean } | null | undefined): boolean {
+  return section === WORK_SECTION && Boolean(company?.isUmbrella);
+}
+
+/**
+ * Where a company's tasks and projects live: its group with no register,
+ * unless the company (or one above it) keeps its own work. Mirrors
+ * backend/src/companies/work-home.ts.
+ */
+export function workHomeOf(
+  companies: readonly { id: string; parentCompanyId?: string | null; isUmbrella?: boolean; keepsSeparate?: boolean }[],
+  companyId: string,
+): string {
+  const byId = new Map(companies.map((c) => [c.id, c]));
+  let current = byId.get(companyId);
+  if (!current) return companyId;
+  let separate = false;
+  const seen = new Set<string>();
+  while (current.parentCompanyId && byId.has(current.parentCompanyId) && !seen.has(current.id)) {
+    seen.add(current.id);
+    if (current.keepsSeparate) separate = true;
+    current = byId.get(current.parentCompanyId)!;
+  }
+  return current.id !== companyId && current.isUmbrella && !separate ? current.id : companyId;
+}

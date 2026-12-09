@@ -1308,7 +1308,8 @@ test('health endpoint reports status and applied migrations', async () => {
     '184_separate_company',
     '185_campaign_client_discount',
     '186_deliverable_discount',
-    '187_campaign_outcome',
+    '187_one_workplace',
+    '188_campaign_outcome',
   ]);
 });
 

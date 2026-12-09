@@ -240,6 +240,8 @@ export interface Project {
   description: string;
   color: string;
   companyId: string;
+  /** In a group with no register: the company this work is for (companies/work-home.ts). */
+  forCompanyId?: string;
   visibility: ProjectVisibility;
   memberIds?: string[];
   clientId?: string;
@@ -284,6 +286,8 @@ export interface Task {
   assignedUserIds?: string[];
   tags: string[];
   companyId: string;
+  /** In a group with no register: the company this work is for (companies/work-home.ts). */
+  forCompanyId?: string;
   projectId: string;
   color?: string;
   dependencies?: string[];
@@ -998,6 +1002,14 @@ export const templateDocTypes = [
   'custom',
 ] as const;
 export type TemplateDocType = (typeof templateDocTypes)[number];
+
+/**
+ * Kinds a company issues under its register (numbering, tax, bank): their
+ * template needs an issuing company. The others are work documents that may
+ * live in a group with no register of its own.
+ */
+export const legalTemplateDocTypes: readonly TemplateDocType[] = ['invoice', 'delivery', 'bill', 'quote'];
+export const isLegalTemplateType = (type: TemplateDocType): boolean => legalTemplateDocTypes.includes(type);
 
 // ── General document builder ───────────────────────────────────────────────
 // Reusable letterhead-backed documents (letters, memos, quotes, certificates)

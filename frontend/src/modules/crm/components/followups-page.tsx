@@ -42,6 +42,15 @@ import {
 } from 'lucide-react';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { useLiveRefresh } from '@/lib/live';
+import type { MissingCompany } from '@/lib/fan-out';
+import { useAcross } from '@/modules/groups/hooks/use-across';
+import { useModuleSkip } from '@/modules/groups/hooks/use-module-skip';
+import { useCompanyAccess } from '@/modules/groups/hooks/use-company-access';
+import { CompanyLabel } from '@/modules/groups/components/company-cell';
+import { MissingCompanies } from '@/modules/groups/components/missing-companies';
+import { CreateInGroup, ForCompanyLine } from '@/modules/groups/components/create-in-group';
+import { useCompanyScope } from '@/context/company-scope-context';
+import { firstReason, mergeWorkloads, uniqueById, type MergedWorkloadRow } from '../lib/followups-merge';
 
 type View = 'today' | 'list' | 'team';
 
@@ -80,23 +89,43 @@ const isThisWeek = (d?: Date) => {
 const fmt = (d?: Date) => (d ? d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '—');
 const fmtTime = (d?: Date) => (d ? d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : '');
 const atNineAm = (days: number) => { const x = new Date(); x.setDate(x.getDate() + days); x.setHours(9, 0, 0, 0); return x; };
+/** Several companies' follow-ups as one list: soonest due first, undated last. */
+const sortByDue = <T extends Followup>(rows: T[]): T[] => {
+  const at = (f: Followup) => (f.dueAt ?? f.nextActionDueDate)?.getTime() ?? Number.POSITIVE_INFINITY;
+  return [...rows].sort((a, b) => at(a) - at(b));
+};
 
 export function FollowupsPage() {
   const { selectedCompany, currentUser } = useCompany();
   const { language } = useI18n();
   const { toast } = useToast();
   const tr = React.useCallback((en: string, ar: string) => (language === 'ar' ? ar : en), [language]);
-  const canManage = usePermissions().can('crm.manage_team');
+  // A group shown whole: every company's follow-ups in one list; each row is
+  // acted on in its own company, and the team view covers the companies where
+  // this person manages the team.
+  const { inTree, read, ids } = useAcross();
+  const skipOff = useModuleSkip();
+  const skipFollowups = React.useMemo(() => firstReason(skipOff('crm'), skipOff('followups')), [skipOff]);
+  const access = useCompanyAccess();
+  const perms = usePermissions();
+  const managedIds = React.useMemo(
+    () => (inTree ? ids.filter((id) => access.accessOf(id).can('crm.manage_team')) : []),
+    [inTree, ids, access],
+  );
+  const canManage = inTree ? managedIds.length > 0 : perms.can('crm.manage_team');
 
   const [followups, setFollowups] = React.useState<Followup[]>([]);
   const [members, setMembers] = React.useState<CompanyMember[]>([]);
   const [contacts, setContacts] = React.useState<Contact[]>([]);
+  const [membersByCompany, setMembersByCompany] = React.useState<Record<string, CompanyMember[]>>({});
+  const [missing, setMissing] = React.useState<MissingCompany[]>([]);
+  const loadTicket = React.useRef(0);
   const [loading, setLoading] = React.useState(true);
   const [view, setView] = React.useState<View>('today');
   const [search, setSearch] = React.useState('');
   const [ownerFilter, setOwnerFilter] = React.useState<'all' | 'mine'>(canManage ? 'all' : 'mine');
   // The default follows the permissions once they arrive (they are closed while loading).
-  const { ready: permissionsReady } = usePermissions();
+  const permissionsReady = inTree ? !access.loading : perms.ready;
   const ownerDefaulted = React.useRef(false);
   React.useEffect(() => {
     if (!permissionsReady || ownerDefaulted.current) return;
@@ -120,22 +149,42 @@ export function FollowupsPage() {
     const quiet = opts?.quiet === true;
     if (!selectedCompany) { setFollowups([]); setLoading(false); return; }
     if (!quiet) setLoading(true);
+    // Only the newest load lands: an answer for an earlier scope or filter is dropped.
+    const ticket = ++loadTicket.current;
+    const mine = ownerFilter === 'mine' && currentUser ? { ownerUserId: currentUser.id } : undefined;
     try {
+      if (inTree) {
+        const [fu, mem] = await Promise.all([
+          read((id) => getFollowups(id, mine), skipFollowups),
+          read(async (id) => [{ members: await getCompanyMembers(id) }], skipFollowups),
+        ]);
+        if (ticket !== loadTicket.current) return;
+        setFollowups(sortByDue(fu.rows));
+        setMissing(fu.missing);
+        setMembersByCompany(Object.fromEntries(mem.rows.map((r) => [r.companyId, r.members])));
+        setMembers(uniqueById(mem.rows.map((r) => r.members)));
+        return;
+      }
       const [fu, mem, cts] = await Promise.all([
-        getFollowups(selectedCompany.id, ownerFilter === 'mine' && currentUser ? { ownerUserId: currentUser.id } : undefined),
+        getFollowups(selectedCompany.id, mine),
         getCompanyMembers(selectedCompany.id),
         getContacts(selectedCompany.id),
       ]);
+      if (ticket !== loadTicket.current) return;
       setFollowups(fu);
       setMembers(mem);
       setContacts(cts);
+      setMissing([]);
+      setMembersByCompany({ [selectedCompany.id]: mem });
     } catch (error: any) {
-      if (quiet) return;
+      if (quiet || ticket !== loadTicket.current) return;
       toast({ variant: 'destructive', title: tr('Could not load follow-ups', 'تعذر تحميل المتابعات'), description: error?.message });
     } finally {
-      setLoading(false);
+      if (ticket === loadTicket.current) setLoading(false);
     }
-  }, [selectedCompany, ownerFilter, currentUser, toast, tr]);
+  }, [selectedCompany, ownerFilter, currentUser, toast, tr, inTree, read, skipFollowups]);
+  /** A row's company's people (the people of the one company open, outside a group). */
+  const membersOf = React.useCallback((companyId: string) => (inTree ? membersByCompany[companyId] ?? [] : members), [inTree, membersByCompany, members]);
 
   // Colleagues' changes show up without reloading.
   useLiveRefresh(['followups', 'contacts', 'opportunities'], () => load({ quiet: true }));
@@ -321,7 +370,16 @@ export function FollowupsPage() {
               )}
             </>
           )}
-          <Button size="sm" onClick={() => setCreateOpen(true)}><Plus className="me-1.5 h-4 w-4" />{tr('New follow-up', 'متابعة جديدة')}</Button>
+          <CreateInGroup
+            permission="crm.create"
+            label={tr('New follow-up', 'متابعة جديدة')}
+            outside={<Button size="sm" onClick={() => setCreateOpen(true)}><Plus className="me-1.5 h-4 w-4" />{tr('New follow-up', 'متابعة جديدة')}</Button>}
+          >
+            {({ open, onOpenChange, companyId }) => (
+              <NewFollowupInCompany open={open} onOpenChange={onOpenChange} companyId={companyId} tr={tr} meId={currentUser?.id}
+                onCreated={() => { onOpenChange(false); load(); }} />
+            )}
+          </CreateInGroup>
         </div>
       </div>
 
@@ -357,13 +415,17 @@ export function FollowupsPage() {
         </div>
       )}
 
+      {view !== 'team' && <MissingCompanies missing={missing} />}
+
       <div data-tutorial="followups-list">
       {view === 'team' && selectedCompany ? (
-        <TeamView companyId={selectedCompany.id} tr={tr} members={members} meId={currentUser?.id} />
+        <TeamView companyIds={inTree ? managedIds : [selectedCompany.id]} inTree={inTree}
+          notManaged={inTree ? ids.filter((id) => !managedIds.includes(id) && !skipFollowups(id)) : []}
+          tr={tr} members={members} membersOf={membersOf} meId={currentUser?.id} />
       ) : loading ? (
         <div className="mt-4 space-y-2">{[...Array(5)].map((_, i) => <Skeleton key={i} className="h-16 w-full" />)}</div>
       ) : filtered.length === 0 ? (
-        <EmptyState tr={tr} onNew={() => setCreateOpen(true)} />
+        <EmptyState tr={tr} onNew={inTree ? undefined : () => setCreateOpen(true)} />
       ) : view === 'today' ? (
         <div className="mt-4 flex flex-col gap-3">
           {categories.map((cat) => {
@@ -413,6 +475,7 @@ export function FollowupsPage() {
                   <TableRow key={f.id} className={isOverdue(due) ? 'bg-red-50/30' : ''}>
                     <TableCell className="font-medium">
                       {f.contact ? <Link href={`/contacts/${f.contact.id}`} className="hover:underline">{f.contact.name}</Link> : <span className="italic text-muted-foreground">{tr('Deleted contact', 'جهة اتصال محذوفة')}</span>}
+                      <CompanyLabel companyId={f.companyId} />
                     </TableCell>
                     <TableCell className="max-w-[280px] truncate text-sm">{f.nextAction || f.summary}</TableCell>
                     <TableCell><ChannelPill channel={f.channel} isAuto={f.isAuto} tr={tr} /></TableCell>
@@ -447,7 +510,7 @@ export function FollowupsPage() {
           onDone={() => { setCompleteFor(null); load(); }} />
       )}
       {shareFor && (
-        <ShareDialog f={shareFor} tr={tr} members={members} meId={currentUser?.id}
+        <ShareDialog f={shareFor} tr={tr} members={membersOf(shareFor.companyId)} meId={currentUser?.id}
           onClose={() => { setShareFor(null); load(); }} onChanged={() => { /* refresh on close */ }}
           onAdd={(uid) => doAddAssignee(shareFor, uid)} onRemove={(uid) => doRemoveAssignee(shareFor, uid)} />
       )}
@@ -549,6 +612,7 @@ function FollowupCard({
             )}
           </div>
           <p className="mt-0.5 truncate text-sm text-muted-foreground">{f.nextAction || f.summary}</p>
+          <CompanyLabel companyId={f.companyId} />
         </div>
       </div>
       <div className="flex shrink-0 items-center gap-1">
@@ -702,8 +766,18 @@ function ageDays(d?: Date): number | null {
   return Math.floor((Date.now() - d.getTime()) / 86400000);
 }
 
-function TeamView({ companyId, tr, members, meId }: {
-  companyId: string; tr: (e: string, a: string) => string; members: CompanyMember[]; meId?: string;
+type CompanyGap = CoverageGap & { companyId: string };
+type TeamWorkload = { totals: FollowupWorkload['totals']; byUser: MergedWorkloadRow[] };
+
+/**
+ * The team's load and the deals going cold. Outside a group: the one company,
+ * as the server sends it. A group shown whole: every company where this person
+ * manages the team, one row per person, each company's share kept to move it.
+ */
+function TeamView({ companyIds, inTree, notManaged, tr, members, membersOf, meId }: {
+  companyIds: string[]; inTree: boolean; notManaged: string[];
+  tr: (e: string, a: string) => string; members: CompanyMember[];
+  membersOf: (companyId: string) => CompanyMember[]; meId?: string;
 }) {
   const { toast } = useToast();
   const { language } = useI18n();
@@ -711,27 +785,49 @@ function TeamView({ companyId, tr, members, meId }: {
     const m = id ? members.find((x) => x.id === id) : undefined;
     return m ? displayName(m, language) : undefined;
   };
-  const [workload, setWorkload] = React.useState<FollowupWorkload | null>(null);
-  const [gaps, setGaps] = React.useState<CoverageGap[]>([]);
+  const [workload, setWorkload] = React.useState<TeamWorkload | null>(null);
+  const [gaps, setGaps] = React.useState<CompanyGap[]>([]);
+  const [failed, setFailed] = React.useState<MissingCompany[]>([]);
   const [loading, setLoading] = React.useState(true);
-  const [reassignFrom, setReassignFrom] = React.useState<FollowupWorkloadRow | null>(null);
+  const [reassignFrom, setReassignFrom] = React.useState<MergedWorkloadRow | null>(null);
   const [scheduling, setScheduling] = React.useState<string | null>(null);
+  const key = companyIds.join(',');
+  const ticket = React.useRef(0);
 
   const load = React.useCallback(async () => {
+    const ids = key.split(',').filter(Boolean);
+    const mine = ++ticket.current;
     setLoading(true);
     try {
-      const [w, g] = await Promise.all([getFollowupWorkload(companyId), getFollowupCoverageGaps(companyId)]);
-      setWorkload(w); setGaps(g);
+      if (!inTree) {
+        const companyId = ids[0];
+        const [w, g] = await Promise.all([getFollowupWorkload(companyId), getFollowupCoverageGaps(companyId)]);
+        if (mine !== ticket.current) return;
+        setWorkload({ totals: w.totals, byUser: w.byUser.map((row) => ({ ...row, parts: [{ companyId, row }] })) });
+        setGaps(g.map((x) => ({ ...x, companyId })));
+        setFailed([]);
+        return;
+      }
+      const answers = await Promise.allSettled(ids.map(async (companyId) => {
+        const [w, g] = await Promise.all([getFollowupWorkload(companyId), getFollowupCoverageGaps(companyId)]);
+        return { companyId, w, g };
+      }));
+      if (mine !== ticket.current) return;
+      const ok = answers.flatMap((a) => (a.status === 'fulfilled' ? [a.value] : []));
+      setWorkload(mergeWorkloads(ok.map((a) => ({ companyId: a.companyId, workload: a.w }))));
+      setGaps(ok.flatMap((a) => a.g.map((x) => ({ ...x, companyId: a.companyId }))));
+      setFailed(answers.flatMap((a, i) => (a.status === 'rejected' ? [{ companyId: ids[i], reason: 'error' as const }] : [])));
     } catch (e: any) {
+      if (mine !== ticket.current) return;
       toast({ variant: 'destructive', title: tr('Could not load team view', 'تعذر تحميل عرض الفريق'), description: e?.message });
-    } finally { setLoading(false); }
-  }, [companyId, toast, tr]);
+    } finally { if (mine === ticket.current) setLoading(false); }
+  }, [key, inTree, toast, tr]);
   React.useEffect(() => { load(); }, [load]);
 
-  const scheduleForGap = async (g: CoverageGap) => {
+  const scheduleForGap = async (g: CompanyGap) => {
     setScheduling(g.opportunityId);
     try {
-      await createFollowup(companyId, {
+      await createFollowup(g.companyId, {
         entityType: 'opportunity', entityId: g.opportunityId,
         title: tr('Next step on ', 'الخطوة التالية في ') + g.title,
         type: 'Follow-up', channel: 'Call', priority: 'normal',
@@ -744,6 +840,7 @@ function TeamView({ companyId, tr, members, meId }: {
     } finally { setScheduling(null); }
   };
 
+  const missing = [...notManaged.map((companyId) => ({ companyId, reason: 'forbidden' as const })), ...failed];
   if (loading) return <div className="mt-4 space-y-2">{[...Array(4)].map((_, i) => <Skeleton key={i} className="h-20 w-full" />)}</div>;
   if (!workload) return null;
 
@@ -752,6 +849,7 @@ function TeamView({ companyId, tr, members, meId }: {
 
   return (
     <div className="mt-4 space-y-6">
+      <MissingCompanies missing={missing} />
       {/* Totals strip */}
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
         {([
@@ -817,13 +915,14 @@ function TeamView({ companyId, tr, members, meId }: {
         ) : (
           <div className="space-y-1.5">
             {gaps.map((g) => (
-              <div key={g.opportunityId} className="flex items-center gap-3 rounded-lg border bg-card px-3 py-2">
+              <div key={`${g.companyId}:${g.opportunityId}`} className="flex items-center gap-3 rounded-lg border bg-card px-3 py-2">
                 <AlertTriangle className="h-4 w-4 shrink-0 text-amber-500" />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
                     <span className="truncate text-sm font-medium">{g.title}</span>
                     <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">{g.stage}</span>
                   </div>
+                  <CompanyLabel companyId={g.companyId} className="block truncate text-xs text-muted-foreground" />
                   <div className="truncate text-xs text-muted-foreground">
                     {g.contactName ? `${g.contactName} · ` : ''}{g.ownerName || tr('Unassigned', 'غير مُسندة')}
                     {g.expectedRevenue ? ` · ${g.expectedRevenue.toLocaleString()}` : ''}
@@ -839,19 +938,26 @@ function TeamView({ companyId, tr, members, meId }: {
       </section>
 
       {reassignFrom && (
-        <BulkReassignDialog from={reassignFrom} tr={tr} companyId={companyId} members={members}
+        <BulkReassignDialog from={reassignFrom} tr={tr} membersOf={membersOf}
           onClose={() => setReassignFrom(null)} onDone={() => { setReassignFrom(null); load(); }} />
       )}
     </div>
   );
 }
 
-function BulkReassignDialog({ from, tr, companyId, members, onClose, onDone }: {
-  from: FollowupWorkloadRow; tr: (e: string, a: string) => string; companyId: string;
-  members: CompanyMember[]; onClose: () => void; onDone: () => void;
+function BulkReassignDialog({ from: merged, tr, membersOf, onClose, onDone }: {
+  from: MergedWorkloadRow; tr: (e: string, a: string) => string;
+  membersOf: (companyId: string) => CompanyMember[]; onClose: () => void; onDone: () => void;
 }) {
   const { toast } = useToast();
   const { language } = useI18n();
+  const { companyName } = useCompanyScope();
+  // Work moves inside one company, to that company's people: with load in
+  // several companies of a group, the dialog starts by asking which one.
+  const [companyId, setCompanyId] = React.useState(merged.parts[0]?.companyId ?? '');
+  const part = merged.parts.find((p) => p.companyId === companyId) ?? merged.parts[0];
+  const from: FollowupWorkloadRow = part?.row ?? merged;
+  const members = membersOf(companyId);
   const [onlyOverdue, setOnlyOverdue] = React.useState(from.overdue > 0);
   const [roundRobin, setRoundRobin] = React.useState(false);
   const [toUserId, setToUserId] = React.useState('');
@@ -883,6 +989,17 @@ function BulkReassignDialog({ from, tr, companyId, members, onClose, onDone }: {
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3 py-1">
+          {merged.parts.length > 1 && (
+            <div className="space-y-1">
+              <Label>{tr('Company', 'الشركة')}</Label>
+              <Select value={companyId} onValueChange={(v) => { setCompanyId(v); setToUserId(''); const p = merged.parts.find((x) => x.companyId === v); setOnlyOverdue((p?.row.overdue ?? 0) > 0); }}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {merged.parts.map((p) => <SelectItem key={p.companyId} value={p.companyId}>{companyName(p.companyId)} ({p.row.open})</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
           {from.overdue > 0 && (
             <label className="flex items-center gap-2 text-sm">
               <input type="checkbox" checked={onlyOverdue} onChange={(e) => setOnlyOverdue(e.target.checked)} />
@@ -913,26 +1030,51 @@ function BulkReassignDialog({ from, tr, companyId, members, onClose, onDone }: {
   );
 }
 
-function EmptyState({ tr, onNew }: { tr: (e: string, a: string) => string; onNew: () => void }) {
+function EmptyState({ tr, onNew }: { tr: (e: string, a: string) => string; onNew?: () => void }) {
   return (
     <div className="mt-10 flex flex-col items-center justify-center rounded-xl border border-dashed py-16 text-center">
       <div className="mb-3 inline-flex h-12 w-12 items-center justify-center rounded-full bg-green-100 dark:bg-green-500/15 text-green-700 dark:text-green-300"><CheckCircle2 className="h-6 w-6" /></div>
       <h3 className="text-lg font-semibold">{tr('Inbox zero — nice.', 'لا متابعات معلّقة — رائع.')}</h3>
       <p className="mt-1 max-w-sm text-sm text-muted-foreground">{tr('No open follow-ups match your filters. Every thread is handled.', 'لا توجد متابعات مفتوحة تطابق عوامل التصفية. كل خيط تمت معالجته.')}</p>
-      <Button className="mt-4" size="sm" onClick={onNew}><Plus className="me-1.5 h-4 w-4" />{tr('New follow-up', 'متابعة جديدة')}</Button>
+      {onNew && <Button className="mt-4" size="sm" onClick={onNew}><Plus className="me-1.5 h-4 w-4" />{tr('New follow-up', 'متابعة جديدة')}</Button>}
     </div>
   );
 }
 
 const TYPE_OPTIONS = ['Follow-up', 'Call', 'Email', 'Meeting', 'Task'];
 
+/** The new follow-up form for one company of a group: its own people and contacts. */
+function NewFollowupInCompany({ open, onOpenChange, companyId, tr, meId, onCreated }: {
+  open: boolean; onOpenChange: (o: boolean) => void; companyId: string;
+  tr: (e: string, a: string) => string; meId?: string; onCreated: () => void;
+}) {
+  const [members, setMembers] = React.useState<CompanyMember[]>([]);
+  const [contacts, setContacts] = React.useState<Contact[]>([]);
+  React.useEffect(() => {
+    let active = true;
+    void Promise.allSettled([getCompanyMembers(companyId), getContacts(companyId)]).then(([m, c]) => {
+      if (!active) return;
+      setMembers(m.status === 'fulfilled' ? m.value : []);
+      setContacts(c.status === 'fulfilled' ? c.value : []);
+    });
+    return () => { active = false; };
+  }, [companyId]);
+  if (!open) return null;
+  return (
+    <NewFollowupDialog open={open} onOpenChange={onOpenChange} tr={tr} companyId={companyId} forCompanyId={companyId}
+      members={members} contacts={contacts} meId={meId} onCreated={onCreated} />
+  );
+}
+
 export function NewFollowupDialog({
-  open, onOpenChange, tr, companyId, members, contacts, meId, onCreated, defaultContactId,
+  open, onOpenChange, tr, companyId, members, contacts, meId, onCreated, defaultContactId, forCompanyId,
 }: {
   open: boolean; onOpenChange: (o: boolean) => void; tr: (e: string, a: string) => string;
   companyId: string; members: CompanyMember[]; contacts: Array<Pick<Contact, 'id' | 'name'>>; meId?: string; onCreated: () => void;
   /** Pre-selects the contact (e.g. from a conversation). */
   defaultContactId?: string;
+  /** Names the company the follow-up goes to (created from a whole-group page). */
+  forCompanyId?: string;
 }) {
   const { toast } = useToast();
   const { language } = useI18n();
@@ -972,6 +1114,7 @@ export function NewFollowupDialog({
         <DialogHeader>
           <DialogTitle>{tr('New follow-up', 'متابعة جديدة')}</DialogTitle>
           <DialogDescription>{tr('Schedule the next touch. Assign it to a teammate to share the work.', 'جدوِل اللمسة التالية. أسندها إلى زميل لمشاركة العمل.')}</DialogDescription>
+          <ForCompanyLine companyId={forCompanyId} />
         </DialogHeader>
         <div className="grid gap-3 py-1 sm:grid-cols-2">
           <div className="space-y-1 sm:col-span-2">

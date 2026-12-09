@@ -58,6 +58,8 @@ export interface RouteContext {
   /** What a guest assignee is shown of a task. */
   showGuest: (task: Task) => Task;
   ensureClientBelongsToCompany: (clientId: string | undefined, companyId: string) => void;
+  /** A project's client: of its company, or of a company whose work lives in it. */
+  ensureWorkClient: (clientId: string | undefined, companyId: string) => void;
   parseInvoiceLineItems: (value: unknown) => InvoiceLineItem[];
   parseSalesOrderItems: (value: unknown) => SalesOrderLineItem[];
   ensureSalesItemsBelongToCompany: (items: SalesOrderLineItem[], companyId: string) => void;

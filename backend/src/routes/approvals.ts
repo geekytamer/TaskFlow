@@ -80,7 +80,7 @@ export function registerApprovalRoutes(app: Express, ctx: RouteContext, { docSum
     const owns: Partial<Record<ConditionField, (id: string) => boolean>> = {
       supplier: (id) => store.getSupplierById(id)?.companyId === companyId,
       client: (id) => store.getClientById(id)?.companyId === companyId,
-      project: (id) => store.getProjectById(id)?.companyId === companyId,
+      project: (id) => { const p = store.getProjectById(id); return Boolean(p && store.projectServes(p, companyId)); },
       leaveType: (id) => store.getLeaveTypeById(id)?.companyId === companyId,
       // Documents are made from the generic templates or the typed ones.
       template: (id) => (store.getDocumentTemplateById(id) ?? store.getInvoiceTemplateById(id))?.companyId === companyId,

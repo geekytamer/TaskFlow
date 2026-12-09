@@ -51,9 +51,11 @@ interface CreateInvoiceSheetProps {
     onInvoiceCreated: () => void;
     /** When set, the sheet edits this (Draft) invoice instead of creating one. */
     invoiceToEdit?: Invoice;
+    /** The template chosen before opening (on a group it decided the invoice's company). */
+    initialTemplateId?: string;
 }
 
-export function CreateInvoiceSheet({ children, open, onOpenChange, onInvoiceCreated, invoiceToEdit }: CreateInvoiceSheetProps) {
+export function CreateInvoiceSheet({ children, open, onOpenChange, onInvoiceCreated, invoiceToEdit, initialTemplateId }: CreateInvoiceSheetProps) {
   const { selectedCompany } = useCompany();
   const { toast } = useToast();
   const { t, language } = useI18n();
@@ -92,6 +94,11 @@ export function CreateInvoiceSheet({ children, open, onOpenChange, onInvoiceCrea
   const [editSeed, setEditSeed] = React.useState(0);
   const taskLinesSeededRef = React.useRef(false);
 
+  // On a group the template is chosen before the form opens (its company is where the invoice goes).
+  React.useEffect(() => {
+    if (!invoiceToEdit && initialTemplateId) setSelectedTemplateId(initialTemplateId);
+  }, [initialTemplateId, invoiceToEdit]);
+
   React.useEffect(() => {
     if (!open || !invoiceToEdit) return;
     taskLinesSeededRef.current = false;
@@ -127,7 +134,7 @@ export function CreateInvoiceSheet({ children, open, onOpenChange, onInvoiceCrea
         setSalesOrders(orderData.filter((order) =>
           (order.status === 'Confirmed' && !order.invoiceId)
           || (!!invoiceToEdit && order.invoiceId === invoiceToEdit.id)));
-        setSelectedTemplateId((current) => chooseTemplateId(templateData, current));
+        setSelectedTemplateId((current) => chooseTemplateId(templateData, current ?? initialTemplateId));
       } catch (error: any) {
         if (cancelled) return;
         setClients([]);

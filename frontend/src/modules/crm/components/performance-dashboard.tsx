@@ -7,6 +7,16 @@ import { Badge } from '@/components/ui/badge';
 import { useCompany } from '@/context/company-context';
 import { useI18n } from '@/context/i18n-context';
 import { useCompanyCurrency } from '@/lib/currency';
+import { useCompanyScope } from '@/context/company-scope-context';
+import { latest, type MissingCompany } from '@/lib/fan-out';
+import type { CurrencyTotal } from '@/lib/money-by-currency';
+import { useShowCompanyColumn } from '@/modules/groups/components/company-cell';
+import { CurrencyTotals } from '@/modules/groups/components/currency-totals';
+import { MissingCompanies } from '@/modules/groups/components/missing-companies';
+import { useAcross } from '@/modules/groups/hooks/use-across';
+import { useKnownCurrencyOf } from '@/modules/groups/hooks/use-currency-of';
+import { useModuleSkip } from '@/modules/groups/hooks/use-module-skip';
+import { mergePeople, mergeSummaries, rankByCount, rankByMoney, type PersonMoneyKey } from '../lib/pipeline-merge';
 import { SectionPageShell } from '@/modules/operations/components/section-page-shell';
 import { SectionEmptyState } from '@/modules/operations/components/section-empty-state';
 import { getCrmPerformance, getCrmDashboard, type EmployeePerformance, type CrmDashboardSummary } from '@/services/crmService';
@@ -63,33 +73,66 @@ function periodRange(preset: PeriodPreset): { from?: Date; to?: Date } {
   return {};
 }
 
+const MONEY_SORTS = new Set<SortKey>(['wonRevenue', 'openOpportunityValue', 'commissionApproved', 'collectedRevenue']);
+
+/**
+ * Sales performance. A group open whole shows one page: counts added across
+ * its companies, money one figure per currency, and one leaderboard row per
+ * person over every company they sell in.
+ */
 export function PerformanceDashboard() {
   const { selectedCompany } = useCompany();
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const { amount } = useCompanyCurrency();
+  const { inTree, companyName } = useCompanyScope();
+  const showCompanies = useShowCompanyColumn();
+  const across = useAcross();
+  const moduleSkip = useModuleSkip();
+  const knownCurrencyOf = useKnownCurrencyOf();
 
-  const [employees, setEmployees] = React.useState<EmployeePerformance[]>([]);
-  const [company, setCompany] = React.useState<CrmDashboardSummary | null>(null);
+  const [employees, setEmployees] = React.useState<Array<EmployeePerformance & { companyId: string }>>([]);
+  const [summaries, setSummaries] = React.useState<Array<CrmDashboardSummary & { companyId: string }>>([]);
+  const [missing, setMissing] = React.useState<MissingCompany[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [sortBy, setSortBy] = React.useState<SortKey>('wonRevenue');
   const [period, setPeriod] = React.useState<PeriodPreset>('all');
+  const company = inTree ? null : summaries[0] ?? null;
+  const tickets = React.useRef(latest());
 
   React.useEffect(() => {
     if (!selectedCompany) { setLoading(false); return; }
+    const ticket = tickets.current.next();
     setLoading(true);
     const range = periodRange(period);
+    // A group leaves out, without asking, companies where CRM is switched off.
+    const skip = inTree ? moduleSkip('crm') : undefined;
     Promise.allSettled([
-      getCrmPerformance(selectedCompany.id, range),
-      getCrmDashboard(selectedCompany.id),
+      across.read((id) => getCrmPerformance(id, range), skip),
+      across.read(async (id) => [await getCrmDashboard(id)], skip),
     ]).then((results) => {
-      if (results[0].status === 'fulfilled') setEmployees(results[0].value);
-      if (results[1].status === 'fulfilled') setCompany(results[1].value);
-    }).finally(() => setLoading(false));
-  }, [selectedCompany, period]);
+      if (!tickets.current.isCurrent(ticket)) return;
+      if (results[0].status === 'fulfilled') setEmployees(results[0].value.rows);
+      if (results[1].status === 'fulfilled') setSummaries(results[1].value.rows);
+      const seen = new Set<string>();
+      setMissing(results.flatMap((r) => (r.status === 'fulfilled' ? r.value.missing : []))
+        .filter((m) => !seen.has(m.companyId) && seen.add(m.companyId)));
+    }).finally(() => { if (tickets.current.isCurrent(ticket)) setLoading(false); });
+  }, [selectedCompany, period, inTree, moduleSkip, across.read]);
 
   const ranked = React.useMemo(() =>
     [...employees].sort((a, b) => b[sortBy] - a[sortBy]),
     [employees, sortBy]
+  );
+  // A group: one row per person; money ranked currency by currency, never added across currencies.
+  const group = inTree ? mergeSummaries(summaries, knownCurrencyOf) : null;
+  const people = React.useMemo(() => {
+    if (!inTree) return [];
+    const merged = mergePeople(employees, knownCurrencyOf);
+    if (MONEY_SORTS.has(sortBy)) return rankByMoney(merged, sortBy as PersonMoneyKey);
+    return rankByCount(merged, sortBy as 'wonDeals' | 'openLeads' | 'conversionRate');
+  }, [inTree, employees, knownCurrencyOf, sortBy]);
+  const totalsView = (totals: CurrencyTotal[], className?: string) => (
+    totals.length ? <span className={className}><CurrencyTotals totals={totals} /></span> : amount(0)
   );
 
   const SORT_OPTIONS: { key: SortKey; label: string }[] = [
@@ -114,12 +157,25 @@ export function PerformanceDashboard() {
   return (
     <SectionPageShell title={t('perf.title')} description={t('perf.description')}>
 
+      <MissingCompanies missing={missing} />
+
       {/* Company-level stats strip */}
       {loading ? (
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
           {[...Array(4)].map((_, i) => <Skeleton key={i} className="h-20" />)}
         </div>
-      ) : company && (
+      ) : group ? (summaries.length > 0 && (
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6" data-tutorial="perf-stats">
+          <StatCard label={t('perf.totalRevenue')} value={totalsView(group.money.wonRevenue)}
+            sub={`${group.counts.wonDeals} ${t('perf.dealsWon')}`} icon={DollarSign} color="bg-green-100 dark:bg-green-500/15 text-green-700 dark:text-green-300" />
+          <StatCard label={t('perf.openPipeline')} value={totalsView(group.money.openOpportunityValue)}
+            sub={`${group.counts.openOpportunities} ${t('perf.opportunities')}`} icon={TrendingUp} color="bg-blue-100 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300" />
+          <StatCard label={t('perf.openLeads')} value={group.counts.openLeads}
+            sub={`${group.counts.activeClients} ${t('perf.clients')}`} icon={Users} color="bg-purple-100 dark:bg-purple-500/15 text-purple-700 dark:text-purple-300" />
+          <StatCard label={t('perf.overdueFollowups')} value={group.counts.overdueFollowups}
+            sub={`${group.counts.openFollowups} ${t('perf.totalFollowups')}`} icon={AlertCircle} color="bg-red-100 dark:bg-red-500/15 text-red-700 dark:text-red-300" />
+        </div>
+      )) : company && (
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6" data-tutorial="perf-stats">
           <StatCard label={t('perf.totalRevenue')} value={amount(company.wonRevenue)}
             sub={`${company.wonDeals} ${t('perf.dealsWon')}`} icon={DollarSign} color="bg-green-100 dark:bg-green-500/15 text-green-700 dark:text-green-300" />
@@ -167,7 +223,64 @@ export function PerformanceDashboard() {
 
       {loading ? (
         <div className="space-y-2">{[...Array(4)].map((_, i) => <Skeleton key={i} className="h-14 w-full" />)}</div>
-      ) : ranked.length === 0 ? (
+      ) : inTree ? (people.length === 0 ? (
+        <SectionEmptyState title={t('perf.emptyTitle')} description={t('perf.emptyDescription')} />
+      ) : (
+        <div className="overflow-x-auto">
+        <Table data-tutorial="perf-leaderboard">
+          <TableHeader>
+            <TableRow>
+              <TableHead className="w-8">#</TableHead>
+              <TableHead>{t('perf.employee')}</TableHead>
+              <TableHead className="text-right">{t('perf.wonRevenue')}</TableHead>
+              <TableHead className="text-right">{t('perf.collected')}</TableHead>
+              <TableHead className="text-right">{t('perf.deals')}</TableHead>
+              <TableHead className="text-right">{t('perf.pipeline')}</TableHead>
+              <TableHead className="text-right">{t('perf.leads')}</TableHead>
+              <TableHead className="text-right">{t('perf.conversion')}</TableHead>
+              <TableHead className="text-right">{t('perf.followups')}</TableHead>
+              <TableHead className="text-right">{t('perf.commission')}</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {people.map((p, i) => (
+              <TableRow key={p.userId} className={i === 0 ? 'bg-yellow-50/40' : ''}>
+                <TableCell><RankBadge rank={i + 1} /></TableCell>
+                <TableCell>
+                  <div className="font-medium">{p.userName}</div>
+                  <div className="text-xs text-muted-foreground">{p.roles.join(' · ')}</div>
+                  {showCompanies && (
+                    <div className="text-xs text-muted-foreground">
+                      {p.companyIds.map((id) => companyName(id)).join(language === 'ar' ? '، ' : ', ')}
+                    </div>
+                  )}
+                </TableCell>
+                <TableCell className="text-right font-semibold text-green-700 dark:text-green-300">{totalsView(p.money.wonRevenue, 'inline-flex justify-end')}</TableCell>
+                <TableCell className="text-right font-medium text-emerald-700 dark:text-emerald-300">{totalsView(p.money.collectedRevenue, 'inline-flex justify-end')}</TableCell>
+                <TableCell className="text-right">
+                  <span className="text-green-700 dark:text-green-300 font-medium">{p.counts.wonDeals}W</span>
+                  {p.counts.lostDeals > 0 && <span className="text-red-500 text-xs ms-1">{p.counts.lostDeals}L</span>}
+                </TableCell>
+                <TableCell className="text-right text-sm">{totalsView(p.money.openOpportunityValue, 'inline-flex justify-end')}</TableCell>
+                <TableCell className="text-right text-sm">{p.counts.openLeads}</TableCell>
+                <TableCell className="text-right">
+                  <span className={`text-sm font-medium ${p.conversionRate >= 50 ? 'text-green-600 dark:text-green-400' : p.conversionRate >= 25 ? 'text-orange-500' : 'text-muted-foreground'}`}>
+                    {p.conversionRate}%
+                  </span>
+                </TableCell>
+                <TableCell className="text-right">
+                  <span className="text-sm">{p.counts.openFollowups}</span>
+                  {p.counts.overdueFollowups > 0 && (
+                    <Badge variant="destructive" className="ml-1 text-xs px-1 py-0">{p.counts.overdueFollowups} {t('perf.overdue')}</Badge>
+                  )}
+                </TableCell>
+                <TableCell className="text-right text-sm">{totalsView(p.money.commissionApproved, 'inline-flex justify-end')}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+        </div>
+      )) : ranked.length === 0 ? (
         <SectionEmptyState title={t('perf.emptyTitle')} description={t('perf.emptyDescription')} />
       ) : (
         <Table data-tutorial="perf-leaderboard">

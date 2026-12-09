@@ -1,8 +1,9 @@
 'use client';
 
 /**
- * Documents with a whole group open: one library over every company; templates
- * and created documents stay each company's own (its letterhead, its numbers).
+ * Documents with a whole group open: one library over every company and one
+ * template library (each template issued by one company: its letterhead, its
+ * numbers). Created documents stay each company's own.
  */
 import * as React from 'react';
 import { useConfirm } from '@/components/ui/confirm-dialog';
@@ -60,7 +61,8 @@ export function GroupDocuments() {
       </div>
       <TabsContent value="library"><Card><CardContent className="p-4 sm:p-6"><LibraryPanel /></CardContent></Card></TabsContent>
       <TabsContent value="papers"><Card><CardContent className="p-4 sm:p-6"><PapersPanel /></CardContent></Card></TabsContent>
-      <TabsContent value="templates"><PerCompany><Section part="templates" onComposing={onComposing} /></PerCompany></TabsContent>
+      {/* One library for the group: each template names its issuing company (phase 2, 2026-12-09). */}
+      <TabsContent value="templates"><DocumentsPanel part="templates" onComposing={onComposing} /></TabsContent>
       <TabsContent value="documents"><PerCompany><Section part="documents" onComposing={onComposing} /></PerCompany></TabsContent>
     </Tabs>
   );
