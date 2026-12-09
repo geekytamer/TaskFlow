@@ -278,6 +278,8 @@ const seedRecordPerResource = (store, company, userId) => {
   const deliverable = store.createCampaignDeliverable({ companyId: company, campaignId: campaign.id, title: 'Seed reel', status: 'Planned', fulfillment: 'Internal', cost: 1 });
   const campaignAssignment = store.createCampaignAssignment({ companyId: company, campaignId: campaign.id, contactId: contact.id, role: 'Influencer', agreedRate: null, status: 'Confirmed', notes: null });
   const campaignExpense = store.createCampaignExpense({ companyId: company, campaignId: campaign.id, description: 'Seed expense', amount: 1, status: 'Approved', billable: false });
+  store.agreements.create(company, campaign.id, contact.id);
+  const campaignAgreement = store.agreements.listForCampaign(campaign.id)[0];
   const vendorRequest = store.createVendorRequest({ companyId: company, name: 'Seed vendor', role: 'Influencer', status: 'New', requestedByUserId: userId, requestedByName: user.name });
   const contribution = store.db.prepare('SELECT id FROM contributions WHERE sourceId = ?').get(opp.id); // the owner's, made with the opportunity
   const commissionRule = store.createCommissionRule({ companyId: company, serviceType: '', role: 'Contributor', basis: 'Revenue', rateType: 'Percent', rate: 10 });
@@ -356,6 +358,7 @@ const seedRecordPerResource = (store, company, userId) => {
     opportunities: opp.id, proposals: proposal.id, 'vendor-requests': vendorRequest.id, contributions: contribution.id,
     contacts: contact.id, 'sub:roles': 'Client', 'sub:contacts': wsContact.id, campaigns: campaign.id,
     'campaign-deliverables': deliverable.id, 'campaign-assignments': campaignAssignment.id, 'campaign-expenses': campaignExpense.id,
+    'campaign-agreements': campaignAgreement.id,
     'discover-profiles': discoverProfile.id, 'custom-fields': customField.id, 'sub:members': userId,
     approvals: 'purchase_order', 'sub:approvals': 'po-1',
     'project-templates': projectTemplate.id,

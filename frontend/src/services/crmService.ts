@@ -1342,3 +1342,54 @@ export async function generateCampaignVendorBills(companyId: string, campaignId:
     body: JSON.stringify(deliverableId ? { deliverableId } : {}),
   });
 }
+
+/** An influencer agreement: their work on the campaign, their fee and the terms. Frozen once sent. */
+export type AgreementStatus = 'draft' | 'sent' | 'accepted' | 'declined';
+export interface CampaignAgreement {
+  id: string;
+  campaignId: string;
+  contactId: string;
+  status: AgreementStatus;
+  companyName: string;
+  influencerName: string;
+  handles: string[];
+  campaignName: string;
+  clientName?: string;
+  startDate?: string;
+  endDate?: string;
+  items: Array<{ title: string; platform?: string; dueDate?: string }>;
+  fee: number;
+  currency: string;
+  terms: string;
+  /** Terms written for this agreement only. */
+  ownTerms: boolean;
+  sentAt?: string;
+  acceptedAt?: string;
+  acceptedName?: string;
+  declinedAt?: string;
+  declineReason?: string;
+  /** The influencer's phone, for sending. */
+  phone?: string;
+}
+
+export async function getCampaignAgreements(campaignId: string): Promise<CampaignAgreement[]> {
+  return apiFetch<CampaignAgreement[]>(`/campaigns/${campaignId}/agreements`);
+}
+
+/** Empty terms go back to the company's default. */
+export async function updateAgreementTerms(id: string, terms: string): Promise<CampaignAgreement> {
+  return apiFetch<CampaignAgreement>(`/campaign-agreements/${id}`, { method: 'PUT', body: JSON.stringify({ terms }) });
+}
+
+export async function setAgreementStatus(id: string, status: AgreementStatus, extra: { name?: string; reason?: string } = {}): Promise<CampaignAgreement> {
+  return apiFetch<CampaignAgreement>(`/campaign-agreements/${id}/status`, { method: 'POST', body: JSON.stringify({ status, ...extra }) });
+}
+
+export async function getAgreementTerms(companyId: string): Promise<string> {
+  return (await apiFetch<{ terms: string }>(`/companies/${companyId}/agreement-terms`)).terms;
+}
+
+/** Empty text goes back to the built-in terms. */
+export async function saveAgreementTerms(companyId: string, terms: string): Promise<string> {
+  return (await apiFetch<{ terms: string }>(`/companies/${companyId}/agreement-terms`, { method: 'PUT', body: JSON.stringify({ terms }) })).terms;
+}

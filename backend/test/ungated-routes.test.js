@@ -19,6 +19,10 @@ const KNOWN_UNGATED = new Set([
     'GET /public/deliveries/:id',
     'GET /public/vendor-bills/:id',
     'GET /public/documents/:id',
+    // Influencer agreements by their unguessable share link: read, accept with a name, or decline (only while sent).
+    'GET /public/agreements/:id',
+    'POST /public/agreements/:id/accept',
+    'POST /public/agreements/:id/decline',
     'POST /auth/login',
     'POST /auth/logout',
     'GET /auth/me',

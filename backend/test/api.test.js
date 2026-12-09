@@ -1310,6 +1310,7 @@ test('health endpoint reports status and applied migrations', async () => {
     '186_deliverable_discount',
     '187_one_workplace',
     '188_campaign_outcome',
+    '189_campaign_agreements',
   ]);
 });
 

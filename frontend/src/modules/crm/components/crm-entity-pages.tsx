@@ -28,6 +28,7 @@ import { useCompanyCurrency } from '@/lib/currency';
 import { SectionEmptyState } from '@/modules/operations/components/section-empty-state';
 import { SectionPageShell } from '@/modules/operations/components/section-page-shell';
 import { CampaignPortalTab } from '@/modules/portal-access/components/campaign-portal-tab';
+import { CampaignAgreementsTab } from './campaign-agreements-tab';
 import { GamesLink } from '@/modules/games/components/games-link';
 import { useCanManagePortal } from '@/modules/portal-access/lib/use-can-manage-portal';
 import { getContacts, type Contact, type ContactRoleType } from '@/services/contactService';
@@ -1435,6 +1436,9 @@ function CampaignsWorkspace({ host }: { host?: CampaignHost }) {
                 <DollarSign className="h-3.5 w-3.5" /> {t('campaignsPage.tabExpenses')}
                 {expenses.length > 0 && <span className="ml-1 rounded-full bg-primary/10 text-primary px-1.5 py-0.5 text-[10px]">{expenses.length}</span>}
               </TabsTrigger>
+              <TabsTrigger value="agreements" className="gap-1.5">
+                <FileText className="h-3.5 w-3.5" /> {tr('Agreements', 'الاتفاقيات')}
+              </TabsTrigger>
               {canManagePortal && (
                 <TabsTrigger value="portal" className="gap-1.5">
                   <Users className="h-3.5 w-3.5" /> {t('campaignsPage.tabPortal', 'Portal')}
@@ -1622,6 +1626,9 @@ function CampaignsWorkspace({ host }: { host?: CampaignHost }) {
                   ))}
                 </div>
               </div>
+            </TabsContent>
+            <TabsContent value="agreements">
+              <CampaignAgreementsTab companyId={selectedCampaign.companyId} campaignId={selectedCampaign.id} canEdit />
             </TabsContent>
             {canManagePortal && selectedCompany && (
               <TabsContent value="portal">

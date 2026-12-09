@@ -4,7 +4,8 @@ import { greenApi, toChatId, GreenApiError } from '../services/greenApi';
 import { metaWhatsapp, CloudApiError, renderTemplate, verifyCloudSignature } from '../services/metaWhatsapp';
 import { conversationWindow, sendWhatsappMedia, sendWhatsappText, toSendError, WhatsappSendError } from '../services/whatsappSender';
 import { kindFromGreenType, MAX_MEDIA_BYTES, safeFileName } from '../services/whatsappKinds';
-import { invoicePdf, PdfUnavailableError, quotationPdf } from '../pdf/document-pdf';
+import { agreementPdf, agreementUrl, invoicePdf, PdfUnavailableError, quotationPdf } from '../pdf/document-pdf';
+import { agreementView, setAgreementStatus } from '../crm/agreements';
 import { afterInboundMessage, variablesFor } from '../services/whatsappCampaigns';
 import { whatsappReport } from '../services/whatsappReport';
 import type { WhatsAppCampaignVariable, ContactRoleType } from '../types';
@@ -462,7 +463,7 @@ export function registerWhatsappRoutes(app: Express, ctx: RouteContext, deps: { 
       const body = asRecord(req.body, 'body');
       const kind = optionalString(body.kind);
       const id = requiredString(body.id, 'id');
-      let doc: { number: string; contactId?: string; clientId?: string; language?: string; entityType: 'quotation' | 'invoice' };
+      let doc: { number: string; contactId?: string; clientId?: string; language?: string; entityType: 'quotation' | 'invoice' | 'campaign_agreement'; caption?: string };
       let render: () => Promise<{ pdf: Buffer; fileName: string; language: string }>;
       if (kind === 'quotation') {
         const quote = store.getQuotationById(id);
@@ -476,8 +477,21 @@ export function registerWhatsappRoutes(app: Express, ctx: RouteContext, deps: { 
         ctx.requirePermission(req, companyId, 'invoices.print', ['Admin', 'Manager', 'Accountant', 'Employee']);
         doc = { number: invoice.invoiceNumber, contactId: invoice.contactId, clientId: invoice.clientId, entityType: 'invoice' };
         render = () => invoicePdf(invoice, optionalString(body.language) || req.query.lang);
+      } else if (kind === 'agreement') {
+        const agreement = store.agreements.get(id);
+        if (!agreement || agreement.companyId !== companyId) throw new HttpError(404, 'Agreement not found.');
+        const view = agreementView(store, agreement);
+        const lang = optionalString(body.language) || 'ar';
+        const link = agreementUrl(agreement.id, lang);
+        doc = {
+          number: view.campaignName, contactId: agreement.contactId, language: lang, entityType: 'campaign_agreement',
+          caption: lang.startsWith('ar')
+            ? `مرحباً ${view.influencerName}، مرفق اتفاقية حملة «${view.campaignName}». للاطلاع والموافقة افتح الرابط:\n${link}`
+            : `Hello ${view.influencerName}, attached is the agreement for the campaign "${view.campaignName}". To read and accept it, open:\n${link}`,
+        };
+        render = () => agreementPdf(view, lang);
       } else {
-        throw new HttpError(400, 'kind must be quotation or invoice.');
+        throw new HttpError(400, 'kind must be quotation, invoice or agreement.');
       }
       // To whom: the phone given, else the document's contact, else its client.
       const contact = (doc.contactId && store.getContactById(doc.contactId)) || (doc.clientId && store.getContactById(doc.clientId)) || undefined;
@@ -485,7 +499,7 @@ export function registerWhatsappRoutes(app: Express, ctx: RouteContext, deps: { 
       if (!phone.replace(/\D/g, '')) throw new HttpError(400, 'This document has no contact phone. Enter a number to send to.');
       const chatId = toChatId(phone);
       const lang = doc.language || optionalString(body.language) || 'en';
-      const caption = optionalString(body.caption)
+      const caption = optionalString(body.caption) ?? doc.caption
         ?? (lang.startsWith('ar')
           ? `مرحباً، تجدون مرفقاً ${doc.entityType === 'quotation' ? 'عرض السعر' : 'الفاتورة'} رقم ${doc.number}.`
           : `Hello, please find attached ${doc.entityType} ${doc.number}.`);
@@ -522,14 +536,17 @@ export function registerWhatsappRoutes(app: Express, ctx: RouteContext, deps: { 
         const sent = await sendWhatsappMedia(store, companyId, phone, { data: file.pdf, fileName: file.fileName, mimeType: 'application/pdf', caption });
         const stored = store.createWhatsappMessage({ ...base, type: 'document', externalId: sent.idMessage, status: 'sent', sentAt: new Date() });
         store.touchWhatsappChat(companyId, chatId, { direction: 'outbound', actorUserId: req.user?.id });
+        // A draft agreement that went out is now sent: frozen as the influencer received it.
+        if (doc.entityType === 'campaign_agreement' && store.agreements.get(id)?.status === 'draft') setAgreementStatus(store, id, 'sent');
         store.createActivityEvent({
           companyId,
           actorUserId: req.user?.id,
           actorName: req.user?.name,
-          entityType: doc.entityType,
-          entityId: id,
+          // An agreement is logged on its campaign.
+          entityType: doc.entityType === 'campaign_agreement' ? 'campaign' : doc.entityType,
+          entityId: doc.entityType === 'campaign_agreement' ? store.agreements.get(id)!.campaignId : id,
           action: 'sent_whatsapp',
-          summary: `${doc.entityType === 'quotation' ? 'Quotation' : 'Invoice'} ${doc.number} sent by WhatsApp to +${chatId.replace(/@c\.us$/, '')}.`,
+          summary: `${doc.entityType === 'quotation' ? 'Quotation' : doc.entityType === 'invoice' ? 'Invoice' : 'Agreement for'} ${doc.number} sent by WhatsApp to +${chatId.replace(/@c\.us$/, '')}.`,
           metadata: { chatId, messageId: stored.id },
         });
         res.status(201).json(stored);

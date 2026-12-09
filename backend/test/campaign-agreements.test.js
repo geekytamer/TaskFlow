@@ -1,0 +1,154 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const request = require('supertest');
+
+const { createServer } = require('../dist/server');
+const { DataStore } = require('../dist/data/store');
+const { setGreenFetch } = require('../dist/services/greenApi');
+const { setDocumentPdfRenderer } = require('../dist/pdf/document-pdf');
+const { DEFAULT_AGREEMENT_TERMS } = require('../dist/crm/agreements');
+const { makeTmpDir } = require('./helpers/tmp');
+
+/**
+ * Influencer agreements: one per person on a campaign, ready to send. A draft
+ * follows the campaign; a sent agreement is frozen and the influencer accepts
+ * it from the share link. Browser and WhatsApp are faked.
+ */
+
+const quiet = { info() {}, warn() {}, error() {} };
+const FAKE_PDF = Buffer.from('%PDF-1.4 fake');
+
+const build = () => {
+  const dbPath = path.join(makeTmpDir('taskflow-agreements-'), 'taskflow.db');
+  const store = new DataStore({ dbPath, seedOnEmpty: false });
+  const company = store.createCompany({ name: 'Peak Media', website: '', address: '' });
+  const member = (name, role) => store.createUser({ name, email: `${name.toLowerCase()}@peak.test`, password: 'x', role, companyIds: [company.id], companyRoles: [{ companyId: company.id, role }] });
+  const ada = member('Ada', 'Admin');
+  const app = createServer({ store, dbPath, seedOnEmpty: false, allowSeedReset: false, logger: quiet }).listen(0);
+  app.unref();
+  const auth = { Authorization: `Bearer ${store.issueToken(ada.id)}` };
+  const client = store.createContact({ companyId: company.id, kind: 'Organization', name: 'FORD', roles: ['Client'] });
+  const khalifa = store.createContact({ companyId: company.id, name: 'Khalifa Al Balushi', phone: '+968 9111 1111', influencerHandle: 'https://instagram.com/k5_iii/' });
+  const sara = store.createContact({ companyId: company.id, name: 'Sara', phone: '+968 9222 2222' });
+  const campaign = store.createCrmCampaign({ companyId: company.id, name: 'Nizwa opening', contactId: client.id, status: 'Proposal' });
+  const add = (who, title, cost, extra = {}) => store.createCampaignDeliverable({
+    companyId: company.id, campaignId: campaign.id, title, platform: 'Instagram', price: cost * 2, cost,
+    fulfillment: 'External', vendorContactId: who.id, ...extra,
+  });
+  const reel = add(khalifa, 'Reel', 300, { dueDate: new Date('2026-12-20T00:00:00Z') });
+  const story = add(khalifa, 'Story', 100);
+  const saraReel = add(sara, 'Reel', 250);
+  return { app, store, company, ada, auth, client, khalifa, sara, campaign, reel, story, saraReel };
+};
+test.afterEach(() => { setGreenFetch(null); setDocumentPdfRenderer(null); });
+
+const list = async (ctx) => {
+  const res = await request(ctx.app).get(`/campaigns/${ctx.campaign.id}/agreements`).set(ctx.auth);
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  return res.body;
+};
+const of = (rows, who) => rows.find((a) => a.contactId === who.id);
+
+test('each influencer on a campaign has a ready agreement: their work, their fee, the terms', async () => {
+  const ctx = build();
+  const rows = await list(ctx);
+  assert.equal(rows.length, 2);
+  const k = of(rows, ctx.khalifa);
+  assert.equal(k.status, 'draft');
+  assert.equal(k.influencerName, 'Khalifa Al Balushi');
+  assert.deepEqual(k.handles, ['@k5_iii']);
+  assert.equal(k.campaignName, 'Nizwa opening');
+  assert.equal(k.clientName, 'FORD');
+  assert.deepEqual(k.items.map((i) => i.title).sort(), ['Reel', 'Story']);
+  assert.equal(k.fee, 400, 'the fee is what the influencer is paid (cost), not the client price');
+  assert.equal(k.terms, DEFAULT_AGREEMENT_TERMS);
+  assert.equal(of(rows, ctx.sara).fee, 250);
+  // Calling again never duplicates.
+  assert.equal((await list(ctx)).length, 2);
+});
+
+test('a draft follows the campaign; a cancelled or removed person loses only a draft', async () => {
+  const ctx = build();
+  await list(ctx);
+  ctx.store.updateCampaignDeliverable(ctx.story.id, { cost: 150 });
+  assert.equal(of(await list(ctx), ctx.khalifa).fee, 450);
+  ctx.store.updateCampaignDeliverable(ctx.saraReel.id, { status: 'Cancelled' });
+  assert.equal(of(await list(ctx), ctx.sara), undefined);
+});
+
+test('company terms and per-agreement terms; empty text goes back to the default', async () => {
+  const ctx = build();
+  const set = await request(ctx.app).put(`/companies/${ctx.company.id}/agreement-terms`).set(ctx.auth).send({ terms: 'Peak terms' });
+  assert.equal(set.body.terms, 'Peak terms');
+  const k = of(await list(ctx), ctx.khalifa);
+  assert.equal(k.terms, 'Peak terms');
+  const own = await request(ctx.app).put(`/campaign-agreements/${k.id}`).set(ctx.auth).send({ terms: 'Only for Khalifa' });
+  assert.deepEqual([own.body.terms, own.body.ownTerms], ['Only for Khalifa', true]);
+  const back = await request(ctx.app).put(`/campaign-agreements/${k.id}`).set(ctx.auth).send({ terms: '' });
+  assert.deepEqual([back.body.terms, back.body.ownTerms], ['Peak terms', false]);
+  await request(ctx.app).put(`/companies/${ctx.company.id}/agreement-terms`).set(ctx.auth).send({ terms: '' });
+  assert.equal(of(await list(ctx), ctx.khalifa).terms, DEFAULT_AGREEMENT_TERMS);
+});
+
+test('sending freezes the agreement; the influencer accepts it from the link with their name', async () => {
+  const ctx = build();
+  const k = of(await list(ctx), ctx.khalifa);
+  const closed = await request(ctx.app).post(`/public/agreements/${k.id}/accept`).send({ name: 'Khalifa' });
+  assert.equal(closed.status, 409, 'a draft is not open for a reply');
+  const sent = await request(ctx.app).post(`/campaign-agreements/${k.id}/status`).set(ctx.auth).send({ status: 'sent' });
+  assert.equal(sent.body.status, 'sent');
+  assert.ok(sent.body.sentAt);
+  // Later campaign changes do not touch what was sent, and the text cannot be edited.
+  ctx.store.updateCampaignDeliverable(ctx.reel.id, { cost: 999 });
+  assert.equal(of(await list(ctx), ctx.khalifa).fee, 400);
+  assert.equal((await request(ctx.app).put(`/campaign-agreements/${k.id}`).set(ctx.auth).send({ terms: 'x' })).status, 409);
+  const page = await request(ctx.app).get(`/public/agreements/${k.id}`);
+  assert.equal(page.status, 200);
+  assert.deepEqual([page.body.fee, page.body.influencerName, page.body.status], [400, 'Khalifa Al Balushi', 'sent']);
+  assert.equal(page.body.contactId, undefined, 'the public page carries no internal ids');
+  assert.equal((await request(ctx.app).post(`/public/agreements/${k.id}/accept`).send({ name: ' ' })).status, 400);
+  const ok = await request(ctx.app).post(`/public/agreements/${k.id}/accept`).send({ name: 'Khalifa Al Balushi' });
+  assert.equal(ok.status, 200);
+  assert.deepEqual([ok.body.status, ok.body.acceptedName], ['accepted', 'Khalifa Al Balushi']);
+  assert.ok(ok.body.acceptedAt);
+  assert.equal((await request(ctx.app).post(`/public/agreements/${k.id}/decline`).send({})).status, 409, 'one answer only');
+  // Back to draft follows the campaign again and clears the answer.
+  const draft = await request(ctx.app).post(`/campaign-agreements/${k.id}/status`).set(ctx.auth).send({ status: 'draft' });
+  assert.deepEqual([draft.body.status, draft.body.fee, draft.body.acceptedAt, draft.body.sentAt], ['draft', 1099, undefined, undefined]);
+});
+
+test('an influencer can decline with a reason; a sent agreement stays even if the person leaves', async () => {
+  const ctx = build();
+  const s = of(await list(ctx), ctx.sara);
+  await request(ctx.app).post(`/campaign-agreements/${s.id}/status`).set(ctx.auth).send({ status: 'sent' });
+  const no = await request(ctx.app).post(`/public/agreements/${s.id}/decline`).send({ reason: 'busy that week' });
+  assert.equal(no.body.status, 'declined');
+  ctx.store.updateCampaignDeliverable(ctx.saraReel.id, { status: 'Cancelled' });
+  const kept = of(await list(ctx), ctx.sara);
+  assert.deepEqual([kept.status, kept.declineReason], ['declined', 'busy that week']);
+  assert.equal((await request(ctx.app).get('/public/agreements/nope')).status, 404);
+});
+
+test('sending by WhatsApp: PDF of the agreement page plus the accept link, and the draft becomes sent', async () => {
+  const ctx = build();
+  ctx.store.upsertWhatsappInstance(ctx.company.id, { idInstance: '1101', apiToken: 'green-token' });
+  const rendered = [];
+  setDocumentPdfRenderer(async (opts) => { rendered.push(opts.url); return FAKE_PDF; });
+  const sentFiles = [];
+  setGreenFetch(async (url, init) => {
+    const fields = {};
+    for (const [k, v] of init.body.entries()) fields[k] = typeof v === 'string' ? v : { name: v.name };
+    sentFiles.push(fields);
+    return new Response(JSON.stringify({ idMessage: 'G-1' }), { status: 200 });
+  });
+  const k = of(await list(ctx), ctx.khalifa);
+  const res = await request(ctx.app).post(`/companies/${ctx.company.id}/whatsapp/send-document`).set(ctx.auth).send({ kind: 'agreement', id: k.id });
+  assert.equal(res.status, 201, JSON.stringify(res.body));
+  assert.match(rendered[0], new RegExp(`/agreement/${k.id}\\?lang=ar&print=1$`));
+  assert.equal(sentFiles[0].chatId, '96891111111@c.us', 'to the influencer');
+  assert.equal(sentFiles[0].fileName, 'Agreement-Khalifa-Al-Balushi.pdf');
+  assert.match(sentFiles[0].caption, new RegExp(`/agreement/${k.id}\\?lang=ar`));
+  assert.match(sentFiles[0].caption, /Nizwa opening/);
+  assert.equal(of(await list(ctx), ctx.khalifa).status, 'sent');
+});

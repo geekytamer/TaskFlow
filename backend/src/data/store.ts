@@ -39,6 +39,7 @@ import { ColdChainStore } from '../inventory/cold-chain';
 import { ShipmentStore } from '../logistics/shipments';
 import { ApprovalStore, levelsFor, type ApprovalFacts, type ApprovalLevel, type ApprovalDocType, type ApprovalHold, type HoldDocType } from '../approvals/approvals';
 import { attentionAlerts } from '../dashboard/attention';
+import { AgreementStore } from '../crm/agreements';
 import { ClientEmailStore } from '../finance/client-email';
 import { WorkspaceStore } from '../workspace/workspace-store';
 import { MediaKitStore } from '../workspace/media-kit';
@@ -785,6 +786,7 @@ export class DataStore {
   readonly shipments: ShipmentStore;
   readonly approvals: ApprovalStore;
   readonly clientEmail: ClientEmailStore;
+  readonly agreements: AgreementStore;
   readonly workspace: WorkspaceStore;
   readonly mediaKits: MediaKitStore;
   readonly push: PushStore;
@@ -883,6 +885,7 @@ export class DataStore {
       },
     };
     this.clientEmail = new ClientEmailStore(this.db);
+    this.agreements = new AgreementStore(this.db);
     this.workspace = new WorkspaceStore(this.db);
     this.mediaKits = new MediaKitStore(this.db);
     this.push = new PushStore(this.db);
@@ -6331,6 +6334,36 @@ export class DataStore {
           if (!cols.includes('wonAt')) this.db.exec('ALTER TABLE crm_campaigns ADD COLUMN wonAt TEXT;');
           if (!cols.includes('lostAt')) this.db.exec('ALTER TABLE crm_campaigns ADD COLUMN lostAt TEXT;');
           if (!cols.includes('lostReason')) this.db.exec('ALTER TABLE crm_campaigns ADD COLUMN lostReason TEXT;');
+        },
+      },
+      {
+        // Influencer agreements: one per person on a campaign, and the company's default terms.
+        id: '189_campaign_agreements',
+        run: () => {
+          this.db.exec(`
+            CREATE TABLE IF NOT EXISTS campaign_agreements (
+              id            TEXT PRIMARY KEY,
+              companyId     TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+              campaignId    TEXT NOT NULL REFERENCES crm_campaigns(id) ON DELETE CASCADE,
+              contactId     TEXT NOT NULL,
+              status        TEXT NOT NULL DEFAULT 'draft',
+              terms         TEXT,
+              snapshot      TEXT,
+              sentAt        TEXT,
+              acceptedAt    TEXT,
+              acceptedName  TEXT,
+              declinedAt    TEXT,
+              declineReason TEXT,
+              createdAt     TEXT NOT NULL,
+              updatedAt     TEXT NOT NULL,
+              UNIQUE (campaignId, contactId)
+            );
+            CREATE TABLE IF NOT EXISTS agreement_settings (
+              companyId TEXT PRIMARY KEY REFERENCES companies(id) ON DELETE CASCADE,
+              terms     TEXT,
+              updatedAt TEXT NOT NULL
+            );
+          `);
         },
       },
     ];

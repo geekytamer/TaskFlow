@@ -51,3 +51,14 @@ export async function invoicePdf(invoice: Invoice, asked?: unknown): Promise<{ p
   const url = `${appUrl()}/invoice/${invoice.id}${lang ? `?lang=${encodeURIComponent(lang)}` : ''}`;
   return { pdf: await print(url, pageOf(invoice.templateSnapshot)), fileName: `Invoice-${safe(invoice.invoiceNumber)}.pdf`, language: lang };
 }
+
+/** An influencer agreement prints from its share page, A4, in the language asked (Arabic by default). */
+export async function agreementPdf(agreement: { id: string; influencerName?: string }, asked?: unknown): Promise<{ pdf: Buffer; fileName: string; language: string }> {
+  const lang = cleanLang(asked) || 'ar';
+  const url = `${appUrl()}/agreement/${agreement.id}?lang=${encodeURIComponent(lang)}&print=1`;
+  const who = safe(agreement.influencerName || 'influencer');
+  return { pdf: await print(url, { format: 'A4', landscape: false }), fileName: `Agreement-${who}.pdf`, language: lang };
+}
+
+/** The link an influencer opens to read and accept their agreement. */
+export const agreementUrl = (id: string, lang = 'ar') => `${appUrl()}/agreement/${id}?lang=${encodeURIComponent(lang)}`;

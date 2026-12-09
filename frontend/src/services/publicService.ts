@@ -180,3 +180,38 @@ export async function getPublicInvoice(id: string): Promise<PublicInvoicePayload
     : undefined;
   return { invoice, template, company: data.company, client: data.client };
 }
+
+/** An influencer agreement as its share link shows it. */
+export interface PublicAgreement {
+  id: string;
+  status: 'draft' | 'sent' | 'accepted' | 'declined';
+  sentAt?: string;
+  acceptedAt?: string;
+  acceptedName?: string;
+  declinedAt?: string;
+  companyName: string;
+  influencerName: string;
+  handles: string[];
+  campaignName: string;
+  clientName?: string;
+  startDate?: string;
+  endDate?: string;
+  items: Array<{ title: string; platform?: string; dueDate?: string }>;
+  fee: number;
+  currency: string;
+  terms: string;
+  brand: { logoUrl: string | null; letterheadImageUrl: string | null; signatureUrl: string | null; stampUrl: string | null; accentColor: string | null };
+}
+
+const agreementCall = async (path: string, init?: RequestInit): Promise<PublicAgreement> => {
+  const res = await fetch(`${API_BASE}/public/agreements/${path}`, { cache: 'no-store', ...init, headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) } });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data?.message || (res.status === 404 ? 'Agreement not found.' : 'Something went wrong.'));
+  return data as PublicAgreement;
+};
+
+export const getPublicAgreement = (id: string) => agreementCall(encodeURIComponent(id));
+export const acceptPublicAgreement = (id: string, name: string) =>
+  agreementCall(`${encodeURIComponent(id)}/accept`, { method: 'POST', body: JSON.stringify({ name }) });
+export const declinePublicAgreement = (id: string, reason?: string) =>
+  agreementCall(`${encodeURIComponent(id)}/decline`, { method: 'POST', body: JSON.stringify({ reason }) });
