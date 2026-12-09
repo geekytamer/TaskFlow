@@ -200,6 +200,7 @@ export interface PublicAgreement {
   fee: number;
   currency: string;
   terms: string;
+  termsEn: string;
   brand: { logoUrl: string | null; letterheadImageUrl: string | null; signatureUrl: string | null; stampUrl: string | null; accentColor: string | null };
 }
 

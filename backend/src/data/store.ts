@@ -6366,6 +6366,16 @@ export class DataStore {
           `);
         },
       },
+      {
+        // Agreements print their terms in Arabic and English side by side.
+        id: '190_agreement_terms_en',
+        run: () => {
+          for (const table of ['campaign_agreements', 'agreement_settings']) {
+            const cols = (this.db.prepare(`PRAGMA table_info(${table})`).all() as any[]).map((c) => c.name);
+            if (!cols.includes('termsEn')) this.db.exec(`ALTER TABLE ${table} ADD COLUMN termsEn TEXT;`);
+          }
+        },
+      },
     ];
 
     migrations.forEach((migration) => {

@@ -11,7 +11,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { useI18n } from '@/context/i18n-context';
 import { useToast } from '@/hooks/use-toast';
 import {
-  getAgreementTerms, getCampaignAgreements, saveAgreementTerms, setAgreementStatus, updateAgreementTerms,
+  type AgreementTermsText, getAgreementTerms, getCampaignAgreements, saveAgreementTerms, setAgreementStatus, updateAgreementTerms,
   type AgreementStatus, type CampaignAgreement,
 } from '@/services/crmService';
 import { SendDocumentDialog } from '@/modules/whatsapp/components/send-document-dialog';
@@ -36,9 +36,10 @@ export function CampaignAgreementsTab({ companyId, campaignId, canEdit }: { comp
   const [busy, setBusy] = React.useState<string | null>(null);
   const [sending, setSending] = React.useState<CampaignAgreement | null>(null);
   const [editing, setEditing] = React.useState<CampaignAgreement | null>(null);
-  const [termsText, setTermsText] = React.useState('');
+  const EMPTY = { terms: '', termsEn: '' };
+  const [termsText, setTermsText] = React.useState<AgreementTermsText>(EMPTY);
   const [companyTermsOpen, setCompanyTermsOpen] = React.useState(false);
-  const [companyTerms, setCompanyTerms] = React.useState('');
+  const [companyTerms, setCompanyTerms] = React.useState<AgreementTermsText>(EMPTY);
 
   const load = React.useCallback(async () => {
     try {
@@ -84,7 +85,7 @@ export function CampaignAgreementsTab({ companyId, campaignId, canEdit }: { comp
     setCompanyTermsOpen(true);
     try { setCompanyTerms(await getAgreementTerms(companyId)); } catch { /* keeps what is typed */ }
   };
-  const saveCompanyTerms = async (text: string) => {
+  const saveCompanyTerms = async (text: AgreementTermsText) => {
     setBusy('company');
     try {
       setCompanyTerms(await saveAgreementTerms(companyId, text));
@@ -167,7 +168,7 @@ export function CampaignAgreementsTab({ companyId, campaignId, canEdit }: { comp
                       <Copy className="me-2 h-3.5 w-3.5" /> {tr('Copy link', 'نسخ الرابط')}
                     </DropdownMenuItem>
                     {a.status === 'draft' && (
-                      <DropdownMenuItem onClick={() => { setTermsText(a.ownTerms ? a.terms : ''); setEditing(a); }}>
+                      <DropdownMenuItem onClick={() => { setTermsText(a.ownTerms ? { terms: a.terms, termsEn: a.termsEn } : EMPTY); setEditing(a); }}>
                         <Pencil className="me-2 h-3.5 w-3.5" /> {tr('Terms for this agreement', 'شروط خاصة بهذه الاتفاقية')}
                       </DropdownMenuItem>
                     )}
@@ -219,17 +220,17 @@ export function CampaignAgreementsTab({ companyId, campaignId, canEdit }: { comp
       )}
 
       <Dialog open={!!editing} onOpenChange={(v) => { if (!v) setEditing(null); }}>
-        <DialogContent className="max-w-2xl">
+        <DialogContent className="max-w-4xl">
           <DialogHeader>
             <DialogTitle>{tr('Terms for this agreement', 'شروط خاصة بهذه الاتفاقية')}</DialogTitle>
             <DialogDescription>
               {tr('Only for this influencer. Leave it empty to use the general terms.', 'لهذا المؤثر فقط. اتركها فاضية لتُستخدم الشروط العامة.')}
             </DialogDescription>
           </DialogHeader>
-          <Textarea rows={14} value={termsText} onChange={(e) => setTermsText(e.target.value)} dir="auto" placeholder={editing?.terms} />
+          <TermsFields value={termsText} onChange={setTermsText} rows={11} placeholder={editing ? { terms: editing.terms, termsEn: editing.termsEn } : undefined} tr={tr} />
           <DialogFooter className="gap-2">
-            {!termsText && editing && (
-              <Button variant="outline" onClick={() => setTermsText(editing.terms)}>{tr('Start from the general terms', 'ابدأ من الشروط العامة')}</Button>
+            {!termsText.terms && !termsText.termsEn && editing && (
+              <Button variant="outline" onClick={() => setTermsText({ terms: editing.terms, termsEn: editing.termsEn })}>{tr('Start from the general terms', 'ابدأ من الشروط العامة')}</Button>
             )}
             <Button disabled={busy === editing?.id} onClick={() => void saveTerms()}>{tr('Save', 'حفظ')}</Button>
           </DialogFooter>
@@ -237,7 +238,7 @@ export function CampaignAgreementsTab({ companyId, campaignId, canEdit }: { comp
       </Dialog>
 
       <Dialog open={companyTermsOpen} onOpenChange={setCompanyTermsOpen}>
-        <DialogContent className="max-w-2xl">
+        <DialogContent className="max-w-4xl">
           <DialogHeader>
             <DialogTitle>{tr('General agreement terms', 'الشروط العامة للاتفاقيات')}</DialogTitle>
             <DialogDescription>
@@ -245,16 +246,35 @@ export function CampaignAgreementsTab({ companyId, campaignId, canEdit }: { comp
                 'تُستخدم في كل اتفاقية ما لها شروط خاصة. الاتفاقيات المُرسلة تبقى بالشروط اللي انرسلت فيها.')}
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-1">
-            <Label htmlFor="agreement-company-terms" className="sr-only">{tr('Terms', 'الشروط')}</Label>
-            <Textarea id="agreement-company-terms" rows={16} value={companyTerms} onChange={(e) => setCompanyTerms(e.target.value)} dir="auto" />
-          </div>
+          <TermsFields value={companyTerms} onChange={setCompanyTerms} rows={13} tr={tr} />
           <DialogFooter className="gap-2">
-            <Button variant="outline" disabled={busy === 'company'} onClick={() => void saveCompanyTerms('')}>{tr('Restore the standard terms', 'استرجاع الشروط الافتراضية')}</Button>
+            <Button variant="outline" disabled={busy === 'company'} onClick={() => void saveCompanyTerms(EMPTY)}>{tr('Restore the standard terms', 'استرجاع الشروط الافتراضية')}</Button>
             <Button disabled={busy === 'company'} onClick={() => void saveCompanyTerms(companyTerms)}>{tr('Save', 'حفظ')}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
+    </div>
+  );
+}
+
+/** The terms in both languages: the agreement prints them side by side. */
+function TermsFields({ value, onChange, rows, placeholder, tr }: {
+  value: AgreementTermsText;
+  onChange: (v: AgreementTermsText) => void;
+  rows: number;
+  placeholder?: AgreementTermsText;
+  tr: (en: string, ar: string) => string;
+}) {
+  return (
+    <div className="grid gap-3 md:grid-cols-2">
+      <div className="space-y-1">
+        <Label htmlFor="terms-ar">{tr('Arabic', 'العربية')}</Label>
+        <Textarea id="terms-ar" rows={rows} dir="rtl" value={value.terms} placeholder={placeholder?.terms} onChange={(e) => onChange({ ...value, terms: e.target.value })} />
+      </div>
+      <div className="space-y-1">
+        <Label htmlFor="terms-en">English</Label>
+        <Textarea id="terms-en" rows={rows} dir="ltr" value={value.termsEn} placeholder={placeholder?.termsEn} onChange={(e) => onChange({ ...value, termsEn: e.target.value })} />
+      </div>
     </div>
   );
 }

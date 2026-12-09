@@ -7,7 +7,7 @@ const { createServer } = require('../dist/server');
 const { DataStore } = require('../dist/data/store');
 const { setGreenFetch } = require('../dist/services/greenApi');
 const { setDocumentPdfRenderer } = require('../dist/pdf/document-pdf');
-const { DEFAULT_AGREEMENT_TERMS } = require('../dist/crm/agreements');
+const { DEFAULT_AGREEMENT_TERMS, DEFAULT_AGREEMENT_TERMS_EN } = require('../dist/crm/agreements');
 const { makeTmpDir } = require('./helpers/tmp');
 
 /**
@@ -63,6 +63,7 @@ test('each influencer on a campaign has a ready agreement: their work, their fee
   assert.deepEqual(k.items.map((i) => i.title).sort(), ['Reel', 'Story']);
   assert.equal(k.fee, 400, 'the fee is what the influencer is paid (cost), not the client price');
   assert.equal(k.terms, DEFAULT_AGREEMENT_TERMS);
+  assert.equal(k.termsEn, DEFAULT_AGREEMENT_TERMS_EN);
   assert.equal(of(rows, ctx.sara).fee, 250);
   // Calling again never duplicates.
   assert.equal((await list(ctx)).length, 2);
@@ -87,8 +88,17 @@ test('company terms and per-agreement terms; empty text goes back to the default
   assert.deepEqual([own.body.terms, own.body.ownTerms], ['Only for Khalifa', true]);
   const back = await request(ctx.app).put(`/campaign-agreements/${k.id}`).set(ctx.auth).send({ terms: '' });
   assert.deepEqual([back.body.terms, back.body.ownTerms], ['Peak terms', false]);
+  // English is set and falls back on its own; per-agreement English alone keeps the company's Arabic.
+  const en = await request(ctx.app).put(`/companies/${ctx.company.id}/agreement-terms`).set(ctx.auth).send({ terms: 'Peak terms', termsEn: 'Peak English' });
+  assert.deepEqual([en.body.terms, en.body.termsEn], ['Peak terms', 'Peak English']);
+  const ownEn = await request(ctx.app).put(`/campaign-agreements/${k.id}`).set(ctx.auth).send({ termsEn: 'Khalifa English' });
+  assert.deepEqual([ownEn.body.terms, ownEn.body.termsEn, ownEn.body.ownTerms], ['Peak terms', 'Khalifa English', true]);
+  const pub = await request(ctx.app).get(`/public/agreements/${k.id}`);
+  assert.equal(pub.body.termsEn, 'Khalifa English');
+  await request(ctx.app).put(`/campaign-agreements/${k.id}`).set(ctx.auth).send({});
   await request(ctx.app).put(`/companies/${ctx.company.id}/agreement-terms`).set(ctx.auth).send({ terms: '' });
-  assert.equal(of(await list(ctx), ctx.khalifa).terms, DEFAULT_AGREEMENT_TERMS);
+  const reset = of(await list(ctx), ctx.khalifa);
+  assert.deepEqual([reset.terms, reset.termsEn], [DEFAULT_AGREEMENT_TERMS, DEFAULT_AGREEMENT_TERMS_EN]);
 });
 
 test('sending freezes the agreement; the influencer accepts it from the link with their name', async () => {

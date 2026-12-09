@@ -1361,6 +1361,8 @@ export interface CampaignAgreement {
   fee: number;
   currency: string;
   terms: string;
+  /** English terms, printed beside the Arabic. */
+  termsEn: string;
   /** Terms written for this agreement only. */
   ownTerms: boolean;
   sentAt?: string;
@@ -1376,20 +1378,22 @@ export async function getCampaignAgreements(campaignId: string): Promise<Campaig
   return apiFetch<CampaignAgreement[]>(`/campaigns/${campaignId}/agreements`);
 }
 
-/** Empty terms go back to the company's default. */
-export async function updateAgreementTerms(id: string, terms: string): Promise<CampaignAgreement> {
-  return apiFetch<CampaignAgreement>(`/campaign-agreements/${id}`, { method: 'PUT', body: JSON.stringify({ terms }) });
+export interface AgreementTermsText { terms: string; termsEn: string }
+
+/** Empty text in a language goes back to the company's terms for that language. */
+export async function updateAgreementTerms(id: string, text: AgreementTermsText): Promise<CampaignAgreement> {
+  return apiFetch<CampaignAgreement>(`/campaign-agreements/${id}`, { method: 'PUT', body: JSON.stringify(text) });
 }
 
 export async function setAgreementStatus(id: string, status: AgreementStatus, extra: { name?: string; reason?: string } = {}): Promise<CampaignAgreement> {
   return apiFetch<CampaignAgreement>(`/campaign-agreements/${id}/status`, { method: 'POST', body: JSON.stringify({ status, ...extra }) });
 }
 
-export async function getAgreementTerms(companyId: string): Promise<string> {
-  return (await apiFetch<{ terms: string }>(`/companies/${companyId}/agreement-terms`)).terms;
+export async function getAgreementTerms(companyId: string): Promise<AgreementTermsText> {
+  return apiFetch<AgreementTermsText>(`/companies/${companyId}/agreement-terms`);
 }
 
-/** Empty text goes back to the built-in terms. */
-export async function saveAgreementTerms(companyId: string, terms: string): Promise<string> {
-  return (await apiFetch<{ terms: string }>(`/companies/${companyId}/agreement-terms`, { method: 'PUT', body: JSON.stringify({ terms }) })).terms;
+/** Empty text in a language goes back to the built-in terms for that language. */
+export async function saveAgreementTerms(companyId: string, text: AgreementTermsText): Promise<AgreementTermsText> {
+  return apiFetch<AgreementTermsText>(`/companies/${companyId}/agreement-terms`, { method: 'PUT', body: JSON.stringify(text) });
 }
