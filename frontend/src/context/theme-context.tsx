@@ -11,7 +11,7 @@ export const BRAND_CACHE_KEY = 'taskflow_brand';
 
 // Printable documents (invoices, quotations, delivery notes...) are paper:
 // they always render light, whatever the viewer picked for the app.
-const PAPER_ROUTES = ['/invoice/', '/quotation/', '/delivery/', '/vendor-bill/', '/document/', '/finance/'];
+const PAPER_ROUTES = ['/invoice/', '/quotation/', '/agreement/', '/delivery/', '/vendor-bill/', '/document/', '/finance/'];
 
 export function isPaperRoute(pathname: string | null | undefined) {
   return !!pathname && PAPER_ROUTES.some((p) => pathname.startsWith(p));

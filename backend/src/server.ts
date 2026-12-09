@@ -353,6 +353,7 @@ import { normalizeNiches } from './niches';
 import { subtreeIds, topOf } from './companies/tree';
 import { planGroupScope, SCOPE_ROLES, scopeGiven, type WorkScope } from './companies/work-scope';
 import { askedCompanyIds, groupDashboard, groupMyWork } from './authz/group-dashboard';
+import { agreementView, setAgreementStatus, syncCampaignAgreements } from './crm/agreements';
 const ledgerAccountTypes: LedgerAccountType[] = [
   'Asset',
   'Liability',
@@ -2424,6 +2425,56 @@ export function createServer(options: CreateServerOptions = {}) {
 
   // Public quotation (no auth), for the QR on a printed quotation. Only what
   // the client was sent: no opportunity, no internal ids beyond the record.
+  // An influencer agreement by its share link: read it, accept it with a name, or decline.
+  const publicAgreement = (id: string) => {
+    const agreement = store.agreements.get(id);
+    if (!agreement) throw new HttpError(404, 'Agreement not found.');
+    const templates = store.listInvoiceTemplates(agreement.companyId, 'invoice');
+    const brand = templates.find((t) => t.isDefault) || templates[0];
+    const company = store.getCompanyById(agreement.companyId);
+    const view = agreementView(store, agreement);
+    return {
+      id: view.id, status: view.status, sentAt: view.sentAt, acceptedAt: view.acceptedAt, acceptedName: view.acceptedName,
+      declinedAt: view.declinedAt,
+      companyName: view.companyName, influencerName: view.influencerName, handles: view.handles,
+      campaignName: view.campaignName, clientName: view.clientName, startDate: view.startDate, endDate: view.endDate,
+      items: view.items, fee: view.fee, currency: view.currency, terms: view.terms,
+      brand: {
+        logoUrl: brand?.logoUrl || company?.logoUrl || null,
+        letterheadImageUrl: brand?.letterheadImageUrl || null,
+        signatureUrl: brand?.signatureUrl || null,
+        stampUrl: brand?.stampUrl || null,
+        accentColor: brand?.accentColor || null,
+      },
+    };
+  };
+
+  app.get('/public/agreements/:id', handler((req, res) => { res.json(publicAgreement(req.params.id)); }));
+
+  app.post(
+    '/public/agreements/:id/accept',
+    handler((req, res) => {
+      const agreement = store.agreements.get(req.params.id);
+      if (!agreement) throw new HttpError(404, 'Agreement not found.');
+      if (agreement.status !== 'sent') throw new HttpError(409, 'This agreement is not open for a reply.');
+      const name = requiredString(asRecord(req.body, 'body').name, 'name', { min: 2 });
+      setAgreementStatus(store, agreement.id, 'accepted', { name: name.slice(0, 200) });
+      res.json(publicAgreement(agreement.id));
+    }),
+  );
+
+  app.post(
+    '/public/agreements/:id/decline',
+    handler((req, res) => {
+      const agreement = store.agreements.get(req.params.id);
+      if (!agreement) throw new HttpError(404, 'Agreement not found.');
+      if (agreement.status !== 'sent') throw new HttpError(409, 'This agreement is not open for a reply.');
+      const reason = optionalString(asRecord(req.body ?? {}, 'body').reason);
+      setAgreementStatus(store, agreement.id, 'declined', { reason: reason?.slice(0, 2000) });
+      res.json(publicAgreement(agreement.id));
+    }),
+  );
+
   app.get(
     '/public/quotations/:id',
     handler((req, res) => {
@@ -5702,6 +5753,76 @@ export function createServer(options: CreateServerOptions = {}) {
 		    }
 		    return campaign;
 		  };
+
+		  // Influencer agreements: one per person on the campaign, kept in line with it on every read.
+		  app.get(
+		    '/campaigns/:id/agreements',
+		    authMiddleware,
+		    handler((req, res) => {
+		      requireCampaignAccess(req, req.params.id, 'view');
+		      // The phone is for sending; the agreement itself never carries it.
+		      res.json(syncCampaignAgreements(store, req.params.id).map((a) => ({ ...a, phone: store.getContactById(a.contactId)?.phone })));
+		    }),
+		  );
+
+		  const agreementOr404 = (id: string) => {
+		    const agreement = store.agreements.get(id);
+		    if (!agreement) throw new HttpError(404, 'Agreement not found.');
+		    return agreement;
+		  };
+
+		  app.put(
+		    '/campaign-agreements/:id',
+		    authMiddleware,
+		    handler((req, res) => {
+		      const agreement = agreementOr404(req.params.id);
+		      requireCompanyRoles(req, agreement.companyId, ['Admin', 'Manager', 'Employee', 'Accountant']);
+		      requireCampaignAccess(req, agreement.campaignId, 'edit');
+		      if (agreement.status !== 'draft') throw new HttpError(409, 'This agreement was sent. Put it back to draft to change it.');
+		      const body = asRecord(req.body, 'body');
+		      // Empty text goes back to the company's default terms.
+		      const terms = body.terms == null ? '' : String(body.terms).slice(0, 20000);
+		      if (terms.trim()) store.agreements.update(agreement.id, { terms });
+		      else store.agreements.clearTerms(agreement.id);
+		      res.json(agreementView(store, store.agreements.get(agreement.id)!));
+		    }),
+		  );
+
+		  app.post(
+		    '/campaign-agreements/:id/status',
+		    authMiddleware,
+		    handler((req, res) => {
+		      const agreement = agreementOr404(req.params.id);
+		      requireCompanyRoles(req, agreement.companyId, ['Admin', 'Manager', 'Employee', 'Accountant']);
+		      requireCampaignAccess(req, agreement.campaignId, 'edit');
+		      const body = asRecord(req.body, 'body');
+		      const status = enumValue(body.status, 'status', ['draft', 'sent', 'accepted', 'declined'] as const);
+		      const view = withActor(req, () => setAgreementStatus(store, agreement.id, status, {
+		        name: optionalString(body.name), reason: optionalString(body.reason),
+		      }));
+		      res.json(view);
+		    }),
+		  );
+
+		  app.get(
+		    '/companies/:companyId/agreement-terms',
+		    authMiddleware,
+		    handler((req, res) => {
+		      requireCompanyRoles(req, req.params.companyId, ['Admin', 'Manager', 'Employee', 'Accountant']);
+		      res.json({ terms: store.agreements.defaultTerms(req.params.companyId) });
+		    }),
+		  );
+
+		  app.put(
+		    '/companies/:companyId/agreement-terms',
+		    authMiddleware,
+		    handler((req, res) => {
+		      requireCompanyRoles(req, req.params.companyId, ['Admin', 'Manager', 'Employee', 'Accountant']);
+		      const body = asRecord(req.body, 'body');
+		      store.agreements.setDefaultTerms(req.params.companyId, body.terms == null ? undefined : String(body.terms).slice(0, 20000));
+		      res.json({ terms: store.agreements.defaultTerms(req.params.companyId) });
+		    }),
+		  );
 
 		  app.get(
 		    '/campaigns/:id/deliverables',

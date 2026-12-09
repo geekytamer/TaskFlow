@@ -25,23 +25,28 @@ export function SendDocumentDialog({
   number,
   defaultPhone,
   documentLanguage,
+  defaultCaption: givenCaption,
+  onSent,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  kind: 'quotation' | 'invoice';
+  kind: 'quotation' | 'invoice' | 'agreement';
   id: string;
   number: string;
   defaultPhone?: string;
   documentLanguage?: string;
+  /** The message to start from, when the document needs its own (an agreement carries its link). */
+  defaultCaption?: string;
+  onSent?: () => void;
 }) {
   const { selectedCompany } = useCompany();
   const { language } = useI18n();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
   const { toast } = useToast();
   const lang = documentLanguage || language;
-  const defaultCaption = lang.startsWith('ar')
+  const defaultCaption = givenCaption ?? (lang.startsWith('ar')
     ? `مرحباً، تجدون مرفقاً ${kind === 'quotation' ? 'عرض السعر' : 'الفاتورة'} رقم ${number}.`
-    : `Hello, please find attached ${kind} ${number}.`;
+    : `Hello, please find attached ${kind} ${number}.`);
   const [phone, setPhone] = React.useState(defaultPhone ?? '');
   const [caption, setCaption] = React.useState(defaultCaption);
   const [sending, setSending] = React.useState(false);
@@ -63,6 +68,7 @@ export function SendDocumentDialog({
         description: tr('You will find it in the WhatsApp inbox.', 'تجده في صندوق واتساب.'),
       });
       onOpenChange(false);
+      onSent?.();
     } catch (error: any) {
       const windowClosed = isApiError(error) && (error.details as { code?: string } | undefined)?.code === 'windowClosed';
       toast({
