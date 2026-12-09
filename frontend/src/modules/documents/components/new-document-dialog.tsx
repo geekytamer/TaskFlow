@@ -17,7 +17,7 @@ import {
   STARTER_TEMPLATES, brandSource, starterTemplateInput, type StarterKey, type StarterLang,
 } from '@/modules/documents/starter-templates';
 import type { InvoiceTemplate } from '@/modules/finance/types';
-import { createInvoiceTemplate } from '@/services/financeService';
+import { createInvoiceTemplate, createWorkTemplate } from '@/services/financeService';
 
 const STARTER_ICONS: Record<StarterKey, React.ComponentType<{ className?: string }>> = {
   mou: Handshake,
@@ -65,7 +65,9 @@ export function NewDocumentDialog({
     if (!selectedCompany) return;
     setBusy(key);
     try {
-      const saved = await createInvoiceTemplate(selectedCompany.id, starterTemplateInput(key, lang, brandSource(templates)));
+      // A group with no register keeps its work templates through its own route.
+      const make = selectedCompany.isUmbrella ? createWorkTemplate : createInvoiceTemplate;
+      const saved = await make(selectedCompany.id, starterTemplateInput(key, lang, brandSource(templates)));
       onOpenChange(false);
       onPick(saved, true);
     } catch (error: any) {

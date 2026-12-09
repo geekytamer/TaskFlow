@@ -346,6 +346,8 @@ const seedRecordPerResource = (store, company, userId) => {
     shipments: shipment.id, rfqs: rfq.id, 'sub:quotes': rfq.quotes[0].id, 'purchase-requisitions': requisition.id,
     'stock-counts': stockCount.id, recipes: recipe.id, 'work-orders': workOrder.id, 'inventory-lots': lot.id,
     'document-templates': docTemplate.id, documents: document.id, 'record-attachments': attachment.id,
+    // Any template: the route asks its company's key before it looks at the kind (group work templates).
+    'work-templates': store.listInvoiceTemplates(company)[0].id,
     budgets: budget.id, 'vat-returns': vatReturn.id, expenses: expense.id, 'recurring-documents': recurring.id,
     'fixed-assets': asset.id, 'bank-statements': statement.id, 'sub:lines': statementLine.id, accounts: account.id,
     'journal-entries': journal.id, 'commission-rules': commissionRule.id, commissions: commissionId,

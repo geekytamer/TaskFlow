@@ -82,6 +82,7 @@ import {
   type InvoiceSectionKey,
   invoiceSectionKeys,
   templateDocTypes,
+  isLegalTemplateType,
   type InvoiceLineItem,
   type JournalEntryLine,
 	  type Project,
@@ -3087,6 +3088,39 @@ export function createServer(options: CreateServerOptions = {}) {
     res.end(pdf);
   }));
 
+  /** A new template's fields from a parsed payload, for its company. */
+  const templateInput = (companyId: string, payload: ReturnType<typeof parseInvoiceTemplatePayload>) => ({
+    companyId,
+    name: payload.name!,
+    docType: payload.docType ?? 'invoice',
+    layout: payload.layout!,
+    isDefault: payload.isDefault ?? false,
+    primaryColor: payload.primaryColor!,
+    accentColor: payload.accentColor!,
+    logoUrl: payload.logoUrl,
+    headerImageUrl: payload.headerImageUrl,
+    footerImageUrl: payload.footerImageUrl,
+    letterheadPdfUrl: payload.letterheadPdfUrl,
+    letterheadImageUrl: payload.letterheadImageUrl,
+    stampUrl: payload.stampUrl,
+    signatureUrl: payload.signatureUrl,
+    signatureLabel: payload.signatureLabel,
+    columns: payload.columns,
+    bankAccounts: payload.bankAccounts,
+    qrEnabled: payload.qrEnabled ?? true,
+    qrPosition: payload.qrPosition ?? 'center',
+    sectionBreaks: payload.sectionBreaks,
+    doc: payload.doc,
+    paymentInstructions: payload.paymentInstructions,
+    terms: payload.terms,
+    footerNote: payload.footerNote,
+    watermarkEnabled: payload.watermarkEnabled ?? false,
+    watermarkText: payload.watermarkText,
+    watermarkOpacity: payload.watermarkOpacity,
+    showCompanyAddress: payload.showCompanyAddress ?? true,
+    showTaxId: payload.showTaxId ?? true,
+  });
+
   app.get(
     '/companies/:companyId/invoice-templates',
     authMiddleware,
@@ -3109,37 +3143,7 @@ export function createServer(options: CreateServerOptions = {}) {
       const payload = parseInvoiceTemplatePayload(req.body);
       try {
         res.status(201).json(
-          store.createInvoiceTemplate({
-            companyId: req.params.companyId,
-            name: payload.name!,
-            docType: payload.docType ?? 'invoice',
-            layout: payload.layout!,
-            isDefault: payload.isDefault ?? false,
-            primaryColor: payload.primaryColor!,
-            accentColor: payload.accentColor!,
-            logoUrl: payload.logoUrl,
-            headerImageUrl: payload.headerImageUrl,
-            footerImageUrl: payload.footerImageUrl,
-            letterheadPdfUrl: payload.letterheadPdfUrl,
-            letterheadImageUrl: payload.letterheadImageUrl,
-            stampUrl: payload.stampUrl,
-            signatureUrl: payload.signatureUrl,
-            signatureLabel: payload.signatureLabel,
-            columns: payload.columns,
-            bankAccounts: payload.bankAccounts,
-            qrEnabled: payload.qrEnabled ?? true,
-            qrPosition: payload.qrPosition ?? 'center',
-            sectionBreaks: payload.sectionBreaks,
-            doc: payload.doc,
-            paymentInstructions: payload.paymentInstructions,
-            terms: payload.terms,
-            footerNote: payload.footerNote,
-            watermarkEnabled: payload.watermarkEnabled ?? false,
-            watermarkText: payload.watermarkText,
-            watermarkOpacity: payload.watermarkOpacity,
-            showCompanyAddress: payload.showCompanyAddress ?? true,
-            showTaxId: payload.showTaxId ?? true,
-          }),
+          store.createInvoiceTemplate(templateInput(req.params.companyId, payload)),
         );
       } catch (error: any) {
         throw new HttpError(400, error?.message || 'Could not create invoice template.');
@@ -3180,6 +3184,125 @@ export function createServer(options: CreateServerOptions = {}) {
       }
     }),
   );
+
+  // ─── Group template library (one workplace, phase 2) ─────────────────────
+  // A template's company is its issuing company. The library is the group's
+  // shared companies, read once; each company answers with its own rights.
+  // A group with no register (umbrella) holds only work templates, managed
+  // with documents.* there (its invoices.* writes are refused).
+  const TEMPLATE_USE_KEY: Record<TemplateDocType, string> = {
+    invoice: 'invoices.create', quote: 'sales.create', bill: 'vendor-bills.create', delivery: 'logistics.create',
+    letter: 'documents.create', memo: 'documents.create', certificate: 'documents.create', statement: 'documents.create', custom: 'documents.create',
+  };
+  const templateKeys = (companyId: string) => (store.isUmbrellaCompany(companyId)
+    ? { view: 'documents.view', edit: 'documents.edit' }
+    : { view: 'invoices.view', edit: 'invoices.edit' });
+  const reaches = (req: AuthedRequest, companyId: string) =>
+    Boolean(req.user?.isSuperAdmin) || accessibleCompanyIds(req.user!).includes(companyId);
+  const docTypeOf = (value: unknown): TemplateDocType => (
+    typeof value === 'string' && templateDocTypes.includes(value as TemplateDocType) ? value as TemplateDocType : 'invoice'
+  );
+
+  app.get('/companies/:companyId/template-library', authMiddleware, handler((req, res) => {
+    const { companyId } = req.params;
+    requireCompanyAccess(req, companyId);
+    const docType = docTypeOf(req.query.docType);
+    const legal = isLegalTemplateType(docType);
+    const templates: Array<Record<string, unknown>> = [];
+    const companies: Array<{ id: string; name: string; isGroup: boolean; canEdit: boolean }> = [];
+    const missing: string[] = [];
+    for (const id of store.templateLibraryCompanyIds(companyId)) {
+      const company = store.getCompanyById(id);
+      if (!company) continue;
+      const isGroup = Boolean(company.isUmbrella);
+      const keys = templateKeys(id);
+      if (!reaches(req, id) || !allowsKey(req, id, keys.view, companyManagementRoles)) {
+        missing.push(company.name);
+        continue;
+      }
+      const canEdit = allowsKey(req, id, keys.edit, companyManagementRoles);
+      // A legal kind is never issued by a group with no register.
+      companies.push({ id, name: company.name, isGroup, canEdit: canEdit && !(isGroup && legal) });
+      const canUse = !(isGroup && legal) && allowsKey(req, id, TEMPLATE_USE_KEY[docType], companyManagementRoles);
+      for (const t of store.listInvoiceTemplates(id, docType)) {
+        templates.push({
+          ...t,
+          issuingCompanyId: isGroup ? null : id,
+          issuingCompanyName: isGroup ? null : company.name,
+          canEdit, canUse,
+        });
+      }
+    }
+    res.json({ templates, companies, missing });
+  }));
+
+  /** A group template (no issuing company): only in a group with no register, only a work kind. */
+  const loadWorkTemplate = (req: AuthedRequest) => {
+    const existing = store.getInvoiceTemplateById(req.params.id);
+    if (!existing) throw new HttpError(404, 'Template not found.');
+    requireCompanyRoles(req, existing.companyId, companyManagementRoles);
+    if (!store.isUmbrellaCompany(existing.companyId)) {
+      throw new HttpError(400, 'This template belongs to a company: change it from that company’s templates.');
+    }
+    return existing;
+  };
+  const refuseLegalKind = (docType: TemplateDocType | undefined) => {
+    if (docType && isLegalTemplateType(docType)) {
+      throw new HttpError(400, 'This kind of document needs a company that issues it: choose one of the group’s companies.');
+    }
+  };
+
+  app.post('/companies/:companyId/work-templates', authMiddleware, handler((req, res) => {
+    const { companyId } = req.params;
+    requireCompanyRoles(req, companyId, companyManagementRoles);
+    if (!store.isUmbrellaCompany(companyId)) {
+      throw new HttpError(400, 'A company keeps its templates under its own templates.');
+    }
+    const payload = parseInvoiceTemplatePayload(req.body);
+    refuseLegalKind(payload.docType ?? 'invoice');
+    try {
+      res.status(201).json(withActor(req, () => store.createInvoiceTemplate(templateInput(companyId, payload))));
+    } catch (error: any) {
+      throw new HttpError(400, error?.message || 'Could not create the template.');
+    }
+  }));
+
+  app.put('/work-templates/:id', authMiddleware, handler((req, res) => {
+    loadWorkTemplate(req);
+    const payload = parseInvoiceTemplatePayload(req.body, { partial: true });
+    refuseLegalKind(payload.docType);
+    try {
+      res.json(store.updateInvoiceTemplate(req.params.id, payload));
+    } catch (error: any) {
+      throw new HttpError(400, error?.message || 'Could not update the template.');
+    }
+  }));
+
+  app.delete('/work-templates/:id', authMiddleware, handler((req, res) => {
+    loadWorkTemplate(req);
+    if (store.invoiceTemplateInUse(req.params.id)) {
+      throw new HttpError(400, 'Documents were made from this template, so it stays.');
+    }
+    store.deleteInvoiceTemplate(req.params.id);
+    res.json({ success: true });
+  }));
+
+  /** Another issuing company in the same library, while nothing was made from the template. */
+  app.put('/invoice-templates/:id/issuer', authMiddleware, handler((req, res) => {
+    const existing = store.getInvoiceTemplateById(req.params.id);
+    if (!existing) throw new HttpError(404, 'Template not found.');
+    const target = requiredString(asRecord(req.body, 'body').companyId, 'companyId');
+    requireCompanyAccess(req, existing.companyId);
+    if (!reaches(req, existing.companyId)) throw forbidden(existing.companyId, templateKeys(existing.companyId).edit);
+    requirePermission(req, existing.companyId, templateKeys(existing.companyId).edit, companyManagementRoles);
+    if (!store.getCompanyById(target)) throw new HttpError(404, 'Company not found.');
+    if (!store.templateLibraryCompanyIds(existing.companyId).includes(target)) {
+      throw new HttpError(400, 'That company is not in this template’s group.');
+    }
+    if (!reaches(req, target)) throw forbidden(target, templateKeys(target).edit);
+    requirePermission(req, target, templateKeys(target).edit, companyManagementRoles);
+    res.json(withActor(req, () => store.moveInvoiceTemplate(existing.id, target)));
+  }));
 
   app.get(
     '/positions',
