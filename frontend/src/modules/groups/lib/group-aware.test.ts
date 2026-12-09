@@ -4,7 +4,7 @@ import { closedSections, framePerCompany, sectionCompanies } from './group-aware
 
 test('pages that merge a whole group, settings and single records are not framed', () => {
   for (const path of ['/', '/tasks', '/projects', '/contacts', '/clients', '/suppliers', '/sales', '/purchases', '/purchases/requisitions', '/finance', '/approvals', '/crm/commissions', '/hr/leave',
-    '/hr/me', '/hr/employees', '/hr/attendance', '/hr/payroll', '/inventory/counts', '/warehouse', '/diagram', '/purchases/rfq', '/purchases/matching', '/shipments', '/manufacturing', '/crm/pipeline', '/crm/opportunities', '/crm/performance']) {
+    '/hr/me', '/hr/employees', '/hr/attendance', '/hr/payroll', '/inventory/counts', '/warehouse', '/diagram', '/purchases/rfq', '/purchases/matching', '/shipments', '/manufacturing', '/crm/pipeline', '/crm/opportunities', '/crm/performance', '/crm/followups', '/crm/campaigns', '/crm/vendor-requests']) {
     assert.equal(framePerCompany(path), false, path);
   }
   for (const path of ['/settings/people', '/admin', '/academy', '/projects/abc', '/contacts/abc', '/inventory/warehouses/w1',

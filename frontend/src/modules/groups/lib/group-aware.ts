@@ -25,7 +25,7 @@ export const GROUP_AWARE_PAGES: ReadonlySet<string> = new Set([
   '/diagram',
   // One list of every company's records, the company named on each row.
   '/purchases/rfq', '/purchases/matching', '/shipments', '/manufacturing',
-  '/crm/pipeline', '/crm/opportunities', '/crm/performance',
+  '/crm/pipeline', '/crm/opportunities', '/crm/performance', '/crm/followups', '/crm/campaigns', '/crm/vendor-requests',
 ]);
 
 /**
