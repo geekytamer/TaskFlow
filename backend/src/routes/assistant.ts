@@ -7,7 +7,7 @@ import type { RouteContext } from './context';
 import { handler, type AuthedRequest } from './shared';
 import { assistantOps, describeOp, matchOp, searchOps, type AssistantOp } from '../assistant/catalogue';
 import { runInSandbox, type SandboxHost } from '../assistant/sandbox';
-import { runAgent, systemPrompt, toolText, cleanReply, mentionsDocuments, type AgentMode } from '../assistant/agent';
+import { runAgent, STOPPED_REPLY, systemPrompt, toolText, cleanReply, mentionsDocuments, type AgentMode } from '../assistant/agent';
 import { modelConfigFromEnv, openAiChat, ModelUnavailableError, type ChatFn, type ChatMessage } from '../assistant/model';
 import { ROUTES } from '../authz/route-registry';
 import { checkBody, hintFor, ignoredFilters, recordsIn, shapeOf } from '../assistant/hints';
@@ -578,7 +578,9 @@ export function registerAssistantRoutes(app: Express, ctx: RouteContext, options
         if (outcome.ok && (outcome.value === null || outcome.value === undefined)) notes.push('The script returned nothing. Write top-level code (no wrapper function) and end with `return <value>`.');
         if (cards.length > cardsBefore) notes.push(`${cards.length - cardsBefore} record(s) shown to the person as cards; do not list them again in your answer.`);
         const fresh = proposed.slice(before).map((id) => store.getAssistantAction(id)?.summary).filter(Boolean);
-        if (fresh.length) notes.push(`NOT DONE YET — proposed for the person to confirm: ${fresh.join('; ')}. Tell them to confirm below; do not say it is done.${lang === 'ar' ? ' Answer in Arabic.' : ''}`);
+        if (fresh.length) notes.push(`NOT DONE YET — proposed for the person to confirm: ${fresh.join('; ')}. Tell them to confirm below; do not say it is done.`);
+        // The result is English JSON; without this a small model answers an Arabic question in English.
+        if (lang === 'ar') notes.push('Answer the person in Arabic.');
         return notes.length ? { ...outcome, logs: [...outcome.logs, ...notes] } : outcome;
       },
     };
@@ -598,11 +600,12 @@ export function registerAssistantRoutes(app: Express, ctx: RouteContext, options
       ...(lastAsked?.ui?.context ? { onScreen: lastAsked.ui.context } : {}),
       examples,
       aboutDocuments: mentionsDocuments(request),
+      lang,
     }, mode);
     let outcome;
     try {
       const thinking: ChatFn = (m, t, onDelta) => { step({ kind: 'thinking' }); return chat(m, t, onDelta); };
-      outcome = await runAgent(thinking, system, history, tools, 8, mode, { onReply: (text) => emit(requestId, user.id, { type: 'reply', text }) });
+      outcome = await runAgent(thinking, system, history, tools, 8, mode, { lang, onReply: (text) => emit(requestId, user.id, { type: 'reply', text }) });
     } catch (err) {
       // The turn is lost, so are the messages that would show its proposals: none may linger as pending.
       for (const id of proposed) store.decideAssistantAction(id, 'expired', null);
@@ -619,7 +622,7 @@ export function registerAssistantRoutes(app: Express, ctx: RouteContext, options
     const exampleCode = proposingCode ?? lastOkCode;
     // After a decision the turn only reports back: its code is not what the person asked for.
     const followUp = (thread.messages.at(-1) as StoredMessage | undefined)?.ui?.hidden === true;
-    if (exampleCode && request && !followUp && outcome.reply && !/^I stopped after too many steps/.test(outcome.reply)) {
+    if (exampleCode && request && !followUp && outcome.reply && !Object.values(STOPPED_REPLY).includes(outcome.reply as never)) {
       last.ui = { ...(last.ui ?? {}), example: { request: request.slice(0, 500), code: exampleCode, kind: proposingCode ? 'change' : 'read' } };
     }
     store.saveAssistantMessages(thread.id, [...thread.messages, ...added]);

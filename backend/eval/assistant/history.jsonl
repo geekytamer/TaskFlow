@@ -30,3 +30,4 @@
 {"at":"2026-11-05T23:12:42.776Z","model":"qwen3:8b","mode":"text","passed":39,"total":40,"score":97.5,"medianMs":5024,"failed":["stock-of/ar"],"filtered":false}
 {"at":"2026-11-05T23:17:19.369Z","model":"qwen3:8b","mode":"text","passed":38,"total":40,"score":95,"medianMs":5284,"failed":["due-this-week/ar","stock-of/ar"],"filtered":false}
 {"at":"2026-11-05T23:26:29.794Z","model":"qwen3:8b","mode":"text","passed":39,"total":40,"score":97.5,"medianMs":5138,"failed":["stock-of/ar"],"filtered":false}
+{"at":"2026-12-09T16:08:59.160Z","model":"qwen3:8b","mode":"text","passed":39,"total":40,"score":97.5,"medianMs":4526,"failed":["stock-of/ar"],"filtered":false}

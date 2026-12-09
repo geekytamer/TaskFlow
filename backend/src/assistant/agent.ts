@@ -44,6 +44,8 @@ export interface AgentContext {
   onScreen?: { path?: string; subject?: { kind: string; id: string; title: string } };
   /** The request is about a file or what a document says (see mentionsDocuments). */
   aboutDocuments?: boolean;
+  /** The language the person wrote in. */
+  lang?: 'ar' | 'en';
 }
 
 /**
@@ -199,7 +201,11 @@ function answerGate(onReply?: (textSoFar: string) => void): ((piece: string) => 
 export interface AgentHooks {
   /** The answer so far, as the model writes it (text mode). */
   onReply?(textSoFar: string): void;
+  /** The person's language, for the words this loop writes itself. */
+  lang?: 'ar' | 'en';
 }
+
+export const STOPPED_REPLY = { en: 'I stopped after too many steps. Try asking for a smaller piece.', ar: 'توقفت بعد خطوات كثيرة. جرّب تطلب جزءاً أصغر.' } as const;
 
 export async function runAgent(chat: ChatFn, system: string, history: ChatMessage[], tools: AgentTools, maxTurns = 8, mode: AgentMode = 'text', hooks: AgentHooks = {}): Promise<AgentOutcome> {
   const added: Stored[] = [];
@@ -259,7 +265,7 @@ export async function runAgent(chat: ChatFn, system: string, history: ChatMessag
       added.push({ role: 'tool', tool_call_id: call.id, content: result });
     }
   }
-  const reply = 'I stopped after too many steps. Try asking for a smaller piece.';
+  const reply = STOPPED_REPLY[hooks.lang ?? 'en'];
   added.push({ role: 'assistant', content: reply });
   return { added, reply };
 }
