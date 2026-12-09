@@ -169,6 +169,8 @@ export interface CrmCampaign {
   invoiceId?: string;
   /** The client invoice stays as agreed: sync is refused. */
   invoiceLocked?: boolean;
+  /** Amount off the client's total; one discount line on the campaign invoice. */
+  clientDiscount?: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -857,6 +859,7 @@ export async function createCampaign(companyId: string, input: {
   startDate?: Date;
   endDate?: Date;
   budget?: number;
+  clientDiscount?: number;
   visibility?: 'Public' | 'Private';
   notes?: string;
 }): Promise<CrmCampaign> {
@@ -880,6 +883,8 @@ export async function updateCampaign(id: string, input: Partial<{
   startDate: Date;
   endDate: Date;
   budget: number;
+  /** 0 removes the discount. */
+  clientDiscount: number;
   visibility: 'Public' | 'Private';
   notes: string;
 }>): Promise<CrmCampaign> {

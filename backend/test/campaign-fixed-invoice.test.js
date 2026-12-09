@@ -119,7 +119,7 @@ test('a replacement with no client price is not a line on a generated or synced 
   const s = setup();
   replacement(s);
   const synced = s.store.syncCampaignInvoice(s.co.id, s.campaign.id);
-  assert.deepEqual(synced.invoice.lineItems.map((l) => l.description), ['A']);
+  assert.deepEqual(synced.invoice.lineItems.map((l) => l.description), ['Influencer – A']);
   const c2 = s.store.createCrmCampaign({ companyId: s.co.id, name: 'Two', contactId: s.client.id });
   s.store.createCampaignDeliverable({ companyId: s.co.id, campaignId: c2.id, title: 'Priced stand-in', price: 200, replacesName: 'Huda' });
   s.store.createCampaignDeliverable({ companyId: s.co.id, campaignId: c2.id, title: 'Free stand-in', price: 0, replacesName: 'X' });

@@ -66,6 +66,8 @@ import {
   getCampaignHealth,
   type CampaignAssignment,
   type CampaignDeliverable,
+  type CampaignDeliverableStatus,
+  campaignDeliverableStatuses,
   type CampaignHealth,
   type CampaignIssue,
   type CampaignExpense,
@@ -95,6 +97,7 @@ import {
   Clock,
   AlertCircle,
   Pencil,
+  Undo2,
   RefreshCw,
   Lock,
   LockOpen,
@@ -501,11 +504,11 @@ export function CampaignsPage() {
   const [dialogOpen, setDialogOpen] = React.useState(false);
   const [submitting, setSubmitting] = React.useState(false);
   const [campaignForm, setCampaignForm] = React.useState({
-    name: '', contactId: '', opportunityId: '', startDate: '', endDate: '', budget: '',
+    name: '', contactId: '', opportunityId: '', startDate: '', endDate: '', budget: '', clientDiscount: '',
   });
   const [editingCampaignId, setEditingCampaignId] = React.useState<string | null>(null);
   const resetCampaignForm = () => {
-    setCampaignForm({ name: '', contactId: '', opportunityId: '', startDate: '', endDate: '', budget: '' });
+    setCampaignForm({ name: '', contactId: '', opportunityId: '', startDate: '', endDate: '', budget: '', clientDiscount: '' });
     setEditingCampaignId(null);
   };
   const openEditCampaign = (c: CrmCampaign) => {
@@ -517,16 +520,17 @@ export function CampaignsPage() {
       startDate: c.startDate ? new Date(c.startDate).toISOString().slice(0, 10) : '',
       endDate: c.endDate ? new Date(c.endDate).toISOString().slice(0, 10) : '',
       budget: c.budget != null ? String(c.budget) : '',
+      clientDiscount: c.clientDiscount ? String(c.clientDiscount) : '',
     });
     setDialogOpen(true);
   };
-  const [deliverableForm, setDeliverableForm] = React.useState({ title: '', platform: '', dueDate: '', price: '', cost: '', vendorContactId: '', fulfillment: 'Internal' as 'Internal' | 'External', replacesName: '' });
+  const [deliverableForm, setDeliverableForm] = React.useState({ title: '', platform: '', dueDate: '', price: '', cost: '', vendorContactId: '', fulfillment: 'Internal' as 'Internal' | 'External', replacesName: '', status: 'Planned' as CampaignDeliverableStatus });
   const [addingDeliverable, setAddingDeliverable] = React.useState(false);
   const [deliverableDialogOpen, setDeliverableDialogOpen] = React.useState(false);
   /** The deliverable the dialog is editing; null = adding a new one. */
   const [editingDeliverable, setEditingDeliverable] = React.useState<CampaignDeliverable | null>(null);
   const [billingDeliverableId, setBillingDeliverableId] = React.useState<string | null>(null);
-  const emptyDeliverableForm = { title: '', platform: '', dueDate: '', price: '', cost: '', vendorContactId: '', fulfillment: 'Internal' as 'Internal' | 'External', replacesName: '' };
+  const emptyDeliverableForm = { title: '', platform: '', dueDate: '', price: '', cost: '', vendorContactId: '', fulfillment: 'Internal' as 'Internal' | 'External', replacesName: '', status: 'Planned' as CampaignDeliverableStatus };
   const openAddDeliverable = () => {
     setEditingDeliverable(null);
     setDeliverableForm(emptyDeliverableForm);
@@ -543,6 +547,7 @@ export function CampaignsPage() {
       vendorContactId: item.vendorContactId || '',
       fulfillment: item.fulfillment === 'External' ? 'External' : 'Internal',
       replacesName: item.replacesName || '',
+      status: item.status,
     });
     setDeliverableDialogOpen(true);
   };
@@ -639,6 +644,8 @@ export function CampaignsPage() {
       startDate: campaignForm.startDate ? new Date(campaignForm.startDate) : undefined,
       endDate: campaignForm.endDate ? new Date(campaignForm.endDate) : undefined,
       budget: campaignForm.budget ? Number(campaignForm.budget) : undefined,
+      // Sent as 0 when emptied so an edit really removes it.
+      clientDiscount: campaignForm.clientDiscount ? Number(campaignForm.clientDiscount) : 0,
     };
     try {
       if (editingCampaignId) {
@@ -786,7 +793,7 @@ export function CampaignsPage() {
       case 'loss': return tr('A deliverable costs more than the client pays for it.', 'مخرج تكلفته أعلى مما يدفعه العميل.');
       case 'budgetGap': return fixed
         ? tr('Campaign budget differs from the fixed client invoice (before VAT).', 'ميزانية الحملة تختلف عن فاتورة العميل المثبتة (قبل الضريبة).')
-        : tr('Campaign budget differs from the sum of client prices.', 'ميزانية الحملة تختلف عن مجموع أسعار العميل.');
+        : tr('Campaign budget differs from the sum of client prices less the client discount.', 'ميزانية الحملة تختلف عن مجموع أسعار العميل بعد الخصم.');
     }
   };
   const ALL_CAMPAIGN_ISSUES: CampaignIssue[] = ['missingCost', 'unbilled', 'noInvoice', 'loss', 'budgetGap', 'noDeliverables'];
@@ -1247,10 +1254,16 @@ export function CampaignsPage() {
                               <BadgeDollarSign className="h-3 w-3" /> {tr('Create bill', 'إنشاء فاتورة')}
                             </Button>
                           )}
-                          {item.status !== 'Published' && (
+                          {item.status !== 'Published' ? (
                             <Button size="sm" variant="outline" className="h-6 text-xs"
                               onClick={async () => { await updateCampaignDeliverable(item.id, { status: 'Published', publishedAt: new Date() }); await loadExecution(selectedCampaign.id); }}>
                               {t('campaignsPage.actionPublish')}
+                            </Button>
+                          ) : (
+                            <Button size="sm" variant="outline" className="h-6 gap-1 text-xs"
+                              title={tr('Not published after all: back to Planned', 'لم يُنشر فعلاً: يرجع إلى مخطط')}
+                              onClick={async () => { await updateCampaignDeliverable(item.id, { status: 'Planned' }); await loadExecution(selectedCampaign.id); }}>
+                              <Undo2 className="h-3 w-3" /> {tr('Undo publish', 'تراجع عن النشر')}
                             </Button>
                           )}
                           <Button size="sm" variant="ghost" className="h-6 w-6 p-0 text-muted-foreground hover:text-foreground"
@@ -1433,6 +1446,14 @@ export function CampaignsPage() {
               <Label>{t('campaignsPage.fieldBudget')}</Label>
               <Input type="number" placeholder="0.00" value={campaignForm.budget} onChange={(e) => setCampaignForm((p) => ({ ...p, budget: e.target.value }))} />
             </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="campaign-client-discount">{tr('Client discount (optional)', 'خصم العميل (اختياري)')}</Label>
+              <Input id="campaign-client-discount" type="number" min="0" step="0.001" placeholder="0.00" value={campaignForm.clientDiscount}
+                onChange={(e) => setCampaignForm((p) => ({ ...p, clientDiscount: e.target.value }))} />
+              <p className="text-[11px] text-muted-foreground">
+                {tr('Taken off the total of client prices. The client invoice shows the total before discount, the discount, and the total after it.', 'يُخصم من مجموع أسعار العميل. فاتورة العميل تعرض المجموع قبل الخصم، ثم الخصم، ثم المجموع بعده.')}
+              </p>
+            </div>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => { resetCampaignForm(); setDialogOpen(false); }}>{t('common.cancel')}</Button>
@@ -1517,6 +1538,17 @@ export function CampaignsPage() {
               </div>
             )}
             <div className="space-y-1">
+              <Label className="text-xs text-muted-foreground">{tr('Status', 'الحالة')}</Label>
+              <Select value={deliverableForm.status} onValueChange={(v: CampaignDeliverableStatus) => setDeliverableForm((p) => ({ ...p, status: v }))}>
+                <SelectTrigger aria-label={tr('Status', 'الحالة')}><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {campaignDeliverableStatuses.map((s) => (
+                    <SelectItem key={s} value={s}>{campaignStatusLabel(s)}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1">
               <Label htmlFor="deliverable-replaces" className="text-xs text-muted-foreground">{tr('Replaces (optional)', 'بديل عن (اختياري)')}</Label>
               <Input id="deliverable-replaces" maxLength={120} value={deliverableForm.replacesName}
                 placeholder={tr('Name on the client invoice', 'الاسم الموجود في فاتورة العميل')}
@@ -1562,6 +1594,7 @@ export function CampaignsPage() {
                   fulfillment: deliverableForm.fulfillment,
                   vendorContactId: deliverableForm.fulfillment === 'External' ? (deliverableForm.vendorContactId || undefined) : undefined,
                   replacesName: deliverableForm.replacesName.trim() || undefined,
+                  status: deliverableForm.status,
                 };
                 if (editingDeliverable) {
                   // Emptied number fields are sent as 0 so they really clear.

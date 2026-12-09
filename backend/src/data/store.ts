@@ -27,6 +27,7 @@ import { InfluencerPortalStore } from '../portal/influencer-store';
 import { GamesStore } from '../games/games-store';
 import { RecurringStore } from '../finance/recurring';
 import { invoiceVat, VAT_TREATMENTS, vatBreakdown } from '../finance/vat';
+import { campaignLineDescription } from '../crm/campaign-lines';
 import { BankReconciliationStore } from '../finance/bank-reconciliation';
 import { FixedAssetStore } from '../finance/fixed-assets';
 import { buildWpsFile } from '../hr/wps';
@@ -6290,6 +6291,14 @@ export class DataStore {
         run: () => {
           const cols = (this.db.prepare('PRAGMA table_info(companies)').all() as any[]).map((c) => c.name);
           if (!cols.includes('keepsSeparate')) this.db.exec('ALTER TABLE companies ADD COLUMN keepsSeparate INTEGER NOT NULL DEFAULT 0;');
+        },
+      },
+      {
+        // Amount off a campaign's client total, printed as one discount line.
+        id: '185_campaign_client_discount',
+        run: () => {
+          const cols = (this.db.prepare('PRAGMA table_info(crm_campaigns)').all() as any[]).map((c) => c.name);
+          if (!cols.includes('clientDiscount')) this.db.exec('ALTER TABLE crm_campaigns ADD COLUMN clientDiscount REAL;');
         },
       },
     ];
@@ -13192,6 +13201,7 @@ export class DataStore {
 		      startDate: input.startDate ? new Date(input.startDate) : undefined,
 		      endDate: input.endDate ? new Date(input.endDate) : undefined,
 		      budget: input.budget === undefined ? undefined : Number(input.budget),
+		      clientDiscount: Number(input.clientDiscount) > 0 ? Number(input.clientDiscount) : undefined,
 		      visibility: input.visibility ?? 'Public',
 		      archivedAt: input.archivedAt ? new Date(input.archivedAt) : undefined,
 		      createdAt: input.createdAt ? new Date(input.createdAt) : now,
@@ -13201,10 +13211,10 @@ export class DataStore {
 		      .prepare(
 		        `INSERT INTO crm_campaigns
 		          (id, companyId, proposalId, opportunityId, contactId, projectId, name, status,
-		           startDate, endDate, budget, ownerUserId, ownerName, visibility, notes, archivedAt, createdAt, updatedAt)
-		         VALUES
+		           startDate, endDate, budget, ownerUserId, ownerName, visibility, notes, archivedAt, clientDiscount, createdAt, updatedAt)
+         VALUES
 		          (@id, @companyId, @proposalId, @opportunityId, @contactId, @projectId, @name, @status,
-		           @startDate, @endDate, @budget, @ownerUserId, @ownerName, @visibility, @notes, @archivedAt, @createdAt, @updatedAt)`,
+		           @startDate, @endDate, @budget, @ownerUserId, @ownerName, @visibility, @notes, @archivedAt, @clientDiscount, @createdAt, @updatedAt)`,
 		      )
 		      .run(this.serializeCrmCampaign(campaign));
 		    this.createActivityEvent({
@@ -13245,6 +13255,8 @@ export class DataStore {
 		      archivedAt: updates.archivedAt ? new Date(updates.archivedAt) : existing.archivedAt,
 		      invoiceId: updates.invoiceId === undefined ? existing.invoiceId : updates.invoiceId,
 		      invoiceLocked: updates.invoiceLocked === undefined ? existing.invoiceLocked : updates.invoiceLocked,
+		      // Absent: unchanged. Zero or empty: no discount.
+		      clientDiscount: updates.clientDiscount === undefined ? existing.clientDiscount : (Number(updates.clientDiscount) > 0 ? Number(updates.clientDiscount) : undefined),
 		      updatedAt: new Date(),
 		    };
 		    this.db
@@ -13252,7 +13264,7 @@ export class DataStore {
 		        `UPDATE crm_campaigns SET proposalId=@proposalId, opportunityId=@opportunityId, projectId=@projectId,
 		         contactId=@contactId, name=@name, status=@status, startDate=@startDate, endDate=@endDate, budget=@budget,
 		         ownerUserId=@ownerUserId, ownerName=@ownerName, visibility=@visibility, notes=@notes,
-		         archivedAt=@archivedAt, invoiceId=@invoiceId, invoiceLocked=@invoiceLocked, updatedAt=@updatedAt WHERE id=@id`,
+		         archivedAt=@archivedAt, invoiceId=@invoiceId, invoiceLocked=@invoiceLocked, clientDiscount=@clientDiscount, updatedAt=@updatedAt WHERE id=@id`,
 		      )
 		      .run(this.serializeCrmCampaign(campaign));
 		    const result = this.getCrmCampaignById(id);
@@ -13441,7 +13453,10 @@ export class DataStore {
 		      vendorBillId: updates.vendorBillId === undefined ? existing.vendorBillId : updates.vendorBillId,
 		      // Absent: unchanged. Emptied: removed.
 		      replacesName: updates.replacesName === undefined ? existing.replacesName : updates.replacesName || undefined,
-		      publishedAt: updates.publishedAt === undefined ? existing.publishedAt : updates.publishedAt ? new Date(updates.publishedAt) : undefined,
+		      // Moved back from Published (undo): it was not published after all.
+		      publishedAt: updates.status !== undefined && updates.status !== 'Published' && updates.publishedAt === undefined
+		        ? undefined
+		        : updates.publishedAt === undefined ? existing.publishedAt : updates.publishedAt ? new Date(updates.publishedAt) : undefined,
 		      notes: updates.notes === undefined ? existing.notes : updates.notes,
 		      updatedAt: new Date(),
 		    };
@@ -13559,7 +13574,7 @@ export class DataStore {
       // A fixed invoice is what the client pays, whoever ended up filming.
       const revenue = round(fixed
         ? this.campaignInvoicedNet(campaign)
-        : ds.reduce((a, d) => a + (d.price ?? 0), 0));
+        : ds.reduce((a, d) => a + (d.price ?? 0), 0) - (campaign.clientDiscount ?? 0));
 		      const cost = round(ds.reduce((a, d) => a + (d.cost ?? 0), 0));
 		      const expenses = round(this.listCampaignExpenses(campaign.id)
 		        .filter((e) => e.status !== 'Rejected')
@@ -22601,19 +22616,40 @@ export class DataStore {
   }
 
   /**
-   * One line per deliverable. Someone who stood in without a client price is
-   * already covered by the line of the person they replaced.
+   * One line per deliverable, named after who delivers it (the influencer).
+   * Someone who stood in without a client price is already covered by the line
+   * of the person they replaced. The campaign's client discount comes off as a
+   * line discount (invoices hold no negative lines), largest price first, so
+   * the document prints before discount, discount and after discount.
    */
-  private campaignInvoiceLines(campaignId: string) {
-    return this.listCampaignDeliverables(campaignId)
+  private campaignInvoiceLines(campaignId: string): Invoice['lineItems'] {
+    const campaign = this.getCrmCampaignById(campaignId);
+    const lines: Invoice['lineItems'] = this.listCampaignDeliverables(campaignId)
       .filter((d) => !(d.replacesName && !((d.price ?? 0) > 0)))
       .map((d) => ({
         itemType: 'Manual' as const,
-        description: d.title,
+        description: campaignLineDescription(d.title, this.campaignDeliverablePerson(d), d.platform),
         quantity: 1,
         unitPrice: d.price || 0,
         amount: d.price || 0,
       }));
+    let left = Math.round((campaign?.clientDiscount ?? 0) * 1000) / 1000;
+    const byPrice = lines.map((_, i) => i).sort((a, b) => lines[b].unitPrice - lines[a].unitPrice);
+    for (const i of byPrice) {
+      if (!(left > 0)) break;
+      const off = Math.min(left, lines[i].unitPrice);
+      if (!(off > 0)) continue;
+      lines[i] = { ...lines[i], discount: off, discountType: 'amount', amount: Math.round((lines[i].unitPrice - off) * 1000) / 1000 };
+      left = Math.round((left - off) * 1000) / 1000;
+    }
+    return lines;
+  }
+
+  /** Who delivers a deliverable: the vendor (influencer) when external, else its contact. */
+  private campaignDeliverablePerson(d: CampaignDeliverable): string | undefined {
+    const id = (d.fulfillment ?? 'Internal') === 'External' ? d.vendorContactId : d.contactId;
+    const contact = id ? this.getContactById(id) : undefined;
+    return contact?.name?.trim() || undefined;
   }
 
   /** Fix the campaign's client invoice as it is, or free it again. */
@@ -26215,6 +26251,7 @@ export class DataStore {
 		      archivedAt: campaign.archivedAt ? campaign.archivedAt.toISOString() : null,
 		      invoiceId: campaign.invoiceId ?? null,
 		      invoiceLocked: campaign.invoiceLocked ? 1 : 0,
+		      clientDiscount: campaign.clientDiscount ?? null,
 		      createdAt: campaign.createdAt.toISOString(),
 		      updatedAt: campaign.updatedAt.toISOString(),
 		    };
@@ -26240,6 +26277,7 @@ export class DataStore {
 		      archivedAt: row.archivedAt ? new Date(row.archivedAt) : undefined,
 		      invoiceId: row.invoiceId ?? undefined,
 		      invoiceLocked: Boolean(row.invoiceLocked),
+		      clientDiscount: row.clientDiscount == null ? undefined : Number(row.clientDiscount),
 		      createdAt: new Date(row.createdAt),
 		      updatedAt: new Date(row.updatedAt),
 		    };
