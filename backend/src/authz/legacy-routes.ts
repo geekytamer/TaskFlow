@@ -126,6 +126,7 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, RoutePermission>> = {
   'GET /companies/:companyId/clients/:clientId/tasks': { module: 'contacts', action: 'read' },
   'GET /companies/:companyId/contacts': { module: 'contacts', action: 'read' },
   'GET /companies/:companyId/contacts/export': { module: 'contacts', action: 'read' },
+  'GET /companies/:companyId/contact-book/duplicates': { module: 'contacts', action: 'read' },
   'GET /companies/:companyId/influencers/export': { module: 'contacts', action: 'read' },
   'GET /contacts/:id/summary': { module: 'contacts', action: 'read' },
   'GET /contacts/:id': { module: 'contacts', action: 'contacts.read' },

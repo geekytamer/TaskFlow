@@ -143,7 +143,7 @@ export function registerQuotationRoutes(app: Express, ctx: RouteContext): void {
       }
       if (contactId) {
         const contact = store.getContactById(contactId);
-        if (!contact || contact.companyId !== companyId) throw new HttpError(400, 'Contact does not belong to this company.');
+        if (!contact || !store.sameContactBook(contact.companyId, companyId)) throw new HttpError(400, 'Contact does not belong to this company.');
         clientId = clientId ?? store.getClientById(contactId)?.id ?? contactId;
       }
       if (!clientId) throw new HttpError(400, 'Choose the client this quotation is for.');
@@ -231,7 +231,7 @@ export function registerQuotationRoutes(app: Express, ctx: RouteContext): void {
       const contactId = body.contactId !== undefined ? optionalString(body.contactId) ?? null : undefined;
       if (contactId) {
         const contact = store.getContactById(contactId);
-        if (!contact || contact.companyId !== existing.companyId) throw new HttpError(400, 'Contact does not belong to this company.');
+        if (!contact || !store.sameContactBook(contact.companyId, existing.companyId)) throw new HttpError(400, 'Contact does not belong to this company.');
       }
       const templateId = body.templateId !== undefined ? optionalString(body.templateId) ?? null : undefined;
       ensureQuoteTemplate(templateId ?? undefined, existing.companyId);

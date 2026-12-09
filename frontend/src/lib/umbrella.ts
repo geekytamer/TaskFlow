@@ -3,7 +3,8 @@
  * its own"): nothing legal is made in it. Mirrors the server's list in
  * backend/src/companies/umbrella.ts.
  */
-const LEGAL_MODULES = ['campaigns', 'commissions', 'contacts', 'crm', 'finance', 'hr', 'influencers', 'inventory', 'invoices', 'logistics', 'manufacturing', 'payroll', 'purchasing', 'quality', 'sales', 'vendor-bills'];
+// Contacts are not here: the group owns one contact book for its companies (lib/contact-book.ts).
+const LEGAL_MODULES = ['campaigns', 'commissions', 'crm', 'finance', 'hr', 'influencers', 'inventory', 'invoices', 'logistics', 'manufacturing', 'payroll', 'purchasing', 'quality', 'sales', 'vendor-bills'];
 
 export function writesLegalRecord(permission: string): boolean {
   return Boolean(permission) && LEGAL_MODULES.includes(permission.split('.')[0]);

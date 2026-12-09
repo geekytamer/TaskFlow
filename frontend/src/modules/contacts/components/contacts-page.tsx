@@ -3,6 +3,8 @@
 import { displayName } from '@/lib/display-name';
 import { useCompanyScope } from '@/context/company-scope-context';
 import { fanOut, type MissingCompany } from '@/lib/fan-out';
+import { bookCount, bookOwnerOf, oncePerContact, sharesGroupBook } from '@/lib/contact-book';
+import { BookDuplicates } from './book-duplicates';
 import { LinkMenuItems, LinkedCompanies, useFolded } from '@/modules/groups/components/linked-records';
 import { MissingCompanies } from '@/modules/groups/components/missing-companies';
 import { CreateTargetSelect, useCreateTarget } from '@/modules/groups/components/company-picker';
@@ -119,7 +121,7 @@ const PRIORITY_COLORS: Record<ContactPriority, string> = {
 
 
 export function ContactsPage() {
-  const { selectedCompany, currentUser } = useCompany();
+  const { selectedCompany, currentUser, companies } = useCompany();
   const { t, language } = useI18n();
   // Rate cards are a sensitive field: no input without edit, "Hidden" without view.
   const { can, field } = usePermissions();
@@ -153,6 +155,12 @@ export function ContactsPage() {
   const scopeKey = companyIds.join(',');
   const [missing, setMissing] = React.useState<MissingCompany[]>([]);
   const createTarget = useCreateTarget('contacts.create');
+  // A group's companies share one contact book: a new contact goes to the book, nobody picks a company.
+  const oneBook = bookCount(companies, createTarget.choices) <= 1;
+  const sameBook = (a: string, b: string) => bookOwnerOf(companies, a) === bookOwnerOf(companies, b);
+  // A contact kept by a group's book is every company's already: nothing to copy or link.
+  const inGroupBook = (companyId: string) => sharesGroupBook(companies, companyId);
+  const bookAskIn = createTarget.choices[0] ?? selectedCompany?.id ?? '';
 
   // People to own a contact, per company: an owner comes from the contact's own company.
   const [usersByCompany, setUsersByCompany] = React.useState<Record<string, UserType[]>>({});
@@ -189,7 +197,8 @@ export function ContactsPage() {
       setLoading(true);
       try {
         const data = await fanOut(scopeKey.split(','), (id) => getContacts(id));
-        if (!cancelled) { setContacts(data.rows); setMissing(data.missing); }
+        // Every company of a group's book answers with the same contacts: each once.
+        if (!cancelled) { setContacts(oncePerContact(data.rows)); setMissing(data.missing); }
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -201,7 +210,7 @@ export function ContactsPage() {
   const reloadContacts = React.useCallback(async () => {
     if (!scopeKey) return;
     const data = await fanOut(scopeKey.split(','), (id) => getContacts(id));
-    setContacts(data.rows);
+    setContacts(oncePerContact(data.rows));
     setMissing(data.missing);
   }, [scopeKey]);
 
@@ -370,9 +379,9 @@ export function ContactsPage() {
 
   const handleCreate = async (allowDuplicate = false) => {
     if (!createTarget.target || !createForm.name.trim()) return;
-    // Same phone, email or name already in this company: say so before adding a second one.
+    // Same phone, email or name already in this book: say so before adding a second one.
     if (!allowDuplicate) {
-      const found = findDuplicates(createForm, contacts.filter(c => c.companyId === createTarget.target));
+      const found = findDuplicates(createForm, contacts.filter(c => sameBook(c.companyId, createTarget.target)));
       if (found.length) { setDuplicates(found); return; }
     }
     setDuplicates([]);
@@ -471,7 +480,9 @@ export function ContactsPage() {
       description={t('contacts.subtitle')}
       actions={
         <div className="flex flex-wrap items-center gap-2">
-        <LinkSuggestions kind="contact" onLinked={() => void reloadContacts()} />
+        {oneBook && inGroupBook(bookAskIn)
+          ? <BookDuplicates companyId={bookAskIn} />
+          : <LinkSuggestions kind="contact" onLinked={() => void reloadContacts()} />}
         {selectedCompany && !createTarget.inTree ? (
           <CsvImportExport
             exportPath={`/companies/${selectedCompany.id}/contacts/export`}
@@ -480,7 +491,7 @@ export function ContactsPage() {
             onImported={reloadContacts}
           />
         ) : null}
-        <CreateTargetSelect {...createTarget} />
+        {!oneBook && <CreateTargetSelect {...createTarget} />}
         {createTarget.target && <Dialog open={openCreate} onOpenChange={(o) => { setOpenCreate(o); if (!o) setDuplicates([]); }}>
           <DialogTrigger asChild>
             <Button size="sm" data-tutorial="contacts-create"><Plus className="h-4 w-4 me-1" />{t('contacts.create')}</Button>
@@ -724,7 +735,7 @@ export function ContactsPage() {
                           </DropdownMenuItem>
                         </>
                       )}
-                      <LinkMenuItems folded={{ lead: c, companyIds: linkedIn, ...fold }} kind="contact" sourceId={(x) => x.id} createKey="contacts.create" editKey="contacts.manage" onChanged={() => void reloadContacts()} shareable={c.visibility !== 'Private'} />
+                      <LinkMenuItems folded={{ lead: c, companyIds: linkedIn, ...fold }} kind="contact" sourceId={(x) => x.id} createKey="contacts.create" editKey="contacts.manage" onChanged={() => void reloadContacts()} shareable={c.visibility !== 'Private' && !inGroupBook(c.companyId)} />
                     </DropdownMenuContent>
                   </DropdownMenu>
                 </TableCell>

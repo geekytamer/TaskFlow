@@ -47,6 +47,9 @@
     "PUT /contacts/:id",
     "PUT /contacts/:id/payout-accounts"
   ],
+  "contacts:read": [
+    "GET /companies/:companyId/contact-book/duplicates"
+  ],
   "contacts:suppliers.read": [
     "GET /companies/:companyId/clients",
     "GET /contacts/:id",

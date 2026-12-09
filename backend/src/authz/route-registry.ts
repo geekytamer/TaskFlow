@@ -469,6 +469,7 @@ export const ROUTES: readonly RouteDecl[] = [
   { method: 'GET', path: '/companies/:companyId/clients/:clientId/tasks', permission: 'contacts.view', legacyRoles: ALL },
   { method: 'GET', path: '/companies/:companyId/contacts', permission: 'contacts.view', legacyRoles: ALL },
   { method: 'GET', path: '/companies/:companyId/contacts/export', permission: 'contacts.export', legacyRoles: ALL },
+  { method: 'GET', path: '/companies/:companyId/contact-book/duplicates', permission: 'contacts.view', legacyRoles: ALL, note: 'suggestions only, from the contacts this person sees' },
   { method: 'POST', path: '/companies/:companyId/contacts/import', permission: 'contacts.manage', legacyRoles: MGMT },
   { method: 'POST', path: '/companies/:companyId/contacts', permission: 'contacts.create', legacyRoles: ALL },
   { method: 'GET', path: '/contacts/:id', permission: 'contacts.view_details', legacyRoles: MGMT },

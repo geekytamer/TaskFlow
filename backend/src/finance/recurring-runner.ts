@@ -61,7 +61,7 @@ function createOne(store: DataStore, schedule: RecurringDocument, runDate: strin
         return { status: 'held', documentId: make('Draft').id, message: 'Held as a draft: invoices need approval before they are sent.' };
       }
       try {
-        return { status: 'created', documentId: store.withinCreditLimit(schedule.partyId, () => make('Sent')).id, message: null };
+        return { status: 'created', documentId: store.withinCreditLimit(schedule.partyId, () => make('Sent'), { companyId: schedule.companyId }).id, message: null };
       } catch (error) {
         if (!(error instanceof CreditLimitError)) throw error;
         return { status: 'held', documentId: make('Draft').id, message: error.message };
@@ -69,7 +69,7 @@ function createOne(store: DataStore, schedule: RecurringDocument, runDate: strin
     }
     const content = schedule.content as RecurringBillContent;
     const supplier = store.getSupplierById(schedule.partyId);
-    if (!supplier || supplier.companyId !== schedule.companyId) throw new Error('The supplier no longer exists.');
+    if (!supplier || !store.sameContactBook(supplier.companyId, schedule.companyId)) throw new Error('The supplier no longer exists.');
     const bill = store.createVendorBill({
       companyId: schedule.companyId, supplierId: supplier.id, vendorName: supplier.name, issueDate, dueDate,
       amount: content.amount, taxRate: content.taxRate, expenseAccountId: content.expenseAccountId, notes: content.notes,

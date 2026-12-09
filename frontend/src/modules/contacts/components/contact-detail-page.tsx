@@ -10,6 +10,8 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useI18n } from '@/context/i18n-context';
+import { useCompany } from '@/context/company-context';
+import { bookOwnerOf } from '@/lib/contact-book';
 import { useCompanyCurrency } from '@/lib/currency';
 import { usePermissions } from '@/context/permissions-context';
 import { hiddenText } from '@/components/hidden-value';
@@ -122,7 +124,12 @@ export function ContactDetailPage({ contactId }: { contactId: string }) {
   const [editOpen, setEditOpen] = React.useState(false);
   const [logOpen, setLogOpen] = React.useState(false);
   const [tab, setTab] = React.useState<TabKey>('overview');
-  const companyId = summary?.contact.companyId;
+  // A contact of a group's book is kept by the group: people, fields, chats and files come from the company working with it.
+  const { selectedCompany, companies: knownCompanies } = useCompany();
+  const keptBy = summary?.contact.companyId;
+  const companyId = keptBy && selectedCompany && bookOwnerOf(knownCompanies, selectedCompany.id) === bookOwnerOf(knownCompanies, keptBy)
+    ? selectedCompany.id
+    : summary?.workingCompanyId ?? keptBy;
   const photos = useInfluencerPhotos(companyId);
 
   // The tab lives in the address, so a link or a refresh opens the same one.
@@ -676,7 +683,7 @@ export function ContactDetailPage({ contactId }: { contactId: string }) {
 
         {/* Conversation & portal */}
         <TabsContent value="conversation" className="space-y-4">
-          {moduleOn('inbox') && <ContactConversation companyId={c.companyId} contactId={c.id} />}
+          {moduleOn('inbox') && <ContactConversation companyId={companyId ?? c.companyId} contactId={c.id} />}
           {canManagePortal && (['Influencer', 'Client'] as const).filter((r) => roles.includes(r)).map((r) => (
             <Card key={r}>
               <CardContent className="pt-6">
@@ -688,7 +695,7 @@ export function ContactDetailPage({ contactId }: { contactId: string }) {
 
         {/* Files */}
         <TabsContent value="files">
-          <RecordSupportPanel companyId={c.companyId} entityType="contact" entityId={c.id} title={tr('Files and history', 'الملفات والسجل')} />
+          <RecordSupportPanel companyId={companyId ?? c.companyId} entityType="contact" entityId={c.id} title={tr('Files and history', 'الملفات والسجل')} />
         </TabsContent>
       </Tabs>
 

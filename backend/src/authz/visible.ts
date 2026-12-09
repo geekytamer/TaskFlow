@@ -41,6 +41,12 @@ export interface VisibleOptions {
    * canViewTask exception). Nothing else.
    */
   platformSupport?: boolean;
+  /**
+   * The companies the record itself may be kept in, when that is not just the
+   * one whose rules decide: a contact of a group's book (companies/book.ts)
+   * is kept by the group (or one of its companies) and seen by each company's rules.
+   */
+  recordCompanyIds?: readonly string[];
 }
 
 /** Who a person reaches below company scope. */
@@ -258,8 +264,8 @@ export function visibleRecord(eff: Effective, area: VisibleArea, companyId: stri
     return { sql: `SELECT 1 FROM (SELECT ? AS chatId) r WHERE ${filter.sql}`, params: [id, ...filter.params] };
   }
   return {
-    sql: `SELECT 1 FROM ${rule.table} ${alias} WHERE ${alias}.${rule.idColumn} = ? AND ${alias}.companyId = ? AND ${filter.sql} LIMIT 1`,
-    params: [id, companyId, ...filter.params],
+    sql: `SELECT 1 FROM ${rule.table} ${alias} WHERE ${alias}.${rule.idColumn} = ? AND ${alias}.companyId IN (${(options.recordCompanyIds ?? [companyId]).map(() => '?').join(', ')}) AND ${filter.sql} LIMIT 1`,
+    params: [id, ...(options.recordCompanyIds ?? [companyId]), ...filter.params],
   };
 }
 
