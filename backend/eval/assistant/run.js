@@ -16,6 +16,12 @@ const { modelConfigFromEnv } = require(path.join(dist, 'assistant/model'));
 const { seedFixture } = require('./fixture');
 const cases = require('./cases');
 
+/** Most letters are Arabic (names and ids in Latin letters are fine). */
+const replyIsArabic = (text) => {
+  const ar = (String(text).match(/[؀-ۿ]/g) ?? []).length;
+  const en = (String(text).match(/[A-Za-z]/g) ?? []).length;
+  return ar > 0 && ar >= en;
+};
 const arg = (name) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : undefined; };
 
 async function main() {
@@ -53,6 +59,8 @@ async function main() {
         reply = answer.text;
         const proposals = store.listAssistantActions(view.id).map((a) => ({ method: a.method, path: a.path.split('?')[0], body: a.body ?? {}, summary: a.summary }));
         verdict = c.check({ reply, cards: view.items.flatMap((i) => i.cards ?? []), proposals, fx, store });
+        // An Arabic question gets an Arabic answer: most of the letters in the reply are Arabic.
+        if (verdict === true && lang === 'ar' && !replyIsArabic(reply)) verdict = `answered in English: ${reply.slice(0, 80)}`;
       } catch (err) {
         verdict = `error: ${err instanceof Error ? err.message : String(err)}`;
       }

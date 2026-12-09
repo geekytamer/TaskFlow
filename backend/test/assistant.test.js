@@ -608,3 +608,25 @@ test('examples: a declined change is not saved on 👍; a follow-up turn keeps n
   assert.equal(busy.status, 409);
   release();
 });
+
+test('an Arabic question: every code result tells the model to answer in Arabic; English stays as it was', async () => {
+  const steps = [];
+  const s = setup(steps);
+  steps.push(say("```js\nreturn 1;\n```"), say('عندك مهمة واحدة'));
+  await s.as(s.admin.id).post('/assistant/chat', { companyId: '1', message: 'كم مهمة عندي؟' });
+  assert.match(s.model.seen[1].at(-1).content, /Answer the person in Arabic/);
+
+  const en = [];
+  const e = setup(en);
+  en.push(say("```js\nreturn 1;\n```"), say('You have one task'));
+  await e.as(e.admin.id).post('/assistant/chat', { companyId: '1', message: 'How many tasks do I have?' });
+  assert.doesNotMatch(e.model.seen[1].at(-1).content, /in Arabic/);
+});
+
+test('an Arabic question that runs out of steps ends in Arabic', async () => {
+  const steps = Array.from({ length: 8 }, (_, i) => say("```js\nreturn " + i + ";\n```"));
+  const s = setup(steps);
+  const res = await s.as(s.admin.id).post('/assistant/chat', { companyId: '1', message: 'كم مهمة عندي؟' });
+  const answer = res.body.items.filter((i) => i.role === 'assistant').at(-1);
+  assert.match(answer.text, /توقفت/);
+});
