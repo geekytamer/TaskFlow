@@ -73,6 +73,11 @@ const mapInvoiceLineItem = (item: any): InvoiceLineItem => {
     discountType: item?.discountType === 'amount' || item?.discountType === 'percent' ? item.discountType : undefined,
     amount: Number.isFinite(amount) ? amount : 0,
     custom: item?.custom && typeof item.custom === 'object' ? item.custom : undefined,
+    // Kept as the server sends them, so an edit or print never loses them.
+    descriptionAr: item?.descriptionAr ? String(item.descriptionAr) : undefined,
+    descriptionEn: item?.descriptionEn ? String(item.descriptionEn) : undefined,
+    vatTreatment: item?.vatTreatment && item.vatTreatment !== 'standard' ? item.vatTreatment : undefined,
+    lineType: item?.lineType === 'discount' || item?.lineType === 'section' ? item.lineType : undefined,
   };
 };
 

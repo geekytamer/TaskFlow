@@ -80,8 +80,12 @@ export interface InvoiceLineItem {
   custom?: Record<string, string>;
   /** How VAT applies to the line; absent means standard-rated. */
   vatTreatment?: import('@/lib/vat').VatTreatment;
-  /** 'section' marks a heading row with no price; absent means an ordinary item. */
-  lineType?: 'section';
+  /**
+   * 'section' marks a heading row with no price; 'discount' is the discount on
+   * the invoice total (negative, printed in the totals, not as a row); absent
+   * means an ordinary item.
+   */
+  lineType?: 'section' | 'discount';
   /** Offered extra: priced and shown, left out of the totals until the client ticks it. */
   optional?: boolean;
   /** Longer text printed under the description. */

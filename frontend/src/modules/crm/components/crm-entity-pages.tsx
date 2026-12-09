@@ -77,6 +77,7 @@ import {
   type VendorRequest,
   type Commission,
 } from '@/services/crmService';
+import { deliverableNet } from '../lib/campaign-money';
 import {
   CheckCircle2,
   Plus,
@@ -524,13 +525,13 @@ export function CampaignsPage() {
     });
     setDialogOpen(true);
   };
-  const [deliverableForm, setDeliverableForm] = React.useState({ title: '', platform: '', dueDate: '', price: '', cost: '', vendorContactId: '', fulfillment: 'Internal' as 'Internal' | 'External', replacesName: '', status: 'Planned' as CampaignDeliverableStatus });
+  const [deliverableForm, setDeliverableForm] = React.useState({ title: '', platform: '', dueDate: '', price: '', cost: '', vendorContactId: '', fulfillment: 'Internal' as 'Internal' | 'External', replacesName: '', status: 'Planned' as CampaignDeliverableStatus, discount: '', discountType: 'amount' as 'amount' | 'percent' });
   const [addingDeliverable, setAddingDeliverable] = React.useState(false);
   const [deliverableDialogOpen, setDeliverableDialogOpen] = React.useState(false);
   /** The deliverable the dialog is editing; null = adding a new one. */
   const [editingDeliverable, setEditingDeliverable] = React.useState<CampaignDeliverable | null>(null);
   const [billingDeliverableId, setBillingDeliverableId] = React.useState<string | null>(null);
-  const emptyDeliverableForm = { title: '', platform: '', dueDate: '', price: '', cost: '', vendorContactId: '', fulfillment: 'Internal' as 'Internal' | 'External', replacesName: '', status: 'Planned' as CampaignDeliverableStatus };
+  const emptyDeliverableForm = { title: '', platform: '', dueDate: '', price: '', cost: '', vendorContactId: '', fulfillment: 'Internal' as 'Internal' | 'External', replacesName: '', status: 'Planned' as CampaignDeliverableStatus, discount: '', discountType: 'amount' as 'amount' | 'percent' };
   const openAddDeliverable = () => {
     setEditingDeliverable(null);
     setDeliverableForm(emptyDeliverableForm);
@@ -548,6 +549,8 @@ export function CampaignsPage() {
       fulfillment: item.fulfillment === 'External' ? 'External' : 'Internal',
       replacesName: item.replacesName || '',
       status: item.status,
+      discount: item.discount ? String(item.discount) : '',
+      discountType: item.discountType === 'percent' ? 'percent' : 'amount',
     });
     setDeliverableDialogOpen(true);
   };
@@ -1140,6 +1143,12 @@ export function CampaignsPage() {
                 <BadgeDollarSign className="h-3 w-3" /> {t('campaignsPage.generateVendorBills')}
               </Button>
               )}
+              <Button asChild size="sm" variant="outline" className="h-7 gap-1 text-xs"
+                title={tr('The influencer list and total to send the client before the campaign starts', 'قائمة المشاهير والإجمالي لإرسالها للعميل قبل بدء الحملة')}>
+                <a href={`/crm/campaigns/${encodeURIComponent(selectedCampaign.id)}/proposal`} target="_blank" rel="noopener noreferrer">
+                  <FileText className="h-3 w-3" /> {tr('Proposal', 'المقترح')}
+                </a>
+              </Button>
               {canManageFinance && (
                 <Button
                   size="sm"
@@ -1222,6 +1231,7 @@ export function CampaignsPage() {
                             {item.platform || t('campaignsPage.noPlatform')}
                             {item.dueDate && ` · ${t('campaignsPage.dueLabel')} ${new Date(item.dueDate).toLocaleDateString()}`}
                             {item.price != null && item.price > 0 && ` · ${t('campaignsPage.clientLabel')}: ${money(item.price)}`}
+                            {item.price != null && item.price > 0 && Number(item.discount) > 0 && ` (${tr('after discount', 'بعد الخصم')} ${money(deliverableNet(item.price, item.discount, item.discountType))})`}
                             {item.cost != null && item.cost > 0 && ` · ${t('campaignsPage.costLabel')}: ${money(item.cost)}`}
                             {item.fulfillment === 'External'
                               ? (item.vendorContactId ? ` · ${t('campaignsPage.vendorLabel')}: ${contactName(item.vendorContactId)}` : '')
@@ -1451,7 +1461,7 @@ export function CampaignsPage() {
               <Input id="campaign-client-discount" type="number" min="0" step="0.001" placeholder="0.00" value={campaignForm.clientDiscount}
                 onChange={(e) => setCampaignForm((p) => ({ ...p, clientDiscount: e.target.value }))} />
               <p className="text-[11px] text-muted-foreground">
-                {tr('Taken off the total of client prices. The client invoice shows the total before discount, the discount, and the total after it.', 'يُخصم من مجموع أسعار العميل. فاتورة العميل تعرض المجموع قبل الخصم، ثم الخصم، ثم المجموع بعده.')}
+                {tr('One discount on the whole client total, not on any one person. The invoice shows the total before discount, the discount, and the total after it.', 'خصم واحد على إجمالي العميل كله، مو على شخص معين. الفاتورة تعرض الإجمالي قبل الخصم، ثم الخصم، ثم الإجمالي بعده.')}
               </p>
             </div>
           </div>
@@ -1514,6 +1524,25 @@ export function CampaignsPage() {
                 <Label className="text-xs text-muted-foreground">{t('campaignsPage.deliverableCostLabel')}</Label>
                 <Input type="number" min="0" step="0.01" placeholder="0.00" value={deliverableForm.cost} onChange={(e) => setDeliverableForm((p) => ({ ...p, cost: e.target.value }))} />
               </div>
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="deliverable-discount" className="text-xs text-muted-foreground">{tr('Client discount (optional)', 'خصم للعميل (اختياري)')}</Label>
+              <div className="flex gap-2">
+                <Input id="deliverable-discount" type="number" min="0" step="0.001" placeholder="0" value={deliverableForm.discount}
+                  onChange={(e) => setDeliverableForm((p) => ({ ...p, discount: e.target.value }))} />
+                <Select value={deliverableForm.discountType} onValueChange={(v: 'amount' | 'percent') => setDeliverableForm((p) => ({ ...p, discountType: v }))}>
+                  <SelectTrigger className="w-28" aria-label={tr('Discount type', 'نوع الخصم')}><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="amount">{tr('Amount', 'مبلغ')}</SelectItem>
+                    <SelectItem value="percent">%</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              {Number(deliverableForm.price) > 0 && Number(deliverableForm.discount) > 0 && (
+                <p className="text-[11px] text-muted-foreground">
+                  {tr('Client pays', 'يدفع العميل')}: {money(deliverableNet(Number(deliverableForm.price), Number(deliverableForm.discount), deliverableForm.discountType))}
+                </p>
+              )}
             </div>
             <div className="space-y-1">
               <Label className="text-xs text-muted-foreground">{t('campaignsPage.fulfilledByLabel')}</Label>
@@ -1595,6 +1624,8 @@ export function CampaignsPage() {
                   vendorContactId: deliverableForm.fulfillment === 'External' ? (deliverableForm.vendorContactId || undefined) : undefined,
                   replacesName: deliverableForm.replacesName.trim() || undefined,
                   status: deliverableForm.status,
+                  discount: Number(deliverableForm.discount) > 0 ? Number(deliverableForm.discount) : undefined,
+                  discountType: deliverableForm.discountType,
                 };
                 if (editingDeliverable) {
                   // Emptied number fields are sent as 0 so they really clear.
@@ -1602,6 +1633,7 @@ export function CampaignsPage() {
                     ...fields,
                     platform: fields.platform ?? '',
                     replacesName: fields.replacesName ?? '',
+                    discount: fields.discount ?? 0,
                     price: fields.price ?? 0,
                     cost: fields.cost ?? 0,
                   });

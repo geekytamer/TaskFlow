@@ -10,6 +10,8 @@ export type DiscountLine = {
   unitPrice: number;
   amount: number;
   discount?: number;
+  /** 'discount': the discount on the whole total, a negative amount. */
+  lineType?: string;
 };
 
 const r2 = (n: number) => Number(n.toFixed(2));
@@ -20,7 +22,9 @@ export function discountTotals(lines: DiscountLine[]) {
   for (const line of lines) {
     const amount = Number(line.amount) || 0;
     net += amount;
-    if (Number(line.discount) > 0) {
+    if (line.lineType === 'discount') {
+      discount += Math.abs(amount);
+    } else if (Number(line.discount) > 0) {
       const gross = (Number(line.quantity) || 0) * (Number(line.unitPrice) || 0);
       discount += Math.max(0, gross - amount);
     }

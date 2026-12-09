@@ -27,7 +27,7 @@ import { InfluencerPortalStore } from '../portal/influencer-store';
 import { GamesStore } from '../games/games-store';
 import { RecurringStore } from '../finance/recurring';
 import { invoiceVat, VAT_TREATMENTS, vatBreakdown } from '../finance/vat';
-import { campaignLineDescription } from '../crm/campaign-lines';
+import { campaignLineDescription, deliverableDiscount, deliverableNet } from '../crm/campaign-lines';
 import { BankReconciliationStore } from '../finance/bank-reconciliation';
 import { FixedAssetStore } from '../finance/fixed-assets';
 import { buildWpsFile } from '../hr/wps';
@@ -6299,6 +6299,15 @@ export class DataStore {
         run: () => {
           const cols = (this.db.prepare('PRAGMA table_info(crm_campaigns)').all() as any[]).map((c) => c.name);
           if (!cols.includes('clientDiscount')) this.db.exec('ALTER TABLE crm_campaigns ADD COLUMN clientDiscount REAL;');
+        },
+      },
+      {
+        // A deliverable's own discount off its client price.
+        id: '186_deliverable_discount',
+        run: () => {
+          const cols = (this.db.prepare('PRAGMA table_info(campaign_deliverables)').all() as any[]).map((c) => c.name);
+          if (!cols.includes('discount')) this.db.exec('ALTER TABLE campaign_deliverables ADD COLUMN discount REAL;');
+          if (!cols.includes('discountType')) this.db.exec('ALTER TABLE campaign_deliverables ADD COLUMN discountType TEXT;');
         },
       },
     ];
@@ -13372,6 +13381,7 @@ export class DataStore {
 		      vendorContactId: fulfillment === 'Internal' ? undefined : input.vendorContactId,
 		      dueDate: input.dueDate ? new Date(input.dueDate) : undefined,
 		      status: input.status ?? 'Planned',
+		      ...deliverableDiscount(input.discount, input.discountType),
 		      publishedAt: input.publishedAt ? new Date(input.publishedAt) : undefined,
 		      createdAt: input.createdAt ? new Date(input.createdAt) : now,
 		      updatedAt: input.updatedAt ? new Date(input.updatedAt) : now,
@@ -13380,10 +13390,10 @@ export class DataStore {
 		      .prepare(
 		        `INSERT INTO campaign_deliverables
 		          (id, companyId, campaignId, contactId, vendorContactId, assignedUserId, assignedUserName, title, platform,
-		           dueDate, status, contentUrl, price, cost, fulfillment, vendorBillId, replacesName, publishedAt, notes, createdAt, updatedAt)
+		           dueDate, status, contentUrl, price, cost, fulfillment, vendorBillId, replacesName, discount, discountType, publishedAt, notes, createdAt, updatedAt)
 		         VALUES
 		          (@id, @companyId, @campaignId, @contactId, @vendorContactId, @assignedUserId, @assignedUserName, @title, @platform,
-		           @dueDate, @status, @contentUrl, @price, @cost, @fulfillment, @vendorBillId, @replacesName, @publishedAt, @notes, @createdAt, @updatedAt)`,
+		           @dueDate, @status, @contentUrl, @price, @cost, @fulfillment, @vendorBillId, @replacesName, @discount, @discountType, @publishedAt, @notes, @createdAt, @updatedAt)`,
 		      )
 		      .run(this.serializeCampaignDeliverable(deliverable));
 		    this.createActivityEvent({
@@ -13453,6 +13463,10 @@ export class DataStore {
 		      vendorBillId: updates.vendorBillId === undefined ? existing.vendorBillId : updates.vendorBillId,
 		      // Absent: unchanged. Emptied: removed.
 		      replacesName: updates.replacesName === undefined ? existing.replacesName : updates.replacesName || undefined,
+		      // Absent: unchanged. Zero: removed.
+		      ...(updates.discount === undefined
+		        ? { discount: existing.discount, discountType: updates.discountType ?? existing.discountType }
+		        : deliverableDiscount(updates.discount, updates.discountType ?? existing.discountType)),
 		      // Moved back from Published (undo): it was not published after all.
 		      publishedAt: updates.status !== undefined && updates.status !== 'Published' && updates.publishedAt === undefined
 		        ? undefined
@@ -13466,7 +13480,7 @@ export class DataStore {
 		         assignedUserId=@assignedUserId,
 		         assignedUserName=@assignedUserName, title=@title, platform=@platform, dueDate=@dueDate,
 		         status=@status, contentUrl=@contentUrl, price=@price, cost=@cost, fulfillment=@fulfillment, vendorBillId=@vendorBillId,
-		         replacesName=@replacesName, publishedAt=@publishedAt, notes=@notes,
+		         replacesName=@replacesName, discount=@discount, discountType=@discountType, publishedAt=@publishedAt, notes=@notes,
 		         updatedAt=@updatedAt WHERE id=@id`,
 		      );
 		    this.db.transaction(() => {
@@ -13574,7 +13588,7 @@ export class DataStore {
       // A fixed invoice is what the client pays, whoever ended up filming.
       const revenue = round(fixed
         ? this.campaignInvoicedNet(campaign)
-        : ds.reduce((a, d) => a + (d.price ?? 0), 0) - (campaign.clientDiscount ?? 0));
+        : Math.max(0, ds.reduce((a, d) => a + deliverableNet(d.price, d.discount, d.discountType), 0) - (campaign.clientDiscount ?? 0)));
 		      const cost = round(ds.reduce((a, d) => a + (d.cost ?? 0), 0));
 		      const expenses = round(this.listCampaignExpenses(campaign.id)
 		        .filter((e) => e.status !== 'Rejected')
@@ -21209,7 +21223,27 @@ export class DataStore {
   }
 
   private normalizeInvoiceLineItems(rawItems: any[]): Invoice['lineItems'] {
-    return (Array.isArray(rawItems) ? rawItems : [])
+    const all = Array.isArray(rawItems) ? rawItems : [];
+    const lines = this.normalizeInvoiceItemLines(all.filter((item) => item?.lineType !== 'discount'));
+    // The discount on the total: one line, last, negative, never more than the rest.
+    const raw = all.find((item) => item?.lineType === 'discount');
+    const asked = Math.abs(Number(raw?.amount ?? raw?.unitPrice ?? 0)) || 0;
+    const rest = lines.reduce((sum, l) => sum + l.amount, 0);
+    const off = Number(Math.min(asked, Math.max(0, rest)).toFixed(2));
+    if (!(off > 0)) return lines;
+    return [...lines, {
+      itemType: 'Manual',
+      lineType: 'discount',
+      description: String(raw?.description || 'Discount').slice(0, 200),
+      ...this.lineNames(raw),
+      quantity: 1,
+      unitPrice: -off,
+      amount: -off,
+    }];
+  }
+
+  private normalizeInvoiceItemLines(rawItems: any[]): Invoice['lineItems'] {
+    return rawItems
       .map((item) => {
         const taskId = item?.taskId ? String(item.taskId) : undefined;
         const quantity = Number(item?.quantity ?? 1);
@@ -22616,31 +22650,30 @@ export class DataStore {
   }
 
   /**
-   * One line per deliverable, named after who delivers it (the influencer).
-   * Someone who stood in without a client price is already covered by the line
-   * of the person they replaced. The campaign's client discount comes off as a
-   * line discount (invoices hold no negative lines), largest price first, so
-   * the document prints before discount, discount and after discount.
+   * One line per deliverable, named after who delivers it (the influencer),
+   * with the deliverable's own discount on its line. Someone who stood in
+   * without a client price is already covered by the line of the person they
+   * replaced. The campaign's client discount is one discount on the total.
    */
   private campaignInvoiceLines(campaignId: string): Invoice['lineItems'] {
     const campaign = this.getCrmCampaignById(campaignId);
     const lines: Invoice['lineItems'] = this.listCampaignDeliverables(campaignId)
       .filter((d) => !(d.replacesName && !((d.price ?? 0) > 0)))
-      .map((d) => ({
-        itemType: 'Manual' as const,
-        description: campaignLineDescription(d.title, this.campaignDeliverablePerson(d), d.platform),
-        quantity: 1,
-        unitPrice: d.price || 0,
-        amount: d.price || 0,
-      }));
-    let left = Math.round((campaign?.clientDiscount ?? 0) * 1000) / 1000;
-    const byPrice = lines.map((_, i) => i).sort((a, b) => lines[b].unitPrice - lines[a].unitPrice);
-    for (const i of byPrice) {
-      if (!(left > 0)) break;
-      const off = Math.min(left, lines[i].unitPrice);
-      if (!(off > 0)) continue;
-      lines[i] = { ...lines[i], discount: off, discountType: 'amount', amount: Math.round((lines[i].unitPrice - off) * 1000) / 1000 };
-      left = Math.round((left - off) * 1000) / 1000;
+      .map((d) => {
+        const price = d.price || 0;
+        const net = deliverableNet(price, d.discount, d.discountType);
+        return {
+          itemType: 'Manual' as const,
+          description: campaignLineDescription(d.title, this.campaignDeliverablePerson(d), d.platform),
+          quantity: 1,
+          unitPrice: price,
+          ...(net < price ? { discount: d.discount, discountType: d.discountType } : {}),
+          amount: net,
+        };
+      });
+    const off = campaign?.clientDiscount ?? 0;
+    if (lines.length > 0 && off > 0) {
+      lines.push({ itemType: 'Manual', lineType: 'discount', description: 'Discount', descriptionEn: 'Discount', descriptionAr: 'خصم', quantity: 1, unitPrice: -off, amount: -off });
     }
     return lines;
   }
@@ -26298,6 +26331,8 @@ export class DataStore {
 		      fulfillment: deliverable.fulfillment ?? 'Internal',
 		      vendorBillId: deliverable.vendorBillId ?? null,
 		      replacesName: deliverable.replacesName ?? null,
+		      discount: deliverable.discount ?? null,
+		      discountType: deliverable.discount ? (deliverable.discountType ?? 'amount') : null,
 		      publishedAt: deliverable.publishedAt ? deliverable.publishedAt.toISOString() : null,
 		      notes: deliverable.notes ?? null,
 		      createdAt: deliverable.createdAt.toISOString(),
@@ -26324,6 +26359,7 @@ export class DataStore {
 		      fulfillment: (row.fulfillment as CampaignFulfillment) ?? 'Internal',
 		      vendorBillId: row.vendorBillId ?? undefined,
 		      replacesName: row.replacesName ?? undefined,
+		      ...deliverableDiscount(row.discount, row.discountType),
 		      publishedAt: row.publishedAt ? new Date(row.publishedAt) : undefined,
 		      notes: row.notes ?? undefined,
 		      createdAt: new Date(row.createdAt),

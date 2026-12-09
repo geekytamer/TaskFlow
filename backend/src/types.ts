@@ -757,6 +757,11 @@ export interface InvoiceLineItem {
   custom?: Record<string, string>;
   /** How VAT applies to this line; absent means standard-rated. */
   vatTreatment?: VatTreatment;
+  /**
+   * 'discount': the discount on the invoice total. Its amount is negative and
+   * it prints in the totals, not as a row. At most one, never more than the rest.
+   */
+  lineType?: 'discount';
 }
 
 export type VatTreatment = 'standard' | 'zero' | 'exempt' | 'out_of_scope';
@@ -1773,6 +1778,9 @@ export interface CampaignDeliverable {
   vendorBillId?: string;
   /** Who on the client invoice this person stands in for. Internal: never on the invoice or portal. */
   replacesName?: string;
+  /** Off this deliverable's client price; becomes its invoice line's discount. */
+  discount?: number;
+  discountType?: LineDiscountType;
   createdAt: Date;
   updatedAt: Date;
 }

@@ -85,6 +85,8 @@ export function CreateInvoiceSheet({ children, open, onOpenChange, onInvoiceCrea
   const [manualDiscountType, setManualDiscountType] = React.useState<'percent' | 'amount'>('percent');
   const [manualCustom, setManualCustom] = React.useState<Record<string, string>>({});
   const [manualLines, setManualLines] = React.useState<InvoiceLineItem[]>([]);
+  /** The discount on the whole total (not on one line), as typed. */
+  const [totalDiscount, setTotalDiscount] = React.useState('');
   // Edit mode: bumped on each open so the task loader re-seeds the invoice's
   // task lines even when the client is unchanged; the ref stops a second seed.
   const [editSeed, setEditSeed] = React.useState(0);
@@ -98,7 +100,9 @@ export function CreateInvoiceSheet({ children, open, onOpenChange, onInvoiceCrea
     setSelectedTemplateId(invoiceToEdit.templateId);
     setTaxRate(invoiceToEdit.taxRate ? String(invoiceToEdit.taxRate) : '');
     setSelectedTaskIds([]);
-    setManualLines(invoiceToEdit.lineItems.filter((line) => !line.taskId));
+    setManualLines(invoiceToEdit.lineItems.filter((line) => !line.taskId && line.lineType !== 'discount'));
+    const onTotal = invoiceToEdit.lineItems.find((line) => line.lineType === 'discount');
+    setTotalDiscount(onTotal ? String(Math.abs(onTotal.amount)) : '');
     setEditSeed((n) => n + 1);
   }, [open, invoiceToEdit]);
 
@@ -212,10 +216,18 @@ export function CreateInvoiceSheet({ children, open, onOpenChange, onInvoiceCrea
     }).filter(item => item.amount > 0);
   }, [selectedTaskIds, billableTasks, invoiceToEdit]);
 
-  const selectedLineItems = React.useMemo(
-    () => [...taskLineItems, ...manualLines],
-    [taskLineItems, manualLines],
-  );
+  const selectedLineItems = React.useMemo(() => {
+    const lines = [...taskLineItems, ...manualLines];
+    // Same rule as the server: one discount on the total, never more than the rest.
+    const rest = lines.reduce((sum, line) => sum + line.amount, 0);
+    const off = Number(Math.min(Number(totalDiscount) || 0, Math.max(0, rest)).toFixed(2));
+    if (!(off > 0)) return lines;
+    return [...lines, {
+      itemType: 'Manual' as const, lineType: 'discount' as const,
+      description: 'Discount', descriptionEn: 'Discount', descriptionAr: 'خصم',
+      quantity: 1, unitPrice: -off, amount: -off,
+    }];
+  }, [taskLineItems, manualLines, totalDiscount]);
 
   // Custom columns defined on the chosen template; their per-line values are
   // entered alongside each manual line item.
@@ -442,6 +454,7 @@ export function CreateInvoiceSheet({ children, open, onOpenChange, onInvoiceCrea
     setBillableTasks([]);
     setSelectedTaskIds([]);
     setManualLines([]);
+    setTotalDiscount('');
     setManualDescription('');
     setManualQuantity('1');
     setManualUnitPrice('');
@@ -778,6 +791,21 @@ export function CreateInvoiceSheet({ children, open, onOpenChange, onInvoiceCrea
                   </div>
                 )}
                 <div className="space-y-2 p-4 bg-muted/50 rounded-lg" data-tutorial="invoice-form-total">
+                    <div className="flex justify-end items-center gap-4">
+                      <Label htmlFor="invoice-total-discount" className="text-sm text-muted-foreground">
+                        {tr('Discount on the total', 'خصم على الإجمالي')}
+                      </Label>
+                      <Input
+                        id="invoice-total-discount"
+                        type="number"
+                        min="0"
+                        step="0.001"
+                        value={totalDiscount}
+                        onChange={(event) => setTotalDiscount(event.target.value)}
+                        placeholder="0"
+                        className="h-8 w-32 text-end"
+                      />
+                    </div>
                     {invoiceDiscount.discount > 0 && <>
                       <div className="flex justify-end items-center gap-4">
                         <p className="text-sm text-muted-foreground">{tr('Total before discount', 'الإجمالي قبل الخصم')}</p>
