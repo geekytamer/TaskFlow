@@ -61,6 +61,14 @@ export default function PublicAgreementPage() {
   const day = (v?: string) => (v ? new Date(v).toLocaleDateString(ar ? 'ar-OM' : 'en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) : '');
   const fee = `${data.currency} ${data.fee.toLocaleString('en-US', { maximumFractionDigits: 3 })}`;
   const letterhead = data.brand.letterheadImageUrl;
+  // The paper itself is bilingual: every heading in Arabic and English, whatever the reader's language.
+  const Bi = ({ en, ar: arText, className = '' }: { en: string; ar: string; className?: string }) => (
+    <span className={`inline-flex flex-wrap items-baseline gap-x-1.5 ${className}`}>
+      <span dir="rtl">{arText}</span><span className="text-slate-400">/</span><span dir="ltr">{en}</span>
+    </span>
+  );
+  const dayIn = (v: string | undefined, locale: 'ar' | 'en') => (v ? new Date(v).toLocaleDateString(locale === 'ar' ? 'ar-OM' : 'en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) : '');
+  const bothDays = (v?: string) => (v ? `${dayIn(v, 'ar')} · ${dayIn(v, 'en')}` : '');
   const dateOf = data.acceptedAt || data.sentAt || new Date().toISOString();
 
   return (
@@ -101,33 +109,33 @@ export default function PublicAgreementPage() {
           {!letterhead && data.brand.logoUrl && <img src={data.brand.logoUrl} alt="" className="h-12 object-contain" />}
           <div className="flex items-start justify-between gap-4">
             <div>
-              <h1 className="text-2xl font-bold" style={{ color: accent }}>{tr('Influencer Agreement', 'اتفاقية تعاون مع مؤثر')}</h1>
+              <h1 className="text-xl font-bold" style={{ color: accent }}><Bi en="Influencer Agreement" ar="اتفاقية تعاون مع مؤثر" /></h1>
               <p className="mt-1 font-semibold">{data.campaignName}{data.clientName ? ` · ${data.clientName}` : ''}</p>
             </div>
-            <span className="whitespace-nowrap text-xs text-slate-500">{day(dateOf)}</span>
+            <span className="whitespace-nowrap text-end text-xs text-slate-500">{dayIn(dateOf, 'ar')}<br />{dayIn(dateOf, 'en')}</span>
           </div>
 
           <section className="agreement-keep grid gap-2 rounded-md border p-3 sm:grid-cols-2">
             <div>
-              <p className="text-[11px] uppercase text-slate-500">{tr('First party (agency)', 'الطرف الأول (الوكالة)')}</p>
+              <p className="text-[11px] text-slate-500"><Bi en="First party (agency)" ar="الطرف الأول (الوكالة)" /></p>
               <p className="font-semibold">{data.companyName}</p>
             </div>
             <div>
-              <p className="text-[11px] uppercase text-slate-500">{tr('Second party (influencer)', 'الطرف الثاني (المؤثر)')}</p>
+              <p className="text-[11px] text-slate-500"><Bi en="Second party (influencer)" ar="الطرف الثاني (المؤثر)" /></p>
               <p className="font-semibold"><bdi>{data.influencerName}</bdi></p>
               {data.handles.length > 0 && <p className="text-xs text-slate-600" dir="ltr">{data.handles.join(' · ')}</p>}
             </div>
           </section>
 
           <section className="agreement-keep">
-            <h2 className="mb-2 font-bold">{tr('Content to publish', 'المحتوى المطلوب')}</h2>
+            <h2 className="mb-2 font-bold"><Bi en="Content to publish" ar="المحتوى المطلوب" /></h2>
             <table className="w-full border-collapse text-[12px]">
               <thead>
                 <tr className="text-white" style={{ background: '#1f1f1f' }}>
                   <th className="px-3 py-2 text-start">#</th>
-                  <th className="px-3 py-2 text-start">{tr('Content', 'المحتوى')}</th>
-                  <th className="px-3 py-2 text-start">{tr('Platform', 'المنصة')}</th>
-                  <th className="px-3 py-2 text-start">{tr('Publish by', 'موعد النشر')}</th>
+                  <th className="px-3 py-2 text-start"><Bi en="Content" ar="المحتوى" /></th>
+                  <th className="px-3 py-2 text-start"><Bi en="Platform" ar="المنصة" /></th>
+                  <th className="px-3 py-2 text-start"><Bi en="Publish by" ar="موعد النشر" /></th>
                 </tr>
               </thead>
               <tbody>
@@ -136,31 +144,36 @@ export default function PublicAgreementPage() {
                     <td className="px-3 py-2 text-slate-500">{i + 1}</td>
                     <td className="px-3 py-2"><bdi>{item.title}</bdi></td>
                     <td className="px-3 py-2">{item.platform || '—'}</td>
-                    <td className="px-3 py-2">{item.dueDate ? day(item.dueDate) : tr('As agreed', 'حسب الاتفاق')}</td>
+                    <td className="px-3 py-2">{item.dueDate ? bothDays(item.dueDate) : <Bi en="As agreed" ar="حسب الاتفاق" />}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
             {(data.startDate || data.endDate) && (
               <p className="mt-2 text-xs text-slate-600">
-                {tr('Campaign period', 'فترة الحملة')}: {day(data.startDate)}{data.endDate ? ` – ${day(data.endDate)}` : ''}
+                <Bi en="Campaign period" ar="فترة الحملة" />: {bothDays(data.startDate)}{data.endDate ? ` – ${bothDays(data.endDate)}` : ''}
               </p>
             )}
           </section>
 
           <section className="agreement-keep flex items-center justify-between rounded-md px-4 py-3" style={{ background: '#f3efe9' }}>
-            <span className="font-bold">{tr('Total fee for the influencer', 'إجمالي المبلغ المستحق للمؤثر')}</span>
+            <span className="font-bold"><Bi en="Total fee for the influencer" ar="إجمالي المبلغ المستحق للمؤثر" /></span>
             <span className="text-xl font-extrabold" style={{ color: accent }} dir="ltr">{fee}</span>
           </section>
 
           <section>
-            <h2 className="mb-2 font-bold">{tr('Terms', 'الشروط والأحكام')}</h2>
-            <div className="whitespace-pre-line text-[12.5px]" dir="auto">{data.terms}</div>
+            <h2 className="mb-2 font-bold"><Bi en="Terms and conditions" ar="الشروط والأحكام" /></h2>
+            {/* Arabic on the right, English on the left, whatever the page direction. */}
+            <div className="grid grid-cols-2 gap-5 text-[11.5px] leading-relaxed" dir="ltr">
+              <div className="whitespace-pre-line border-e pe-4 text-left" dir="ltr" lang="en">{data.termsEn}</div>
+              <div className="whitespace-pre-line text-right" dir="rtl" lang="ar">{data.terms}</div>
+            </div>
+            <p className="mt-2 text-[10.5px] text-slate-500"><Bi en="If the two texts differ, the Arabic text prevails." ar="في حال الاختلاف بين النصين يُعتمد النص العربي." /></p>
           </section>
 
           <section className="agreement-keep grid grid-cols-2 gap-6 pt-4">
             <div>
-              <p className="text-[11px] text-slate-500">{tr('For the agency', 'عن الوكالة')}</p>
+              <p className="text-[11px] text-slate-500"><Bi en="For the agency" ar="عن الوكالة" /></p>
               <div className="flex h-16 items-end gap-2">
                 {data.brand.signatureUrl && <img src={data.brand.signatureUrl} alt="" className="max-h-16 object-contain" />}
                 {data.brand.stampUrl && <img src={data.brand.stampUrl} alt="" className="max-h-16 object-contain" />}
@@ -168,11 +181,11 @@ export default function PublicAgreementPage() {
               <p className="border-t pt-1 font-semibold">{data.companyName}</p>
             </div>
             <div>
-              <p className="text-[11px] text-slate-500">{tr('The influencer', 'المؤثر')}</p>
+              <p className="text-[11px] text-slate-500"><Bi en="The influencer" ar="المؤثر" /></p>
               <div className="flex h-16 items-end">
                 {data.status === 'accepted' && (
-                  <span className="text-sm text-green-700">
-                    ✓ {tr('Accepted electronically', 'تمت الموافقة إلكترونياً')} · {day(data.acceptedAt)}
+                  <span className="text-xs leading-snug text-green-700">
+                    ✓ <Bi en="Accepted electronically" ar="تمت الموافقة إلكترونياً" /><br />{bothDays(data.acceptedAt)}
                   </span>
                 )}
               </div>

@@ -28,7 +28,10 @@ export interface AgreementContent {
   items: AgreementItem[];
   fee: number;
   currency: string;
+  /** Arabic terms. */
   terms: string;
+  /** English terms, printed beside the Arabic. */
+  termsEn: string;
 }
 
 export interface CampaignAgreement {
@@ -37,8 +40,9 @@ export interface CampaignAgreement {
   campaignId: string;
   contactId: string;
   status: AgreementStatus;
-  /** Terms written for this agreement only; empty means the company's default. */
+  /** Terms written for this agreement only (Arabic, English); empty means the company's default. */
   terms?: string;
+  termsEn?: string;
   sentAt?: string;
   acceptedAt?: string;
   acceptedName?: string;
@@ -59,6 +63,17 @@ export const DEFAULT_AGREEMENT_TERMS = `1. نطاق العمل: يلتزم ال�
 7. الإلغاء: إذا لم يُنشر المحتوى في موعده دون عذر مقبول، يحق للوكالة إلغاء الاتفاقية دون أي التزام مالي.
 8. السرية: يلتزم المؤثر بعدم الإفصاح عن تفاصيل الحملة أو المبلغ قبل النشر أو بعده.`;
 
+export const DEFAULT_AGREEMENT_TERMS_EN = `1. Scope: The influencer will publish the content listed above on their account, on the agreed dates.
+2. Content approval: Content is sent to the agency before publishing and goes live only after written approval. The agency may ask for two rounds of changes at no extra cost.
+3. Disclosure: The influencer will make clear that the content is a paid advertisement, as the regulations require.
+4. How long it stays up: The content stays published for at least 30 days from the publishing date and is not deleted or archived before then.
+5. Usage rights: The agency and the brand may repost the content on their official accounts for 3 months from the publishing date.
+6. Payment: The agreed fee is paid within 30 days after all content is published and its links and statistics are delivered.
+7. Cancellation: If the content is not published on time without an acceptable reason, the agency may cancel this agreement with no financial obligation.
+8. Confidentiality: The influencer will not disclose the campaign details or the fee, before or after publishing.`;
+
+export interface AgreementTerms { terms: string; termsEn: string }
+
 type Row = Record<string, any>;
 const iso = (d?: Date | string) => (d ? new Date(d).toISOString() : undefined);
 const round = (n: number) => Math.round(n * 1000) / 1000;
@@ -70,6 +85,7 @@ const decode = (row: Row): CampaignAgreement => ({
   contactId: row.contactId,
   status: row.status,
   terms: row.terms ?? undefined,
+  termsEn: row.termsEn ?? undefined,
   sentAt: row.sentAt ?? undefined,
   acceptedAt: row.acceptedAt ?? undefined,
   acceptedName: row.acceptedName ?? undefined,
@@ -82,21 +98,27 @@ const decode = (row: Row): CampaignAgreement => ({
 export class AgreementStore {
   constructor(private readonly db: Database.Database) {}
 
-  defaultTerms(companyId: string): string {
-    const row = this.db.prepare('SELECT terms FROM agreement_settings WHERE companyId = ?').get(companyId) as { terms: string } | undefined;
-    return row?.terms?.trim() ? row.terms : DEFAULT_AGREEMENT_TERMS;
+  /** The company's terms in both languages; each falls back to the built-in text on its own. */
+  defaultTerms(companyId: string): AgreementTerms {
+    const row = this.db.prepare('SELECT terms, termsEn FROM agreement_settings WHERE companyId = ?').get(companyId) as { terms?: string; termsEn?: string } | undefined;
+    return {
+      terms: row?.terms?.trim() ? row.terms : DEFAULT_AGREEMENT_TERMS,
+      termsEn: row?.termsEn?.trim() ? row.termsEn : DEFAULT_AGREEMENT_TERMS_EN,
+    };
   }
 
-  /** Empty text goes back to the built-in terms. */
-  setDefaultTerms(companyId: string, terms: string | undefined): void {
-    if (!terms?.trim()) {
+  /** Empty text in a language goes back to the built-in terms for that language. */
+  setDefaultTerms(companyId: string, text: { terms?: string; termsEn?: string }): void {
+    const ar = text.terms?.trim() ? text.terms : null;
+    const en = text.termsEn?.trim() ? text.termsEn : null;
+    if (!ar && !en) {
       this.db.prepare('DELETE FROM agreement_settings WHERE companyId = ?').run(companyId);
       return;
     }
     this.db.prepare(
-      `INSERT INTO agreement_settings (companyId, terms, updatedAt) VALUES (?, ?, ?)
-       ON CONFLICT (companyId) DO UPDATE SET terms = excluded.terms, updatedAt = excluded.updatedAt`,
-    ).run(companyId, terms, new Date().toISOString());
+      `INSERT INTO agreement_settings (companyId, terms, termsEn, updatedAt) VALUES (?, ?, ?, ?)
+       ON CONFLICT (companyId) DO UPDATE SET terms = excluded.terms, termsEn = excluded.termsEn, updatedAt = excluded.updatedAt`,
+    ).run(companyId, ar, en, new Date().toISOString());
   }
 
   get(id: string): (CampaignAgreement & { snapshot?: AgreementContent }) | undefined {
@@ -125,7 +147,7 @@ export class AgreementStore {
 
   /** Back to the company's default terms. */
   clearTerms(id: string): void {
-    this.db.prepare('UPDATE campaign_agreements SET terms = NULL, updatedAt = ? WHERE id = ?').run(new Date().toISOString(), id);
+    this.db.prepare('UPDATE campaign_agreements SET terms = NULL, termsEn = NULL, updatedAt = ? WHERE id = ?').run(new Date().toISOString(), id);
   }
 
   deleteDraft(id: string): void {
@@ -196,14 +218,22 @@ export function liveContent(store: DataStore, agreement: CampaignAgreement): Agr
     // The deliverables' cost is what the influencer is paid; an agreed rate stands in when none is priced yet.
     fee: round(cost > 0 ? cost : Number(assigned?.agreedRate) || 0),
     currency,
-    terms: agreement.terms?.trim() ? agreement.terms : store.agreements.defaultTerms(agreement.companyId),
+    // Own terms replace the company's per language: a draft may change just one.
+    ...(() => {
+      const fallback = store.agreements.defaultTerms(agreement.companyId);
+      return {
+        terms: agreement.terms?.trim() ? agreement.terms : fallback.terms,
+        termsEn: agreement.termsEn?.trim() ? agreement.termsEn : fallback.termsEn,
+      };
+    })(),
   };
 }
 
 export function agreementView(store: DataStore, agreement: CampaignAgreement & { snapshot?: AgreementContent }): AgreementView {
   const { snapshot, ...rest } = agreement;
   const content = agreement.status !== 'draft' && snapshot ? snapshot : liveContent(store, agreement);
-  return { ...rest, ...content, ownTerms: Boolean(agreement.terms?.trim()) };
+  // An agreement sent before English terms existed shows the built-in English beside its Arabic.
+  return { ...rest, ...content, termsEn: content.termsEn ?? DEFAULT_AGREEMENT_TERMS_EN, ownTerms: Boolean(agreement.terms?.trim() || agreement.termsEn?.trim()) };
 }
 
 /**

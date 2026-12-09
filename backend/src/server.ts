@@ -2438,7 +2438,7 @@ export function createServer(options: CreateServerOptions = {}) {
       declinedAt: view.declinedAt,
       companyName: view.companyName, influencerName: view.influencerName, handles: view.handles,
       campaignName: view.campaignName, clientName: view.clientName, startDate: view.startDate, endDate: view.endDate,
-      items: view.items, fee: view.fee, currency: view.currency, terms: view.terms,
+      items: view.items, fee: view.fee, currency: view.currency, terms: view.terms, termsEn: view.termsEn,
       brand: {
         logoUrl: brand?.logoUrl || company?.logoUrl || null,
         letterheadImageUrl: brand?.letterheadImageUrl || null,
@@ -5780,10 +5780,12 @@ export function createServer(options: CreateServerOptions = {}) {
 		      requireCampaignAccess(req, agreement.campaignId, 'edit');
 		      if (agreement.status !== 'draft') throw new HttpError(409, 'This agreement was sent. Put it back to draft to change it.');
 		      const body = asRecord(req.body, 'body');
-		      // Empty text goes back to the company's default terms.
-		      const terms = body.terms == null ? '' : String(body.terms).slice(0, 20000);
-		      if (terms.trim()) store.agreements.update(agreement.id, { terms });
-		      else store.agreements.clearTerms(agreement.id);
+		      // Empty text in a language goes back to the company's terms for that language.
+		      const text = (v: unknown) => (v == null ? '' : String(v).slice(0, 20000));
+		      const terms = text(body.terms);
+		      const termsEn = text(body.termsEn);
+		      store.agreements.clearTerms(agreement.id);
+		      store.agreements.update(agreement.id, { terms: terms.trim() ? terms : undefined, termsEn: termsEn.trim() ? termsEn : undefined });
 		      res.json(agreementView(store, store.agreements.get(agreement.id)!));
 		    }),
 		  );
@@ -5809,7 +5811,7 @@ export function createServer(options: CreateServerOptions = {}) {
 		    authMiddleware,
 		    handler((req, res) => {
 		      requireCompanyRoles(req, req.params.companyId, ['Admin', 'Manager', 'Employee', 'Accountant']);
-		      res.json({ terms: store.agreements.defaultTerms(req.params.companyId) });
+		      res.json(store.agreements.defaultTerms(req.params.companyId));
 		    }),
 		  );
 
@@ -5819,8 +5821,9 @@ export function createServer(options: CreateServerOptions = {}) {
 		    handler((req, res) => {
 		      requireCompanyRoles(req, req.params.companyId, ['Admin', 'Manager', 'Employee', 'Accountant']);
 		      const body = asRecord(req.body, 'body');
-		      store.agreements.setDefaultTerms(req.params.companyId, body.terms == null ? undefined : String(body.terms).slice(0, 20000));
-		      res.json({ terms: store.agreements.defaultTerms(req.params.companyId) });
+		      const text = (v: unknown) => (v == null ? undefined : String(v).slice(0, 20000));
+		      store.agreements.setDefaultTerms(req.params.companyId, { terms: text(body.terms), termsEn: text(body.termsEn) });
+		      res.json(store.agreements.defaultTerms(req.params.companyId));
 		    }),
 		  );
 
