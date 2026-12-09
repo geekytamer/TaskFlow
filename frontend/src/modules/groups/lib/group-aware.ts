@@ -23,6 +23,8 @@ export const GROUP_AWARE_PAGES: ReadonlySet<string> = new Set([
   '/inventory/counts', '/warehouse',
   // The group's work in one diagram.
   '/diagram',
+  // One list of every company's records, the company named on each row.
+  '/purchases/rfq', '/purchases/matching',
 ]);
 
 /**
