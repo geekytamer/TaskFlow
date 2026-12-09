@@ -3,6 +3,7 @@
 import * as React from 'react';
 import { useAuthGuard } from '@/hooks/use-auth-guard';
 import { useI18n } from '@/context/i18n-context';
+import { OneCompany } from '@/modules/groups/components/one-company';
 import { WhatsappReportPage } from '@/modules/whatsapp/components/whatsapp-report-page';
 
 export default function WhatsappReportRoute() {
@@ -15,5 +16,6 @@ export default function WhatsappReportRoute() {
       </div>
     );
   }
-  return <WhatsappReportPage />;
+  // A WhatsApp number is one company's: with a group open whole, the company is chosen in the page.
+  return <OneCompany permission="whatsapp.view"><WhatsappReportPage /></OneCompany>;
 }
