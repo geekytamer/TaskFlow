@@ -141,7 +141,9 @@ export function registerAdminRoutes(app: Express, ctx: RouteContext, deps: Admin
     authMiddleware,
     handler((req, res) => {
       // Practice companies are visible only to their own trainee, super admins included.
-      const companies = store.listCompanies().filter((c) => !c.isTraining || c.trainingOwnerUserId === req.user!.id);
+      // Each with the contact book it uses (companies/book.ts): the group's, named even where the group itself isn't open to this person.
+      const companies = store.listCompanies().filter((c) => !c.isTraining || c.trainingOwnerUserId === req.user!.id)
+        .map((c) => ({ ...c, contactBookId: store.contactBookOf(c.id) }));
       if (req.user!.isSuperAdmin) {
         return res.json(companies);
       }

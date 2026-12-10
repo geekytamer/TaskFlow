@@ -1,5 +1,6 @@
 'use client';
 
+import { bookOwnerOf, oncePerContact } from '@/lib/contact-book';
 import { allNames, displayName } from '@/lib/display-name';
 import { useCompanyScope } from '@/context/company-scope-context';
 import { fanOut, type MissingCompany } from '@/lib/fan-out';
@@ -102,7 +103,7 @@ const emptyForm = () => ({
 });
 
 export function SalesPage() {
-  const { selectedCompany } = useCompany();
+  const { selectedCompany, companies } = useCompany();
   const { toast } = useToast();
   const confirm = useConfirm();
   const { can } = usePermissions();
@@ -191,7 +192,8 @@ export function SalesPage() {
       if (ticket !== loadTicket.current) return;
       setOrders(orderData.rows);
       setMissing(orderData.missing);
-      setClients(clientData.rows);
+      // A group's book: every company answers with the same clients, kept once.
+      setClients(oncePerContact(clientData.rows));
       setItems(itemData.rows);
       setInvoiceIds(new Set(invoiceData.rows.map((invoice) => invoice.id)));
       setInvoiceTemplates(templateData.rows);
@@ -239,7 +241,7 @@ export function SalesPage() {
 
   // The company the order form works on: the order's own when editing, else the chosen one.
   const formCompanyId = editingOrder?.companyId ?? createTarget.target;
-  const formClients = React.useMemo(() => clients.filter((c) => c.companyId === formCompanyId), [clients, formCompanyId]);
+  const formClients = React.useMemo(() => clients.filter((c) => bookOwnerOf(companies, c.companyId) === bookOwnerOf(companies, formCompanyId)), [clients, formCompanyId]);
   const formItems = React.useMemo(() => items.filter((i) => (i as { companyId?: string }).companyId === formCompanyId), [items, formCompanyId]);
 
   const estimatedTotal = React.useMemo(() => formItemsTotal(form.items), [form.items]);

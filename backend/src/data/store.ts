@@ -9,6 +9,7 @@ import { currentPapers, newestFirst, reminderStep, type PaperDetails } from '../
 import { DocumentTextStore } from '../documents/text-store';
 import { childIds, sharedSubtreeIds, subtreeIds, topOf, wouldCycle } from '../companies/tree';
 import { workHomeOf as workHomeIn } from '../companies/work-home';
+import { BOOK_SHARED, bookMemberIds, bookOwnerOf, type BookNode } from '../companies/book';
 import { taskWeek, weekStartOf } from '../tasks/task-week';
 import path from 'path';
 import crypto from 'crypto';
@@ -6376,6 +6377,11 @@ export class DataStore {
           }
         },
       },
+      {
+        // One contact book per group (review 2026-12-09 §5): contacts of a group's shared companies move into the group.
+        id: '191_group_contact_book',
+        run: () => this.moveContactsIntoGroupBooks(),
+      },
     ];
 
     migrations.forEach((migration) => {
@@ -7404,6 +7410,170 @@ export class DataStore {
   /** The company and what is under it, separate companies (and theirs) left out. */
   sharedTreeIds(rootId: string): string[] {
     return sharedSubtreeIds(this.companyTreeNodes(), rootId, this.separateCompanyIds());
+  }
+
+  /**
+   * Moves the contacts (with their roles) kept by a group's shared companies
+   * into the group's book, each marked with the company it came from. Ids do
+   * not change, so every document still points at the same record; the
+   * companies' own accounts with them (clients, suppliers: credit limits,
+   * terms) stay where they are. Separate companies keep theirs. Nothing is
+   * merged or deleted. Safe to run again. Returns how many moved.
+   */
+  moveContactsIntoGroupBooks(): number {
+    const cols = (this.db.prepare('PRAGMA table_info(contacts)').all() as any[]).map((c) => c.name);
+    if (!cols.includes('originCompanyId')) this.db.exec('ALTER TABLE contacts ADD COLUMN originCompanyId TEXT;');
+    const nodes = this.bookNodes();
+    let moved = 0;
+    for (const top of nodes.filter((n) => n.isUmbrella && !n.parentCompanyId)) {
+      for (const member of bookMemberIds(nodes, top.id).filter((id) => id !== top.id)) {
+        this.db.prepare('UPDATE contact_roles SET companyId = ? WHERE companyId = ?').run(top.id, member);
+        moved += this.db.prepare('UPDATE contacts SET originCompanyId = COALESCE(originCompanyId, companyId), companyId = ? WHERE companyId = ?')
+          .run(top.id, member).changes ?? 0;
+      }
+    }
+    return moved;
+  }
+
+  /** Where a company's documents name a contact, client or supplier (for a split of the group's book). */
+  private static readonly BOOK_REFERENCES: ReadonlyArray<{ table: string; column: string }> = [
+    { table: 'invoices', column: 'contactId' }, { table: 'invoices', column: 'clientId' },
+    { table: 'sales_orders', column: 'contactId' }, { table: 'sales_orders', column: 'clientId' },
+    { table: 'quotations', column: 'contactId' }, { table: 'quotations', column: 'clientId' },
+    { table: 'purchase_orders', column: 'contactId' }, { table: 'purchase_orders', column: 'supplierId' },
+    { table: 'vendor_bills', column: 'supplierId' }, { table: 'projects', column: 'clientId' },
+    { table: 'opportunities', column: 'contactId' }, { table: 'crm_proposals', column: 'contactId' },
+    { table: 'crm_campaigns', column: 'contactId' }, { table: 'campaign_assignments', column: 'contactId' },
+    { table: 'campaign_deliverables', column: 'contactId' }, { table: 'campaign_deliverables', column: 'vendorContactId' },
+    { table: 'campaign_expenses', column: 'contactId' }, { table: 'commissions', column: 'contactId' },
+    { table: 'vendor_requests', column: 'contactId' }, { table: 'conversations', column: 'contactId' },
+  ];
+
+  /** The references above that exist in this database (older ones may lack a column). */
+  private bookReferences(): Array<{ table: string; column: string }> {
+    return DataStore.BOOK_REFERENCES.filter(({ table, column }) => {
+      const cols = (this.db.prepare(`PRAGMA table_info(${table})`).all() as any[]).map((c) => c.name);
+      return cols.includes(column) && cols.includes('companyId');
+    });
+  }
+
+  /**
+   * For a company leaving a group's shared work (future split): gives it its
+   * own copy of every contact of the group's book that its documents use, and
+   * nothing more. Its documents are re-pointed at the copies. Its own account
+   * with a contact (a clients/suppliers row it keeps: credit limit, terms)
+   * follows the copy; another company's documents that named that account
+   * are re-pointed at the group's contact. The group's book keeps every
+   * contact. Run it before the company is marked separate. Returns the copies
+   * by original id.
+   */
+  splitContactBook(companyId: string): Map<string, string> {
+    const members = this.contactBookMembers(companyId);
+    const copies = new Map<string, string>();
+    if (members.length <= 1) return copies;
+    const others = members.filter((id) => id !== companyId);
+    const refs = this.bookReferences();
+    const inOthers = others.map(() => '?').join(', ');
+    const contactBy = this.db.prepare(
+      `SELECT * FROM contacts WHERE companyId IN (${inOthers}) AND (id = ? OR clientId = ? OR supplierId = ?) LIMIT 1`,
+    );
+    const accountOf = (table: 'clients' | 'suppliers', id: string | null) =>
+      (id ? this.db.prepare(`SELECT companyId FROM ${table} WHERE id = ?`).get(id) as { companyId: string } | undefined : undefined);
+    this.db.transaction(() => {
+      const used = new Map<string, any>();
+      for (const { table, column } of refs) {
+        const values = this.db.prepare(`SELECT DISTINCT ${column} AS v FROM ${table} WHERE companyId = ? AND ${column} IS NOT NULL`).all(companyId) as Array<{ v: string }>;
+        for (const { v } of values) {
+          const row = contactBy.get(...others, v, v, v) as any;
+          if (row) used.set(row.id, row);
+        }
+      }
+      const now = new Date().toISOString();
+      for (const original of used.values()) {
+        const copyId = uuid();
+        // An account this company keeps follows its copy; one of another company stays with the group's contact.
+        const keepsClient = accountOf('clients', original.clientId)?.companyId === companyId;
+        const keepsSupplier = accountOf('suppliers', original.supplierId)?.companyId === companyId;
+        const cols = Object.keys(original);
+        const copy = { ...original, id: copyId, companyId, originCompanyId: null, createdAt: now, updatedAt: now,
+          clientId: keepsClient ? original.clientId : null, supplierId: keepsSupplier ? original.supplierId : null };
+        this.db.prepare(`INSERT INTO contacts (${cols.join(', ')}) VALUES (${cols.map((c) => `@${c}`).join(', ')})`).run(copy);
+        for (const role of this.db.prepare('SELECT role, source FROM contact_roles WHERE contactId = ?').all(original.id) as Array<{ role: string; source: string }>) {
+          this.db.prepare('INSERT OR IGNORE INTO contact_roles (id, contactId, companyId, role, source, createdAt) VALUES (?, ?, ?, ?, ?, ?)')
+            .run(uuid(), copyId, companyId, role.role, role.source, now);
+        }
+        const moved = [original.id, ...(keepsClient ? [] : [original.clientId]), ...(keepsSupplier ? [] : [original.supplierId])].filter(Boolean);
+        for (const { table, column } of refs) {
+          for (const old of moved) this.db.prepare(`UPDATE ${table} SET ${column} = ? WHERE companyId = ? AND ${column} = ?`).run(copyId, companyId, old);
+          // The account went with the copy: the others' documents now name the group's contact itself.
+          for (const [keeps, account] of [[keepsClient, original.clientId], [keepsSupplier, original.supplierId]] as const) {
+            if (keeps && account) this.db.prepare(`UPDATE ${table} SET ${column} = ? WHERE companyId != ? AND ${column} = ?`).run(original.id, companyId, account);
+          }
+        }
+        if (keepsClient) this.db.prepare('UPDATE contacts SET clientId = NULL WHERE id = ?').run(original.id);
+        if (keepsSupplier) this.db.prepare('UPDATE contacts SET supplierId = NULL WHERE id = ?').run(original.id);
+        copies.set(original.id, copyId);
+      }
+    })();
+    return copies;
+  }
+
+  /**
+   * Contacts of a company's book that look like the same one: the same tax or
+   * registration number, or the same phone (last eight digits). Only a
+   * suggestion: nothing is merged. `visibleIds` limits it to what the reader sees.
+   */
+  contactBookDuplicates(companyId: string, viewer?: Effective): Array<{ key: string; contacts: Array<{ id: string; name: string; originCompanyId: string | null; phone: string | null; taxNumber: string | null }> }> {
+    const contacts = this.listContacts(companyId, undefined, viewer);
+    const keysOf = (c: Contact) => {
+      const keys: string[] = [];
+      const tax = (c.taxNumber ?? '').replace(/\s/g, '').toUpperCase();
+      if (tax.length >= 5) keys.push(`tax:${tax}`);
+      const phone = (c.phone ?? '').replace(/\D/g, '');
+      if (phone.length >= 8) keys.push(`phone:${phone.slice(-8)}`);
+      return keys;
+    };
+    const groups: Array<{ key: string; ids: Set<string> }> = [];
+    const byKey = new Map<string, { key: string; ids: Set<string> }>();
+    for (const c of contacts) {
+      const keys = keysOf(c);
+      const group = keys.map((k) => byKey.get(k)).find(Boolean) ?? (keys.length ? { key: keys[0], ids: new Set<string>() } : undefined);
+      if (!group) continue;
+      if (!group.ids.size) groups.push(group);
+      group.ids.add(c.id);
+      for (const k of keys) if (!byKey.has(k)) byKey.set(k, group);
+    }
+    const byId = new Map(contacts.map((c) => [c.id, c]));
+    return groups.filter((g) => g.ids.size >= 2).map((g) => ({
+      key: g.key,
+      contacts: [...g.ids].map((id) => {
+        const c = byId.get(id)!;
+        return { id, name: c.name, originCompanyId: c.originCompanyId ?? null, phone: c.phone ?? null, taxNumber: c.taxNumber ?? null };
+      }),
+    }));
+  }
+
+  private bookNodes(): BookNode[] {
+    return (this.db.prepare('SELECT id, parentCompanyId, isUmbrella, keepsSeparate FROM companies').all() as any[])
+      .map((r) => ({ id: r.id, parentCompanyId: r.parentCompanyId, isUmbrella: r.isUmbrella === 1, keepsSeparate: r.keepsSeparate === 1 }));
+  }
+
+  /** The company whose contact book a company uses: its umbrella group when it shares the group's work (companies/book.ts). */
+  contactBookOf(companyId: string): string {
+    return bookOwnerOf(this.bookNodes(), companyId);
+  }
+
+  /** The companies that use the same contact book as this one, the book's owner first. */
+  contactBookMembers(companyId: string): string[] {
+    const nodes = this.bookNodes();
+    return bookMemberIds(nodes, bookOwnerOf(nodes, companyId));
+  }
+
+  /** Whether a record of one company may be used by a document of the other (same contact book). */
+  sameContactBook(a: string, b: string): boolean {
+    if (a === b) return true;
+    const nodes = this.bookNodes();
+    return bookOwnerOf(nodes, a) === bookOwnerOf(nodes, b);
   }
 
   /**
@@ -9652,6 +9822,10 @@ export class DataStore {
     const filter = viewer ? visible(viewer, 'contacts', companyId, { alias: 'c' }) : undefined;
     const visibilityClause = filter ? `AND ${filter.sql}` : '';
     const visibilityParams = filter ? filter.params : [];
+    // The company's contact book (companies/book.ts): the group's, for a company that shares its work.
+    // Kept by the group, or still by one of its companies (one that joined the group after the move).
+    const book = this.contactBookMembers(companyId);
+    const inBook = book.map(() => '?').join(', ');
 
     let rows: any[];
     if (roleFilter) {
@@ -9660,25 +9834,25 @@ export class DataStore {
           `SELECT c.*, GROUP_CONCAT(r.role) as roleList
            FROM contacts c
            LEFT JOIN contact_roles r ON r.contactId = c.id
-           WHERE c.companyId = ?
-           AND c.id IN (SELECT contactId FROM contact_roles WHERE companyId = ? AND role = ?)
+           WHERE c.companyId IN (${inBook})
+           AND c.id IN (SELECT contactId FROM contact_roles WHERE companyId IN (${inBook}) AND role = ?)
            ${visibilityClause}
            GROUP BY c.id
            ORDER BY c.name ASC`,
         )
-        .all(companyId, companyId, roleFilter, ...visibilityParams) as any[];
+        .all(...book, ...book, roleFilter, ...visibilityParams) as any[];
     } else {
       rows = this.db
         .prepare(
           `SELECT c.*, GROUP_CONCAT(r.role) as roleList
            FROM contacts c
            LEFT JOIN contact_roles r ON r.contactId = c.id
-           WHERE c.companyId = ?
+           WHERE c.companyId IN (${inBook})
            ${visibilityClause}
            GROUP BY c.id
            ORDER BY c.name ASC`,
         )
-        .all(companyId, ...visibilityParams) as any[];
+        .all(...book, ...visibilityParams) as any[];
     }
     return rows.map((row) => this.decodeContact(row));
   }
@@ -9738,6 +9912,8 @@ export class DataStore {
     const now = new Date().toISOString();
     const names = resolveNames(input);
     const customFields = this.normalizeCustomFields(input.companyId, 'contact', input.customFields);
+    // Made from any company of a group's shared work, the contact goes into the group's book.
+    input = { ...input, companyId: this.contactBookOf(input.companyId) };
 	  this.db.prepare(
 		      `INSERT INTO contacts (id, companyId, kind, name, legalName, contactPerson, email, phone, address, taxNumber, tags, notes, clientId, supplierId,
 		         leadStatus, leadSource, priority, ownerUserId, ownerName, visibility, nextFollowupDate, nextFollowupNote,
@@ -9824,11 +10000,13 @@ export class DataStore {
    */
   /** For every contact of a company that has any: when the latest CRM activity was logged (one query). */
   lastContactActivityByContact(companyId: string): Map<string, string> {
+    // A group's book: what was logged in any company sharing it.
+    const book = this.contactBookMembers(companyId);
     const rows = this.db.prepare(
       `SELECT entityId AS id, MAX(createdAt) AS at FROM activity_events
-       WHERE companyId = ? AND entityType = 'contact' AND category IS NOT NULL
+       WHERE companyId IN (${book.map(() => '?').join(', ')}) AND entityType = 'contact' AND category IS NOT NULL
        GROUP BY entityId`,
-    ).all(companyId) as Array<{ id: string; at: string }>;
+    ).all(...book) as Array<{ id: string; at: string }>;
     return new Map(rows.map((r) => [r.id, r.at]));
   }
 
@@ -10049,6 +10227,8 @@ export class DataStore {
    * campaign, which is no reason to show a private contact to everyone (I-4).
    */
   addContactRole(contactId: string, companyId: string, role: ContactRoleType, source: ContactRoleSource = 'Manual', options: { keepVisibility?: boolean } = {}): void {
+    // A role belongs to the contact's book, whichever company of it gave the role.
+    companyId = (this.db.prepare('SELECT companyId FROM contacts WHERE id = ?').get(contactId) as { companyId?: string } | undefined)?.companyId ?? companyId;
     this.db.prepare(
       `INSERT OR IGNORE INTO contact_roles (id, contactId, companyId, role, source, createdAt)
        VALUES (?, ?, ?, ?, ?, ?)`,
@@ -10405,11 +10585,11 @@ export class DataStore {
   findVendorBillPayee(billId: string): Contact | undefined {
     const bill = this.getVendorBillById(billId);
     if (!bill) return undefined;
-    const own = (c?: Contact) => (c && c.companyId === bill.companyId ? c : undefined);
+    const own = (c?: Contact) => (c && this.sameContactBook(c.companyId, bill.companyId) ? c : undefined);
     if (bill.supplierId) {
       const direct = own(this.getContactById(bill.supplierId));
       if (direct) return direct;
-      const row = this.db.prepare('SELECT id FROM contacts WHERE companyId = ? AND supplierId = ? LIMIT 2').all(bill.companyId, bill.supplierId) as Array<{ id: string }>;
+      const row = this.db.prepare('SELECT id FROM contacts WHERE companyId = ? AND supplierId = ? LIMIT 2').all(this.contactBookOf(bill.companyId), bill.supplierId) as Array<{ id: string }>;
       if (row.length === 1) return own(this.getContactById(row[0].id));
     }
     const viaDeliverable = this.db
@@ -10423,7 +10603,7 @@ export class DataStore {
     if (!name) return undefined;
     const byName = this.db
       .prepare('SELECT id FROM contacts WHERE companyId = ? AND lower(trim(name)) = lower(?) LIMIT 2')
-      .all(bill.companyId, name) as Array<{ id: string }>;
+      .all(this.contactBookOf(bill.companyId), name) as Array<{ id: string }>;
     return byName.length === 1 ? own(this.getContactById(byName[0].id)) : undefined;
   }
 
@@ -11505,7 +11685,7 @@ export class DataStore {
     if (!supplierName) throw new Error('Supplier name is required.');
     if (input.supplierId) {
       const supplier = this.getSupplierById(input.supplierId);
-      if (!supplier || supplier.companyId !== rfq.companyId) throw new Error('Supplier does not belong to this company.');
+      if (!supplier || !this.sameContactBook(supplier.companyId, rfq.companyId)) throw new Error('Supplier does not belong to this company.');
     }
     this.db
       .prepare('INSERT INTO rfq_quotes (id, rfqId, companyId, supplierId, supplierName, totalAmount, leadTimeDays, notes, submittedAt) VALUES (@id,@rfqId,@companyId,@supplierId,@supplierName,@totalAmount,@leadTimeDays,@notes,@submittedAt)')
@@ -11551,7 +11731,7 @@ export class DataStore {
     const supplierId = input.supplierId || quote.supplierId;
     if (!supplierId) throw new Error(`Choose the supplier record for ${quote.supplierName} to order from.`);
     const supplier = this.getSupplierById(supplierId);
-    if (!supplier || supplier.companyId !== rfq.companyId) throw new Error('Supplier does not belong to this company.');
+    if (!supplier || !this.sameContactBook(supplier.companyId, rfq.companyId)) throw new Error('Supplier does not belong to this company.');
     let unitCosts = input.unitCosts;
     if (unitCosts && unitCosts.length !== rfq.items.length) throw new Error('Give one unit cost per RFQ line.');
     if (!unitCosts) {
@@ -12388,6 +12568,7 @@ export class DataStore {
     return {
       id: row.id,
       companyId: row.companyId,
+      originCompanyId: row.originCompanyId ?? null,
       kind: row.kind as 'Organization' | 'Person',
       name: row.name,
       nameAr: row.nameAr ?? undefined,
@@ -12840,7 +13021,7 @@ export class DataStore {
 
 	  createOpportunity(input: CreateOpportunityInput): Opportunity {
 	    const contact = this.getContactById(input.contactId);
-	    if (!contact || contact.companyId !== input.companyId) {
+	    if (!contact || !this.sameContactBook(contact.companyId, input.companyId)) {
 	      throw new Error('Opportunity contact must belong to the selected company.');
 	    }
 	    const now = new Date();
@@ -12904,7 +13085,7 @@ export class DataStore {
 	    if (!existing) return undefined;
 	    if (updates.contactId) {
 	      const contact = this.getContactById(updates.contactId);
-	      if (!contact || contact.companyId !== existing.companyId) {
+	      if (!contact || !this.sameContactBook(contact.companyId, existing.companyId)) {
 	        throw new Error('Opportunity contact must belong to the selected company.');
 	      }
 	    }
@@ -13339,7 +13520,7 @@ export class DataStore {
 		  createCrmCampaign(input: CreateCrmCampaignInput): CrmCampaign {
 		    if (input.contactId) {
 		      const contact = this.getContactById(input.contactId);
-		      if (!contact || contact.companyId !== input.companyId) {
+		      if (!contact || !this.sameContactBook(contact.companyId, input.companyId)) {
 		        throw new Error('Campaign contact must belong to the selected company.');
 		      }
 		    }
@@ -13395,7 +13576,7 @@ export class DataStore {
 		    if (!existing) return undefined;
 		    if (updates.contactId) {
 		      const contact = this.getContactById(updates.contactId);
-		      if (!contact || contact.companyId !== existing.companyId) {
+		      if (!contact || !this.sameContactBook(contact.companyId, existing.companyId)) {
 		        throw new Error('Campaign contact must belong to the selected company.');
 		      }
 		    }
@@ -13575,7 +13756,7 @@ export class DataStore {
 		    }
 		    if (input.contactId) {
 		      const contact = this.getContactById(input.contactId);
-		      if (!contact || contact.companyId !== input.companyId) throw new Error('Deliverable contact must belong to the selected company.');
+		      if (!contact || !this.sameContactBook(contact.companyId, input.companyId)) throw new Error('Deliverable contact must belong to the selected company.');
 		    }
 		    const now = new Date();
 		    // Internal deliverables never carry a vendor (no payable); External
@@ -13622,7 +13803,7 @@ export class DataStore {
 		    if (!existing) return undefined;
 		    if (updates.contactId) {
 		      const contact = this.getContactById(updates.contactId);
-		      if (!contact || contact.companyId !== existing.companyId) throw new Error('Deliverable contact must belong to the selected company.');
+		      if (!contact || !this.sameContactBook(contact.companyId, existing.companyId)) throw new Error('Deliverable contact must belong to the selected company.');
 		    }
 		    const nextFulfillment: CampaignFulfillment =
 		      updates.fulfillment === undefined ? (existing.fulfillment ?? 'Internal') : updates.fulfillment;
@@ -13647,7 +13828,7 @@ export class DataStore {
 		        throw new Error(`This deliverable is on draft vendor bill ${bill.billNumber}. Delete the bill first to remove its cost or make it internal.`);
 		      }
 		      const vendor = nextVendor ? this.getContactById(nextVendor) : undefined;
-		      if (!vendor || vendor.companyId !== existing.companyId) throw new Error('Vendor contact must belong to the selected company.');
+		      if (!vendor || !this.sameContactBook(vendor.companyId, existing.companyId)) throw new Error('Vendor contact must belong to the selected company.');
 		      syncBill = () => {
 		        this.updateVendorBill(bill.id, {
 		          amount: Number(nextCost),
@@ -13734,7 +13915,7 @@ export class DataStore {
 		    const campaign = this.getCrmCampaignById(input.campaignId);
 		    const contact = this.getContactById(input.contactId);
 		    if (!campaign || campaign.companyId !== input.companyId) throw new Error('Assignment campaign must belong to the selected company.');
-		    if (!contact || contact.companyId !== input.companyId) throw new Error('Assignment contact must belong to the selected company.');
+		    if (!contact || !this.sameContactBook(contact.companyId, input.companyId)) throw new Error('Assignment contact must belong to the selected company.');
 		    const now = new Date();
 		    const assignment: CampaignAssignment = {
 		      ...input,
@@ -13863,7 +14044,7 @@ export class DataStore {
 		    if (!campaign || campaign.companyId !== input.companyId) throw new Error('Expense campaign must belong to the selected company.');
 		    if (input.contactId) {
 		      const contact = this.getContactById(input.contactId);
-		      if (!contact || contact.companyId !== input.companyId) throw new Error('Expense contact must belong to the selected company.');
+		      if (!contact || !this.sameContactBook(contact.companyId, input.companyId)) throw new Error('Expense contact must belong to the selected company.');
 		    }
 		    const now = new Date();
 		    const expense: CampaignExpense = {
@@ -13999,7 +14180,7 @@ export class DataStore {
 	    if (!existing) return undefined;
 	    if (updates.contactId) {
 	      const contact = this.getContactById(updates.contactId);
-	      if (!contact || contact.companyId !== existing.companyId) {
+	      if (!contact || !this.sameContactBook(contact.companyId, existing.companyId)) {
 	        throw new Error('Vendor request contact must belong to the selected company.');
 	      }
 	    }
@@ -18472,7 +18653,7 @@ export class DataStore {
       .prepare(
         `SELECT id FROM contacts WHERE companyId = ? AND REPLACE(REPLACE(REPLACE(REPLACE(phone, ' ', ''), '-', ''), '(', ''), ')', '') LIKE ? LIMIT 1`,
       )
-      .get(companyId, candidate) as { id?: string } | undefined;
+      .get(this.contactBookOf(companyId), candidate) as { id?: string } | undefined;
     return row?.id;
   }
 
@@ -19453,7 +19634,7 @@ export class DataStore {
       throw new Error('This requisition has already been converted.');
     }
     const supplier = this.getSupplierById(supplierId);
-    if (!supplier || supplier.companyId !== requisition.companyId) {
+    if (!supplier || !this.sameContactBook(supplier.companyId, requisition.companyId)) {
       throw new Error('Supplier does not belong to this company.');
     }
 
@@ -20858,12 +21039,15 @@ export class DataStore {
    * not yet invoiced or invoiced only as a draft). Credit limits are measured
    * against this.
    */
-  clientCreditExposure(clientId: string): number {
+  clientCreditExposure(clientId: string, companyId?: string): number {
+    // With a company: only what it issued (a group's book contact is a client of several companies, each with its own balance).
+    const own = companyId ? ' AND companyId = ?' : '';
+    const args = companyId ? [clientId, companyId] : [clientId];
     // A draft made from a sales order still stands for that order.
-    const invoices = (this.db.prepare("SELECT * FROM invoices WHERE clientId = ? AND (status != 'Draft' OR salesOrderId IS NOT NULL)").all(clientId) as any[])
+    const invoices = (this.db.prepare(`SELECT * FROM invoices WHERE clientId = ? AND (status != 'Draft' OR salesOrderId IS NOT NULL)${own}`).all(...args) as any[])
       .map((row) => this.decodeInvoice(row));
     const owed = invoices.reduce((sum, inv) => sum + (inv.outstandingAmount ?? inv.total) * (inv.exchangeRate || 1), 0);
-    const ordered = (this.db.prepare("SELECT COALESCE(SUM(totalAmount), 0) AS n FROM sales_orders WHERE clientId = ? AND status = 'Confirmed' AND invoiceId IS NULL").get(clientId) as { n: number }).n;
+    const ordered = (this.db.prepare(`SELECT COALESCE(SUM(totalAmount), 0) AS n FROM sales_orders WHERE clientId = ? AND status = 'Confirmed' AND invoiceId IS NULL${own}`).get(...args) as { n: number }).n;
     return Number((owed + Number(ordered)).toFixed(3));
   }
 
@@ -20872,15 +21056,16 @@ export class DataStore {
    * limit. Only an increase is refused: payments, credit notes and invoicing
    * an already-confirmed order never are. Returns the change's result.
    */
-  withinCreditLimit<T>(clientId: string | undefined | null, change: () => T, opts: { override?: boolean } = {}): T {
+  withinCreditLimit<T>(clientId: string | undefined | null, change: () => T, opts: { override?: boolean; companyId?: string } = {}): T {
     if (!clientId || opts.override) return change();
     return this.db.transaction(() => {
       const client = this.getClientById(clientId);
-      const limit = client?.creditLimit;
-      const before = this.clientCreditExposure(clientId);
+      // A credit limit is the issuing company's own: another company of the group's book is not bound by it.
+      const limit = opts.companyId && client && client.companyId !== opts.companyId ? undefined : client?.creditLimit;
+      const before = this.clientCreditExposure(clientId, opts.companyId);
       const result = change();
       if (limit !== undefined && limit !== null && limit > 0) {
-        const after = this.clientCreditExposure(clientId);
+        const after = this.clientCreditExposure(clientId, opts.companyId);
         if (after > before + 0.0005 && after > limit + 0.0005) {
           throw new CreditLimitError(client!.name, limit, before, after - before);
         }
@@ -24468,6 +24653,8 @@ export class DataStore {
 
   /** Whether the record `id` of a scoped area is visible to `viewer` (same rule as the lists). */
   isVisibleTo(viewer: Effective, area: VisibleArea, companyId: string, id: string, options: VisibleOptions = {}): boolean {
+    // Contacts are kept in their company's book (the group's, for a company sharing its work).
+    if ((area === 'contacts' || area === 'inbox') && !options.recordCompanyIds) options = { ...options, recordCompanyIds: this.contactBookMembers(companyId) };
     const q = visibleRecord(viewer, area, companyId, id, options);
     return this.stmt(q.sql).get(...q.params) !== undefined;
   }
@@ -25752,7 +25939,7 @@ export class DataStore {
     const sourceModule = input.sourceType ? FOLLOWUP_SOURCE_MODULES[input.sourceType] : undefined;
     if (sourceModule && !this.isModuleEnabled(input.companyId, sourceModule)) return undefined;
     const contact = this.getContactById(input.contactId);
-    if (!contact || contact.companyId !== input.companyId) return undefined;
+    if (!contact || !this.sameContactBook(contact.companyId, input.companyId)) return undefined;
 
     // Idempotency: one follow-up per (contact, trigger, sourceId). Returns
     // undefined when one already exists so callers can count only NEW ones.
@@ -25831,7 +26018,7 @@ export class DataStore {
     if (!clientId) return undefined;
     const row = this.db
       .prepare('SELECT id FROM contacts WHERE companyId = ? AND clientId = ? LIMIT 1')
-      .get(companyId, clientId) as { id?: string } | undefined;
+      .get(this.contactBookOf(companyId), clientId) as { id?: string } | undefined;
     return row?.id;
   }
 
@@ -27046,6 +27233,10 @@ export class DataStore {
     const table = this.linkTable(kind);
     const trx = this.db.transaction(() => {
       const records = unique.map((id) => this.linkableRecord(kind, id));
+      // Contacts of one group's book are the same records already: nothing to link (review 2026-12-09 §5).
+      if (kind === 'contact' && records.some((r, i) => records.some((o, j) => j > i && r.companyId !== o.companyId && this.sameContactBook(r.companyId, o.companyId)))) {
+        throw new HttpError(400, BOOK_SHARED);
+      }
       // Copies already linked count as their companies too.
       const linked = records.flatMap((r) => (r.groupLinkId ? this.linkedCopies(kind, r.id) : []))
         .filter((c) => !unique.includes(c.id));
@@ -27110,6 +27301,7 @@ export class DataStore {
   copyContactTo(contactId: string, companyId: string): Contact {
     const trx = this.db.transaction(() => {
       const record = this.linkableRecord('contact', contactId);
+      if (this.sameContactBook(record.companyId, companyId)) throw new HttpError(400, BOOK_SHARED);
       this.assertCopyTarget(record.companyId, companyId);
       const existing = this.linkedCopies('contact', contactId).find((c) => c.companyId === companyId);
       if (existing) return this.getContactById(existing.id)!;

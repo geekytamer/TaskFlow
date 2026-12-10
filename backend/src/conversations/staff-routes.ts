@@ -68,7 +68,7 @@ export function createConversationStaffRouter(deps: ConversationStaffDeps): Rout
     await requireContacts(req, companyId, access);
     const viewer = deps.viewerFor(req, companyId);
     const contact = store.getContactById(contactId);
-    if (!contact || contact.companyId !== companyId || !canSeeContact(contact, viewer)) throw new HttpError(404, 'Not found.');
+    if (!contact || !store.sameContactBook(contact.companyId, companyId) || !canSeeContact(contact, viewer)) throw new HttpError(404, 'Not found.');
     return { contact, viewer };
   };
 

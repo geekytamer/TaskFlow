@@ -78,8 +78,9 @@ export function registerApprovalRoutes(app: Express, ctx: RouteContext, { docSum
     if (!Array.isArray(raw) || raw.length > 5) throw new HttpError(400, `Step ${i + 1}: conditions must be a list of up to 5.`);
     const allowed = CONDITION_FIELDS[docType];
     const owns: Partial<Record<ConditionField, (id: string) => boolean>> = {
-      supplier: (id) => store.getSupplierById(id)?.companyId === companyId,
-      client: (id) => store.getClientById(id)?.companyId === companyId,
+      // Clients and suppliers of the company's book (the group's, when it shares the group's work).
+      supplier: (id) => { const s = store.getSupplierById(id); return Boolean(s && store.sameContactBook(s.companyId, companyId)); },
+      client: (id) => { const c = store.getClientById(id); return Boolean(c && store.sameContactBook(c.companyId, companyId)); },
       project: (id) => { const p = store.getProjectById(id); return Boolean(p && store.projectServes(p, companyId)); },
       leaveType: (id) => store.getLeaveTypeById(id)?.companyId === companyId,
       // Documents are made from the generic templates or the typed ones.

@@ -1471,7 +1471,7 @@ export function createServer(options: CreateServerOptions = {}) {
   const autoConvertContactToClient = (contactId: string | undefined, companyId: string) => {
     if (!contactId) return;
     const contact = store.getContactById(contactId);
-    if (!contact || contact.companyId !== companyId) return;
+    if (!contact || !store.sameContactBook(contact.companyId, companyId)) return;
     if (!contact.roles?.includes('Client')) {
       store.addContactRole(contactId, companyId, 'Client', 'Manual');
     }
@@ -1513,7 +1513,7 @@ export function createServer(options: CreateServerOptions = {}) {
     requireAcademyUnlocked(req, companyId);
     requireDeclaredKey(req, companyId);
     // A group with no register of its own holds no legal records (companies/umbrella.ts).
-    if (writesLegalRecord(req.method, declOf(req)?.permission) && store.isUmbrellaCompany(companyId)) {
+    if (writesLegalRecord(req.method, declOf(req)?.permission, declOf(req)?.path) && store.isUmbrellaCompany(companyId)) {
       throw new HttpError(400, UMBRELLA_REFUSAL);
     }
   };
@@ -1606,12 +1606,12 @@ export function createServer(options: CreateServerOptions = {}) {
     const canOverride = (overage: number) => allowsRule(req, companyId, 'INVOICES_CREDIT_OVERRIDE', { amount: overage });
     const asked = Boolean(req.body && typeof req.body === 'object' && (req.body as Record<string, unknown>).overrideCreditLimit === true);
     try {
-      return store.withinCreditLimit(clientId, change);
+      return store.withinCreditLimit(clientId, change, { companyId });
     } catch (error) {
       if (!(error instanceof CreditLimitError)) throw error;
       const overage = Math.max(0, error.owed + error.adding - error.limit);
       const allowed = canOverride(overage);
-      if (asked && allowed) return store.withinCreditLimit(clientId, change, { override: true });
+      if (asked && allowed) return store.withinCreditLimit(clientId, change, { override: true, companyId });
       // The limit itself is the client_terms field.
       if (!seesField(req, companyId, 'client_terms')) {
         throw new HttpError(409, `${error.clientName} would go over their credit limit.`, {
@@ -1665,6 +1665,41 @@ export function createServer(options: CreateServerOptions = {}) {
     );
     if (!allowed) throw forbidden(companyId, declared);
     if (engine === 'v2' && declared) (req as DecidedRequest).authzDecided = true;
+  };
+
+  /**
+   * The route gate for a record of a contact book (companies/book.ts): it
+   * passes where the person passes it in any company sharing the book (the
+   * group, then each of its shared companies), a union of what they hold and
+   * never more. Returns that company, whose rules then answer for masks and
+   * visibility. A record of a company's own book: exactly requireCompanyRoles.
+   */
+  const requireBookRoles = (
+    req: AuthedRequest,
+    recordCompanyId: string,
+    roles: UserRole[],
+    opts: { key?: string; visibleContactId?: string; notFound?: string } = {},
+  ): string => {
+    const members = store.contactBookMembers(recordCompanyId);
+    const candidates = members.length > 1 ? members : [recordCompanyId];
+    let refusal: unknown;
+    let hidden: unknown;
+    for (const companyId of candidates) {
+      try {
+        requireCompanyRoles(req, companyId, roles, opts.key);
+      } catch (error) {
+        refusal ??= error;
+        continue;
+      }
+      // With a contact: the company must also show it to this person (a private one stays private).
+      if (opts.visibleContactId && !canSee(req, 'contacts', companyId, opts.visibleContactId)) {
+        hidden ??= new HttpError(404, opts.notFound ?? 'Not found.');
+        continue;
+      }
+      return companyId;
+    }
+    // Allowed somewhere but shown nowhere: it does not exist for them.
+    throw hidden ?? refusal;
   };
 
   /**
@@ -1805,7 +1840,8 @@ export function createServer(options: CreateServerOptions = {}) {
   const ensureClientBelongsToCompany = (clientId: string | undefined, companyId: string) => {
     if (!clientId) return;
     const client = store.getClientById(clientId);
-    if (!client || client.companyId !== companyId) {
+    // A client of the company's book (the group's, when it shares the group's work).
+    if (!client || !store.sameContactBook(client.companyId, companyId)) {
       throw new HttpError(400, `Client ${clientId} does not belong to company ${companyId}.`);
     }
   };
@@ -1865,7 +1901,7 @@ export function createServer(options: CreateServerOptions = {}) {
   ) => {
     if (!supplierId) return undefined;
     const supplier = store.getSupplierById(supplierId);
-    if (!supplier || supplier.companyId !== companyId) {
+    if (!supplier || !store.sameContactBook(supplier.companyId, companyId)) {
       throw new HttpError(400, `Supplier ${supplierId} does not belong to company ${companyId}.`);
     }
     return supplier;
@@ -2967,7 +3003,9 @@ export function createServer(options: CreateServerOptions = {}) {
         default: return undefined;
       }
     })();
-    if (owner !== companyId) throw new HttpError(400, 'The linked record does not belong to this company.');
+    // Clients and contacts: the company's book (the group's, when it shares the group's work).
+    const inBook = (recordType === 'client' || recordType === 'contact') && owner !== undefined && store.sameContactBook(owner, companyId);
+    if (owner !== companyId && !inBook) throw new HttpError(400, 'The linked record does not belong to this company.');
   };
 
   // A document's fill-in values: a flat map of short strings, nothing else.
@@ -4376,6 +4414,16 @@ export function createServer(options: CreateServerOptions = {}) {
 	    }),
 	  );
 
+  // Contacts of the company's book that look like the same one (same tax number or phone): suggestions, nothing merged.
+  app.get(
+    '/companies/:companyId/contact-book/duplicates',
+    authMiddleware,
+    handler((req, res) => {
+      requireCompanyRoles(req, req.params.companyId, ['Admin', 'Manager', 'Employee', 'Accountant']);
+      res.json(store.contactBookDuplicates(req.params.companyId, viewerOf(req)));
+    }),
+  );
+
   app.get(
     '/companies/:companyId/contacts/export',
     authMiddleware,
@@ -4537,9 +4585,8 @@ export function createServer(options: CreateServerOptions = {}) {
     handler((req, res) => {
       const contact = store.getContactById(req.params.id);
       if (!contact) { res.status(404).json({ error: 'Not found' }); return; }
-      requireCompanyRoles(req, contact.companyId, companyManagementRoles);
-      requireVisible(req, 'contacts', contact.companyId, contact.id);
-      res.json(maskFor(req, contact.companyId, 'contact', contact));
+      const at = requireBookRoles(req, contact.companyId, companyManagementRoles, { visibleContactId: contact.id });
+      res.json(maskFor(req, at, 'contact', contact));
     }),
   );
 
@@ -4549,11 +4596,9 @@ export function createServer(options: CreateServerOptions = {}) {
     handler((req, res) => {
       const existing = store.getContactById(req.params.id);
       if (!existing) { res.status(404).json({ error: 'Not found' }); return; }
-      requireCompanyRoles(req, existing.companyId, companyManagementRoles);
-      // A contact the person may not see does not exist for them.
-      requireVisible(req, 'contacts', existing.companyId, existing.id, 'Contact not found.');
+      const at = requireBookRoles(req, existing.companyId, companyManagementRoles, { visibleContactId: existing.id, notFound: 'Contact not found.' });
       const body = asRecord(req.body, 'body');
-      requireFieldEdits(req, existing.companyId, 'contact', body, existing);
+      requireFieldEdits(req, at, 'contact', body, existing);
       const influencerAccounts = body.influencerAccounts !== undefined ? parseInfluencerAccounts(body.influencerAccounts) : undefined;
       if (existing.roles?.includes('Influencer')) {
         assertNoHandleClash(store, existing.companyId, {
@@ -4600,7 +4645,7 @@ export function createServer(options: CreateServerOptions = {}) {
       }
       // Shared fields follow to the same contact in other group companies the editor may edit.
       const linkedSkipped = followLinks(routeContext, req, 'contact', contact, Object.keys(body));
-      res.json({ ...maskFor(req, existing.companyId, 'contact', contact), linkedSkipped });
+      res.json({ ...maskFor(req, at, 'contact', contact), linkedSkipped });
     }),
   );
 
@@ -4611,13 +4656,12 @@ export function createServer(options: CreateServerOptions = {}) {
     handler((req, res) => {
       const existing = store.getContactById(req.params.id);
       if (!existing) throw new HttpError(404, 'Contact not found.');
-      requireCompanyRoles(req, existing.companyId, companyManagementRoles);
-      requireVisible(req, 'contacts', existing.companyId, existing.id, 'Contact not found.');
+      const at = requireBookRoles(req, existing.companyId, companyManagementRoles, { visibleContactId: existing.id, notFound: 'Contact not found.' });
       const body = asRecord(req.body, 'body');
       const accounts = parsePayoutAccounts(body.payoutAccounts, existing.payoutAccounts ?? []);
-      requireFieldEdits(req, existing.companyId, 'contact', { payoutAccounts: accounts }, existing);
+      requireFieldEdits(req, at, 'contact', { payoutAccounts: accounts }, existing);
       const updated = withActor(req, () => store.setContactPayoutAccounts(existing.id, accounts));
-      res.json(maskFor(req, existing.companyId, 'contact', updated));
+      res.json(maskFor(req, at, 'contact', updated));
     }),
   );
 
@@ -4627,14 +4671,13 @@ export function createServer(options: CreateServerOptions = {}) {
     handler((req, res) => {
       const contact = store.getContactById(req.params.id);
       if (!contact) { res.status(404).json({ error: 'Not found' }); return; }
-      requireCompanyRoles(req, contact.companyId, companyManagementRoles);
-      requireVisible(req, 'contacts', contact.companyId, contact.id, 'Contact not found.');
+      const at = requireBookRoles(req, contact.companyId, companyManagementRoles, { visibleContactId: contact.id, notFound: 'Contact not found.' });
       const body = asRecord(req.body, 'body');
       const role = requiredString(body.role, 'role') as any;
       if (role === 'Influencer' && !contact.roles?.includes('Influencer')) assertNoHandleClash(store, contact.companyId, contact);
       store.addContactRole(req.params.id, contact.companyId, role, 'Manual');
       if (role === 'Influencer') fetchNewInfluencers(contact.companyId);
-      res.json(maskFor(req, contact.companyId, 'contact', store.getContactById(req.params.id)));
+      res.json(maskFor(req, at, 'contact', store.getContactById(req.params.id)));
     }),
   );
 
@@ -4648,79 +4691,94 @@ export function createServer(options: CreateServerOptions = {}) {
     handler((req, res) => {
       const contact = store.getContactById(req.params.id);
       if (!contact) throw new HttpError(404, 'Contact not found.');
-      requireCompanyRoles(req, contact.companyId, [
-        'Admin',
-        'Manager',
-        'Accountant',
-        'Employee',
-      ]);
-      const companyId = contact.companyId;
+      const summaryRoles: UserRole[] = ['Admin', 'Manager', 'Accountant', 'Employee'];
       // A private contact the person may not see does not exist for them.
-      requireVisible(req, 'contacts', companyId, contact.id, 'Contact not found.');
-      // Sections from a module the company switched off stay empty.
-      const on = (module: string) => store.isModuleEnabled(companyId, module);
+      const at = requireBookRoles(req, contact.companyId, summaryRoles, { visibleContactId: contact.id, notFound: 'Contact not found.' });
+      // A contact of a group's book: its records in every company of the book this person may open there (a union, never more).
+      const summaryCompanies = store.contactBookMembers(contact.companyId).length > 1
+        ? store.contactBookMembers(contact.companyId).filter((id) => {
+          try { requireCompanyRoles(req, id, summaryRoles); return canSee(req, 'contacts', id, contact.id); } catch { return false; }
+        })
+        : [at];
+      const sectionsOf = (companyId: string) => {
+        // Sections from a module the company switched off stay empty.
+        const on = (module: string) => store.isModuleEnabled(companyId, module);
+        // Clients and suppliers are contact-backed: the "client" id an invoice/order
+        // carries is `contact.clientId || contact.id` (see contactToClient), and the
+        // supplier id is `contact.supplierId || contact.id`. A contact created in the
+        // CRM without an explicit clientId is still a valid client — its own id is the
+        // client id used across invoices, sales orders, and projects. Matching only on
+        // contact.clientId therefore misses every unlinked contact and shows all zeros.
+        const linkedClientId = contact.clientId || contact.id;
+        const linkedSupplierId = contact.supplierId || contact.id;
 
-      // Clients and suppliers are contact-backed: the "client" id an invoice/order
-      // carries is `contact.clientId || contact.id` (see contactToClient), and the
-      // supplier id is `contact.supplierId || contact.id`. A contact created in the
-      // CRM without an explicit clientId is still a valid client — its own id is the
-      // client id used across invoices, sales orders, and projects. Matching only on
-      // contact.clientId therefore misses every unlinked contact and shows all zeros.
-      const linkedClientId = contact.clientId || contact.id;
-      const linkedSupplierId = contact.supplierId || contact.id;
+        const invoices = (on('invoices') ? store.listInvoices(companyId) : ([] as ReturnType<typeof store.listInvoices>))
+          .filter(
+            (inv) =>
+              inv.contactId === contact.id ||
+              (linkedClientId && inv.clientId === linkedClientId),
+          );
+        const salesOrders = (on('sales') ? store.listSalesOrders(companyId) : ([] as ReturnType<typeof store.listSalesOrders>))
+          .filter(
+            (order) =>
+              order.contactId === contact.id ||
+              (linkedClientId && order.clientId === linkedClientId),
+          );
+        const purchaseOrders = (on('purchasing') ? store.listPurchaseOrders(companyId) : ([] as ReturnType<typeof store.listPurchaseOrders>))
+          .filter((po) => po.supplierId === linkedSupplierId || (po as { contactId?: string }).contactId === contact.id);
 
-      const invoices = (on('invoices') ? store.listInvoices(companyId) : ([] as ReturnType<typeof store.listInvoices>))
-        .filter(
-          (inv) =>
-            inv.contactId === contact.id ||
-            (linkedClientId && inv.clientId === linkedClientId),
-        );
-      const salesOrders = (on('sales') ? store.listSalesOrders(companyId) : ([] as ReturnType<typeof store.listSalesOrders>))
-        .filter(
-          (order) =>
-            order.contactId === contact.id ||
-            (linkedClientId && order.clientId === linkedClientId),
-        );
-      const purchaseOrders = (on('purchasing') ? store.listPurchaseOrders(companyId) : ([] as ReturnType<typeof store.listPurchaseOrders>))
-        .filter((po) => po.supplierId === linkedSupplierId || (po as { contactId?: string }).contactId === contact.id);
+        // Work this contact is paid for: campaign deliverables they deliver (the
+        // vendor, else the influencer on it). Their bills are this contact's
+        // payouts even when the bill names no supplier (bills made before the
+        // supplier id was set on them).
+        const paidWork = on('campaigns') ? store.listPaidWorkOf(companyId, contact.id) : [];
+        const payoutBillIds = new Set(paidWork.map((d) => d.vendorBillId).filter((id): id is string => Boolean(id)));
+        const vendorBills = (on('vendor-bills') ? store.listVendorBills(companyId) : ([] as ReturnType<typeof store.listVendorBills>))
+          .filter((bill) => bill.supplierId === linkedSupplierId || payoutBillIds.has(bill.id));
 
-      // Work this contact is paid for: campaign deliverables they deliver (the
-      // vendor, else the influencer on it). Their bills are this contact's
-      // payouts even when the bill names no supplier (bills made before the
-      // supplier id was set on them).
-      const paidWork = on('campaigns') ? store.listPaidWorkOf(companyId, contact.id) : [];
-      const payoutBillIds = new Set(paidWork.map((d) => d.vendorBillId).filter((id): id is string => Boolean(id)));
-      const vendorBills = (on('vendor-bills') ? store.listVendorBills(companyId) : ([] as ReturnType<typeof store.listVendorBills>))
-        .filter((bill) => bill.supplierId === linkedSupplierId || payoutBillIds.has(bill.id));
-
-      // Campaigns: the client's own, and those this contact works on.
-      const workCampaignIds = new Set(paidWork.map((d) => d.campaignId));
-      const campaigns = on('campaigns')
-        ? store.listCrmCampaigns(companyId, true, viewerOf(req)).filter((cmp) => cmp.contactId === contact.id || workCampaignIds.has(cmp.id))
-        : [];
-      const visibleCampaignIds = new Set(campaigns.map((cmp) => cmp.id));
-      // What we pay for each piece is the influencer's rate: the rate_cards field.
-      const showCost = seesField(req, companyId, 'rate_cards', { moduleLock: true });
-      const deliverables = paidWork
-        .filter((d) => visibleCampaignIds.has(d.campaignId))
-        .map((d) => ({ ...d, cost: showCost ? d.cost : undefined }));
-      const quotations = (on('sales') ? store.listQuotations(companyId) : ([] as ReturnType<typeof store.listQuotations>))
-        .filter((q) => q.contactId === contact.id || q.clientId === linkedClientId);
-      // What they paid us, newest first, for the statement on the contact page.
-      const payments = invoices
-        .flatMap((inv) => store.listPayments(inv.id).map((p) => ({
-          id: p.id, invoiceId: inv.id, invoiceNumber: inv.invoiceNumber, amount: p.amount, method: p.method ?? null,
-          paidAt: p.paidAt, currency: inv.currency, exchangeRate: inv.exchangeRate ?? 1,
-        })))
-        .sort((a, b) => b.paidAt.getTime() - a.paidAt.getTime());
-      // When we last dealt with them: the latest call, meeting or message logged against the contact.
-      const lastActivityAt = store.lastContactActivityAt(companyId, contact.id);
-      // Opportunities and projects: only those the person may see (authz/visible.ts).
-      const opportunities = (on('crm') ? store.listOpportunities(companyId, viewerOf(req)) : ([] as ReturnType<typeof store.listOpportunities>))
-        .filter((opp) => opp.contactId === contact.id);
-      const projects = linkedClientId && on('projects')
-        ? store.listVisibleProjects([{ companyId, viewer: viewerOf(req) }], { sql: 'p.clientId = ?', params: [linkedClientId] })
-        : [];
+        // Campaigns: the client's own, and those this contact works on.
+        const workCampaignIds = new Set(paidWork.map((d) => d.campaignId));
+        const campaigns = on('campaigns')
+          ? store.listCrmCampaigns(companyId, true, viewerOf(req)).filter((cmp) => cmp.contactId === contact.id || workCampaignIds.has(cmp.id))
+          : [];
+        const visibleCampaignIds = new Set(campaigns.map((cmp) => cmp.id));
+        // What we pay for each piece is the influencer's rate: the rate_cards field.
+        const showCost = seesField(req, companyId, 'rate_cards', { moduleLock: true });
+        const deliverables = paidWork
+          .filter((d) => visibleCampaignIds.has(d.campaignId))
+          .map((d) => ({ ...d, cost: showCost ? d.cost : undefined }));
+        const quotations = (on('sales') ? store.listQuotations(companyId) : ([] as ReturnType<typeof store.listQuotations>))
+          .filter((q) => q.contactId === contact.id || q.clientId === linkedClientId);
+        // What they paid us, newest first, for the statement on the contact page.
+        const payments = invoices
+          .flatMap((inv) => store.listPayments(inv.id).map((p) => ({
+            id: p.id, invoiceId: inv.id, invoiceNumber: inv.invoiceNumber, amount: p.amount, method: p.method ?? null,
+            paidAt: p.paidAt, currency: inv.currency, exchangeRate: inv.exchangeRate ?? 1,
+          })))
+          .sort((a, b) => b.paidAt.getTime() - a.paidAt.getTime());
+        // When we last dealt with them: the latest call, meeting or message logged against the contact.
+        const lastActivityAt = store.lastContactActivityAt(companyId, contact.id);
+        // Opportunities and projects: only those the person may see (authz/visible.ts).
+        const opportunities = (on('crm') ? store.listOpportunities(companyId, viewerOf(req)) : ([] as ReturnType<typeof store.listOpportunities>))
+          .filter((opp) => opp.contactId === contact.id);
+        const projects = linkedClientId && on('projects')
+          ? store.listVisibleProjects([{ companyId, viewer: viewerOf(req) }], { sql: 'p.clientId = ?', params: [linkedClientId] })
+          : [];
+        return { invoices, salesOrders, purchaseOrders, vendorBills, campaigns, deliverables, quotations, payments, opportunities, projects, lastActivityAt };
+      };
+      const parts = summaryCompanies.map(sectionsOf);
+      const all = <K extends keyof ReturnType<typeof sectionsOf>>(key: K) => parts.flatMap((part) => part[key] as any[]) as ReturnType<typeof sectionsOf>[K];
+      const invoices = all('invoices');
+      const salesOrders = all('salesOrders');
+      const purchaseOrders = all('purchaseOrders');
+      const vendorBills = all('vendorBills');
+      const campaigns = all('campaigns');
+      const deliverables = all('deliverables');
+      const quotations = all('quotations');
+      const payments = all('payments').sort((x, y) => y.paidAt.getTime() - x.paidAt.getTime());
+      const opportunities = all('opportunities');
+      const projects = all('projects');
+      const lastActivityAt = parts.map((part) => part.lastActivityAt).filter((v): v is string => Boolean(v)).sort().pop() ?? null;
 
       const totals = {
         invoiceCount: invoices.length,
@@ -4752,7 +4810,7 @@ export function createServer(options: CreateServerOptions = {}) {
       };
 
       res.json({
-        contact: maskFor(req, companyId, 'contact', contact, { moduleLock: true }),
+        contact: maskFor(req, at, 'contact', contact, { moduleLock: true }),
         totals,
         invoices: invoices.slice(0, 50),
         salesOrders: salesOrders.slice(0, 50),
@@ -4769,6 +4827,8 @@ export function createServer(options: CreateServerOptions = {}) {
         quotations: quotations.slice(0, 50),
         payments: payments.slice(0, 100),
         lastActivityAt,
+        // A contact of a group's book: the company of the book whose rules answered for this person (its people, fields, files).
+        workingCompanyId: at,
         // The same contact in other companies of the group that the person may open (wave 3).
         alsoIn: store.linkedCopies('contact', contact.id)
           .filter((copy) => accessibleCompanyIds(req.user!).includes(copy.companyId) && canSee(req, 'contacts', copy.companyId, copy.id))
@@ -4783,10 +4843,9 @@ export function createServer(options: CreateServerOptions = {}) {
     handler((req, res) => {
       const contact = store.getContactById(req.params.id);
       if (!contact) { res.status(404).json({ error: 'Not found' }); return; }
-      requireCompanyRoles(req, contact.companyId, companyManagementRoles);
-      requireVisible(req, 'contacts', contact.companyId, contact.id, 'Contact not found.');
+      const at = requireBookRoles(req, contact.companyId, companyManagementRoles, { visibleContactId: contact.id, notFound: 'Contact not found.' });
       store.removeContactRole(req.params.id, req.params.role as any);
-      res.json(maskFor(req, contact.companyId, 'contact', store.getContactById(req.params.id)));
+      res.json(maskFor(req, at, 'contact', store.getContactById(req.params.id)));
     }),
   );
 
@@ -4796,8 +4855,7 @@ export function createServer(options: CreateServerOptions = {}) {
     handler((req, res) => {
       const contact = store.getContactById(req.params.id);
       if (!contact) { res.status(404).json({ error: 'Not found' }); return; }
-      requireCompanyRoles(req, contact.companyId, companyManagementRoles);
-      requireVisible(req, 'contacts', contact.companyId, contact.id, 'Contact not found.');
+      const at = requireBookRoles(req, contact.companyId, companyManagementRoles, { visibleContactId: contact.id, notFound: 'Contact not found.' });
       // Say what still uses it, by kind and count, so the page can explain in the reader's language.
       const blockers = store.contactReferences(contact.id);
       if (blockers.length > 0) {
@@ -4818,11 +4876,12 @@ export function createServer(options: CreateServerOptions = {}) {
     handler((req, res) => {
       const contact = store.getContactById(req.params.id);
       if (!contact) { res.status(404).json({ error: 'Not found' }); return; }
-      requireCompanyRoles(req, contact.companyId, companyManagementRoles);
+      // Logged in the company where the person works with the contact (a group's book contact is shared).
+      const at = requireBookRoles(req, contact.companyId, companyManagementRoles);
       const body = asRecord(req.body, 'body');
       const activity = withActor(req, () =>
         store.createCrmActivity({
-          companyId: contact.companyId,
+          companyId: at,
           contactId: req.params.id,
           category: enumValue(body.category, 'category', activityCategories),
           summary: requiredString(body.summary, 'summary', { min: 1 }),
@@ -4844,10 +4903,18 @@ export function createServer(options: CreateServerOptions = {}) {
     handler((req, res) => {
       const contact = store.getContactById(req.params.id);
       if (!contact) { res.status(404).json({ error: 'Not found' }); return; }
-      requireCompanyRoles(req, contact.companyId, companyManagementRoles);
-      requireVisible(req, 'contacts', contact.companyId, contact.id);
+      const at = requireBookRoles(req, contact.companyId, companyManagementRoles, { visibleContactId: contact.id });
       const limit = req.query.limit ? Number(req.query.limit) : 50;
-      res.json(store.listActivityEvents(contact.companyId, { entityType: 'contact', entityId: req.params.id, limit }).map((event) => maskEvent(req, event)));
+      // A group's book contact: what was logged with it in every company of the book this person may open.
+      const from = store.contactBookMembers(contact.companyId).length > 1
+        ? store.contactBookMembers(contact.companyId).filter((id) => {
+          try { requireCompanyRoles(req, id, companyManagementRoles); return true; } catch { return false; }
+        })
+        : [at];
+      const events = from.flatMap((id) => store.listActivityEvents(id, { entityType: 'contact', entityId: req.params.id, limit }))
+        .sort((x, y) => new Date(y.createdAt).getTime() - new Date(x.createdAt).getTime())
+        .slice(0, limit);
+      res.json(events.map((event) => maskEvent(req, event)));
     }),
   );
 
@@ -4858,10 +4925,8 @@ export function createServer(options: CreateServerOptions = {}) {
     handler((req, res) => {
       const contact = store.getContactById(req.params.id);
       if (!contact) { res.status(404).json({ error: 'Not found' }); return; }
-      requireCompanyRoles(req, contact.companyId, ['Admin', 'Manager', 'Employee', 'Accountant']);
-      // A contact the person may not see does not exist for them (the response echoes it).
-      requireVisible(req, 'contacts', contact.companyId, contact.id);
-      const managesAll = allowsRule(req, contact.companyId, 'CONTACTS_ALL_WRITE');
+      const at = requireBookRoles(req, contact.companyId, ['Admin', 'Manager', 'Employee', 'Accountant'], { visibleContactId: contact.id });
+      const managesAll = allowsRule(req, at, 'CONTACTS_ALL_WRITE');
       // Employees can only patch contacts they own
       if (!managesAll && contact.ownerUserId && contact.ownerUserId !== req.user!.id) {
         throw new HttpError(403, 'You can only update your own contacts.');
@@ -4882,7 +4947,7 @@ export function createServer(options: CreateServerOptions = {}) {
         nextFollowupNote: clearableString(body, 'nextFollowupNote'),
         visibility: body.visibility !== undefined ? enumValue(body.visibility, 'visibility', ['Public', 'Private'] as const) : undefined,
       });
-      res.json(maskFor(req, contact.companyId, 'contact', updated));
+      res.json(maskFor(req, at, 'contact', updated));
     }),
   );
 
@@ -4899,12 +4964,12 @@ export function createServer(options: CreateServerOptions = {}) {
 	        const contactId = rawId.slice('contact:'.length);
 	        const contact = store.getContactById(contactId);
 	        if (!contact) throw new HttpError(404, 'Contact not found.');
-	        requireCompanyRoles(req, contact.companyId, ['Admin', 'Manager', 'Employee', 'Accountant']);
+	        const at = requireBookRoles(req, contact.companyId, ['Admin', 'Manager', 'Employee', 'Accountant']);
 	        const updated = store.updateContact(contactId, {
 	          nextFollowupDate: null,
 	          nextFollowupNote: '',
 	        });
-	        res.json(maskFor(req, contact.companyId, 'contact', updated));
+	        res.json(maskFor(req, at, 'contact', updated));
 	        return;
 	      }
 		      const followup = store.getFollowupById(rawId);
@@ -4938,12 +5003,12 @@ export function createServer(options: CreateServerOptions = {}) {
 	        const contactId = rawId.slice('contact:'.length);
 	        const contact = store.getContactById(contactId);
 	        if (!contact) throw new HttpError(404, 'Contact not found.');
-	        requireCompanyRoles(req, contact.companyId, ['Admin', 'Manager', 'Employee', 'Accountant']);
+	        const at = requireBookRoles(req, contact.companyId, ['Admin', 'Manager', 'Employee', 'Accountant']);
 	        const updated = store.updateContact(contactId, {
 	          nextFollowupDate: dueDate,
 	          nextFollowupNote: optionalString(body.nextAction) ?? contact.nextFollowupNote,
 	        });
-	        res.json(maskFor(req, contact.companyId, 'contact', updated));
+	        res.json(maskFor(req, at, 'contact', updated));
 	        return;
 	      }
 		      const followup = store.getFollowupById(rawId);
@@ -4978,7 +5043,7 @@ export function createServer(options: CreateServerOptions = {}) {
       const entityId = requiredString(body.entityId, 'entityId');
       if (entityType === 'contact') {
         const c = store.getContactById(entityId);
-        if (!c || c.companyId !== req.params.companyId) throw new HttpError(404, 'Contact not found.');
+        if (!c || !store.sameContactBook(c.companyId, req.params.companyId)) throw new HttpError(404, 'Contact not found.');
       }
       const ownerUserId = optionalString(body.ownerUserId) ?? req.user!.id;
       const owner = store.getUserById(ownerUserId);
@@ -5550,7 +5615,7 @@ export function createServer(options: CreateServerOptions = {}) {
 		      const contactId = optionalString(body.contactId);
 		      if (contactId) {
 		        const contact = store.getContactById(contactId);
-		        if (!contact || contact.companyId !== req.params.companyId) throw new HttpError(400, 'Contact must belong to the selected company.');
+		        if (!contact || !store.sameContactBook(contact.companyId, req.params.companyId)) throw new HttpError(400, 'Contact must belong to the selected company.');
 		      }
 		      const managesAll = allowsRule(req, req.params.companyId, 'CAMPAIGNS_ALL_WRITE');
 		      const campaign = withActor(req, () =>
@@ -6480,7 +6545,7 @@ export function createServer(options: CreateServerOptions = {}) {
       requireCompanyRoles(req, req.params.companyId, companyManagementRoles);
       // What each client could owe now, for the credit limit beside it.
       // The credit limit is the client_terms field (authz/mask.ts).
-      res.json(store.listClients(req.params.companyId).map((c) => maskFor(req, c.companyId, 'client', { ...c, creditExposure: store.clientCreditExposure(c.id) })));
+      res.json(store.listClients(req.params.companyId).map((c) => maskFor(req, req.params.companyId, 'client', { ...c, creditExposure: store.clientCreditExposure(c.id, req.params.companyId) })));
     }),
   );
 
@@ -7835,7 +7900,7 @@ export function createServer(options: CreateServerOptions = {}) {
       const contactId = body.contactId !== undefined ? optionalString(body.contactId) ?? null : undefined;
       if (contactId) {
         const contact = store.getContactById(contactId);
-        if (!contact || contact.companyId !== existing.companyId) throw new HttpError(400, 'Contact does not belong to this company.');
+        if (!contact || !store.sameContactBook(contact.companyId, existing.companyId)) throw new HttpError(400, 'Contact does not belong to this company.');
       }
       const expectedDate = body.expectedDate === null || body.expectedDate === '' ? null : optionalDateInput(body.expectedDate);
       try {

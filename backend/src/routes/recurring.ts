@@ -18,7 +18,7 @@ export function registerRecurringRoutes(app: Express, ctx: RouteContext): void {
     if (kind === 'invoice') ensureClientBelongsToCompany(partyId, companyId);
     else {
       const supplier = store.getSupplierById(partyId);
-      if (!supplier || supplier.companyId !== companyId) throw new HttpError(400, 'Supplier does not belong to this company.');
+      if (!supplier || !store.sameContactBook(supplier.companyId, companyId)) throw new HttpError(400, 'Supplier does not belong to this company.');
     }
     let content = existing?.content;
     if (body.content !== undefined) {

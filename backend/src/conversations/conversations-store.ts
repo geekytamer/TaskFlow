@@ -71,7 +71,7 @@ export class ConversationsStore {
       this.generalThread(companyId, contactId);
       return existing;
     }
-    const owner = this.db.prepare('SELECT ownerUserId FROM contacts WHERE id = ? AND companyId = ?').get(contactId, companyId) as
+    const owner = this.db.prepare('SELECT ownerUserId FROM contacts WHERE id = ?').get(contactId) as
       | { ownerUserId: string | null }
       | undefined;
     const conversation: Conversation = {
