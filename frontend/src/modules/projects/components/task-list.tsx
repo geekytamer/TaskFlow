@@ -521,9 +521,10 @@ export function TaskList({ projectId }: { projectId?: string }) {
   /** In a list spanning several companies, each task says which one it is in. */
   const companyNameOf = companyName;
 
-  /** Say which company a task is in only when the view holds one from elsewhere. */
+  /** Say which company a task is in only when the view holds one kept in another
+   *  company. Group work done for a member company is group work: no label. */
   const showCompany = React.useMemo(
-    () => !projectId && scopedTasks.some((t) => t.companyId !== selectedCompanyId || Boolean(t.forCompanyId)),
+    () => !projectId && scopedTasks.some((t) => t.companyId !== selectedCompanyId),
     [projectId, scopedTasks, selectedCompanyId],
   );
 
@@ -662,7 +663,7 @@ export function TaskList({ projectId }: { projectId?: string }) {
         assignees={assignees}
         overdue={overdue}
         showProject={!projectId}
-        companyName={showCompany || task.guest ? (task.forCompanyId ? companyNameOf(task.forCompanyId) : task.companyName ?? companyNameOf(task.companyId)) : undefined}
+        companyName={task.guest ? task.companyName ?? companyNameOf(task.companyId) : showCompany && task.companyId !== selectedCompanyId ? companyNameOf(task.companyId) : undefined}
         onOpen={() => setSelectedTask(task)}
         onStatusChange={(next) => handleStatusChange(task, next, ownPart)}
         viewStatus={status}
