@@ -902,10 +902,15 @@ export function createServer(options: CreateServerOptions = {}) {
     setInterval(runReminders, 60 * 60 * 1000).unref?.();
 
     // Hourly: the email summary of each person whose summary is due (weekly on Sunday 08:00 Muscat by default).
+    // One run at a time: a slow send must not let the next hour send the same summary again.
+    let summariesRunning = false;
     const runSummaries = () => {
+      if (summariesRunning) return;
+      summariesRunning = true;
       void sendEmailSummaries(store, new Date(), undefined, (error) => logger.error('[notifications] summary email failed', error))
         .then((n) => { if (n > 0) logger.info(`[notifications] ${n} summary email(s) sent`); })
-        .catch((error) => logger.error('[notifications] summary run failed', error));
+        .catch((error) => logger.error('[notifications] summary run failed', error))
+        .finally(() => { summariesRunning = false; });
     };
     setTimeout(runSummaries, 2 * 60 * 1000).unref?.();
     setInterval(runSummaries, 60 * 60 * 1000).unref?.();

@@ -110,16 +110,24 @@ export const sendSummaryEmail: SummarySender = async ({ to, name, frequency, sec
   return send(to, `ملخص ${weekly ? 'الأسبوع' : 'اليوم'}: ${count} أمر · Your ${weekly ? 'weekly' : 'daily'} summary`, html);
 };
 
+/** A failed send waits this long before it is tried again (quota or a bad address must not cost a request every hour). */
+const RETRY_AFTER_MS = 6 * 60 * 60 * 1000;
+const lastFailure = new Map<string, number>();
+
 /**
- * Hourly: everyone whose summary is due gets it. A failed send keeps the items
- * for the next hour; a person with nothing to say about still has the period
- * marked, so a quiet week costs no email.
+ * Hourly: everyone whose summary is due gets it. The period is claimed before
+ * the send, so a crash after a good send never sends it twice; a failed send
+ * gives the period back and is tried again after RETRY_AFTER_MS. A person with
+ * nothing to report still has the period marked, so a quiet week costs no
+ * email. While the summary is off, the clock keeps moving and the items are
+ * settled, so turning it back on never sends weeks of old news.
  */
 export async function sendEmailSummaries(
   store: DataStore,
   now: Date,
   sender: SummarySender = sendSummaryEmail,
   onError: (error: unknown) => void = () => {},
+  failures: Map<string, number> = lastFailure,
 ): Promise<number> {
   let sent = 0;
   for (const user of store.listUsers()) {
@@ -127,18 +135,35 @@ export async function sendEmailSummaries(
       if (!user.email) continue;
       const prefs = store.getNotificationPrefs(user.id);
       const last = store.getSummarySentAt(user.id);
+      if (prefs.summary === 'off') {
+        store.markNotificationEmailed(store.listPendingDigestNotifications(user.id).map((n) => n.id));
+        store.setSummarySentAt(user.id, now);
+        continue;
+      }
       if (!summaryDue(prefs.summary, last, now)) continue;
+      const failedAt = failures.get(user.id);
+      if (failedAt !== undefined && now.getTime() - failedAt < RETRY_AFTER_MS) continue;
       const pending = store.listPendingDigestNotifications(user.id);
       const since = last ?? new Date(now.getTime() - (prefs.summary === 'daily' ? DAY_MS : 7 * DAY_MS));
       const emailable = pending.filter((n) => prefs[n.category].email);
       const { send: items } = summaryItems(emailable, { since, resolved: (n) => store.isReminderSettled(n) });
+      store.setSummarySentAt(user.id, now);
       if (items.length > 0) {
-        const result = await sender({ to: user.email, name: user.name, frequency: prefs.summary, sections: summarySections(items) });
-        if (!result.sent) continue;
+        let result: EmailResult;
+        try {
+          result = await sender({ to: user.email, name: user.name, frequency: prefs.summary, sections: summarySections(items) });
+        } catch (error) {
+          result = { sent: false, error: String(error) };
+        }
+        if (!result.sent) {
+          if (last) store.setSummarySentAt(user.id, last);
+          failures.set(user.id, now.getTime());
+          continue;
+        }
+        failures.delete(user.id);
         sent++;
       }
       store.markNotificationEmailed(pending.map((n) => n.id));
-      store.setSummarySentAt(user.id, now);
     } catch (error) {
       onError(error);
     }

@@ -84,16 +84,50 @@ test('one summary email per person per week, without repeats or finished work', 
   assert.equal(sent.filter((s) => s.to === 'jana@x.example').length, 0, 'nothing more until next week');
 });
 
-test('a failed send is tried again; off sends nothing', async () => {
+test('a failed send is tried again after six hours, not every hour', async () => {
+  const { store, user, task, remind } = setup();
+  remind(task('Late one'));
+  const before = new Date(Date.now() - 8 * 86400000);
+  store.setSummarySentAt(user.id, before);
+  const failures = new Map();
+  const now = new Date();
+  await sendEmailSummaries(store, now, async () => ({ sent: false, error: 'quota' }), undefined, failures);
+  assert.ok(store.listPendingDigestNotifications(user.id).length > 0, 'kept for the next try');
+  assert.equal(store.getSummarySentAt(user.id).getTime(), before.getTime(), 'the period is given back');
+  let calls = 0;
+  const ok = async (input) => { if (input.to === 'jana@x.example') calls++; return { sent: true }; };
+  await sendEmailSummaries(store, new Date(now.getTime() + 60 * 60 * 1000), ok, undefined, failures);
+  assert.equal(calls, 0, 'not an hour later');
+  await sendEmailSummaries(store, new Date(now.getTime() + 7 * 60 * 60 * 1000), ok, undefined, failures);
+  assert.equal(calls, 1, 'six hours later');
+});
+
+test('a good send is never sent twice, even if saving after it fails', async () => {
   const { store, user, task, remind } = setup();
   remind(task('Late one'));
   store.setSummarySentAt(user.id, new Date(Date.now() - 8 * 86400000));
-  await sendEmailSummaries(store, new Date(), async () => ({ sent: false, error: 'quota' }));
-  assert.ok(store.listPendingDigestNotifications(user.id).length > 0, 'kept for the next try');
+  const mark = store.markNotificationEmailed.bind(store);
+  store.markNotificationEmailed = () => { throw new Error('SQLITE_BUSY'); };
+  let calls = 0;
+  const ok = async (input) => { if (input.to === 'jana@x.example') calls++; return { sent: true }; };
+  await sendEmailSummaries(store, new Date(), ok, undefined, new Map());
+  store.markNotificationEmailed = mark;
+  await sendEmailSummaries(store, new Date(Date.now() + 60 * 60 * 1000), ok, undefined, new Map());
+  assert.equal(calls, 1);
+});
+
+test('off sends nothing, and turning it back on does not send weeks of old news', async () => {
+  const { store, user, task, remind } = setup();
+  store.setSummarySentAt(user.id, new Date(Date.now() - 30 * 86400000));
   store.updateNotificationPrefs(user.id, { ...store.getNotificationPrefs(user.id), summary: 'off' });
+  remind(task('While off'));
   const sent = [];
-  await sendEmailSummaries(store, new Date(), async (input) => { sent.push(input); return { sent: true }; });
-  assert.equal(sent.filter((s) => s.to === 'jana@x.example').length, 0);
+  const ok = async (input) => { if (input.to === 'jana@x.example') sent.push(input); return { sent: true }; };
+  await sendEmailSummaries(store, new Date(), ok, undefined, new Map());
+  assert.equal(sent.length, 0);
+  store.updateNotificationPrefs(user.id, { ...store.getNotificationPrefs(user.id), summary: 'weekly' });
+  await sendEmailSummaries(store, new Date(Date.now() + 60 * 60 * 1000), ok, undefined, new Map());
+  assert.equal(sent.length, 0, 'the clock kept moving while off');
 });
 
 test('people start with the summary clock set, so nobody gets one the moment this ships', () => {

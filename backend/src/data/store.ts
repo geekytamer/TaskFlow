@@ -25026,7 +25026,7 @@ export class DataStore {
       }
       case 'invoice_overdue': {
         const inv = this.getInvoiceById(n.entityId);
-        return !inv || inv.status === 'Paid' || (inv.outstandingAmount ?? inv.total) <= 0;
+        return !inv || inv.status === 'Paid' || inv.status === 'Draft' || (inv.outstandingAmount ?? inv.total) <= 0;
       }
       case 'followup_due': {
         const row = this.db.prepare('SELECT status FROM follow_ups WHERE id = ?').get(n.entityId) as { status: string } | undefined;
