@@ -513,7 +513,7 @@ function GroupDashboardScreen() {
       />
     );
   }
-  return <GroupOverview data={data} loading={loading} myWork={data?.mine ?? null} />;
+  return <GroupOverview data={data} loading={loading} myWork={data?.mine ?? null} days={days} onDays={setDays} />;
 }
 
 /**

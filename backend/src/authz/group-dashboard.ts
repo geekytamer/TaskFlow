@@ -168,3 +168,140 @@ export function groupMyWork(
     insights: mergePersonalInsights(groupId, days, insights),
   };
 }
+
+/**
+ * A group's period figures (the company dashboard's insights) over every
+ * company in play that reports to this person, as one. Money is added only
+ * from companies in the group's own currency; the others are named in
+ * `otherCurrency`, never converted or quietly summed. Counts add up, rates
+ * are weighted by what they were measured on, lists are merged and ranked again.
+ */
+export function groupInsights(
+  ctx: Pick<RouteContext, 'store' | 'allowsRule' | 'accessibleCompanyIds'>,
+  req: AuthedRequest,
+  groupId: string,
+  companyIds: readonly string[],
+  days: number,
+  nowMs = Date.now(),
+) {
+  const { store, allowsRule } = ctx;
+  const reachable = new Set(ctx.accessibleCompanyIds(req.user!));
+  const currency = store.getCompanyFinanceSettings(groupId).currencyCode || 'USD';
+  const parts: Array<{ data: Insights; sameCurrency: boolean }> = [];
+  const otherCurrency: Array<{ id: string; name: string; currencyCode: string }> = [];
+  let finance = false;
+  let operations = false;
+  for (const companyId of companyIds) {
+    if (!reachable.has(companyId)) continue;
+    const ops = allowsRule(req, companyId, 'DASHBOARD_OPERATIONS_READ');
+    const fin = allowsRule(req, companyId, 'DASHBOARD_FINANCE_READ');
+    if (!ops && !fin) continue;
+    finance ||= fin;
+    operations ||= ops;
+    const variant: UserRole = ops && fin ? 'Admin' : ops ? 'Manager' : 'Accountant';
+    const data = dashboardInsights(store, companyId, { userId: req.user!.id, variant }, days, nowMs);
+    const code = store.getCompanyFinanceSettings(companyId).currencyCode || 'USD';
+    const sameCurrency = code === currency;
+    if (!sameCurrency) otherCurrency.push({ id: companyId, name: store.getCompanyById(companyId)?.name ?? companyId, currencyCode: code });
+    parts.push({ data, sameCurrency });
+  }
+
+  type Row = Record<string, any>;
+  const sumRows = <T extends Row>(lists: T[][], key: keyof T): T[] => {
+    const out: T[] = [];
+    for (const list of lists) list.forEach((row, i) => {
+      if (!out[i]) { out[i] = { ...row }; return; }
+      for (const [k, v] of Object.entries(row)) if (k !== key && typeof v === 'number') (out[i] as Row)[k] = r3((out[i] as Row)[k] + v);
+    });
+    return out;
+  };
+  const r3 = (n: number) => Math.round(n * 1000) / 1000;
+  const pick = (list: typeof parts, field: string) => list.map((p) => (p.data as Row)[field]).filter(Array.isArray) as Row[][];
+  const moneyParts = parts.filter((p) => p.sameCurrency);
+
+  // KPIs: money only from the group's currency, counts from all, rates weighted.
+  const kpis = new Map<string, Kpi & { w: number; wv: number; pw: number; pwv: number }>();
+  for (const part of parts) {
+    for (const kpi of ((part.data as Row).kpis ?? []) as Kpi[]) {
+      if (kpi.format === 'currency' && !part.sameCurrency) continue;
+      const seen = kpis.get(kpi.id);
+      const weight = kpi.format === 'percent' ? (kpi.sub?.value ?? 0) : 1;
+      if (!seen) {
+        kpis.set(kpi.id, {
+          ...kpi,
+          spark: kpi.spark ? [...kpi.spark] : undefined,
+          sub: kpi.sub ? { ...kpi.sub } : undefined,
+          w: kpi.value === null ? 0 : weight, wv: kpi.value === null ? 0 : kpi.value * weight,
+          pw: kpi.previous === null ? 0 : 1, pwv: kpi.previous ?? 0,
+        });
+        continue;
+      }
+      if (kpi.format === 'percent') {
+        if (kpi.value !== null) { seen.w += weight; seen.wv += kpi.value * weight; }
+        if (kpi.previous !== null) { seen.pw += 1; seen.pwv += kpi.previous; }
+        if (seen.sub && kpi.sub) seen.sub.value = (seen.sub.value ?? 0) + (kpi.sub.value ?? 0);
+      } else {
+        seen.value = seen.value === null && kpi.value === null ? null : r3((seen.value ?? 0) + (kpi.value ?? 0));
+        seen.previous = seen.previous === null && kpi.previous === null ? null : r3((seen.previous ?? 0) + (kpi.previous ?? 0));
+        if (seen.spark && kpi.spark) seen.spark = seen.spark.map((v, i) => r3(v + (kpi.spark![i] ?? 0)));
+        // Days-to-pay and win rate belong to one company; across several they are not shown.
+        if (seen.sub && seen.sub.kind !== 'count') seen.sub = { ...seen.sub, value: null };
+      }
+    }
+  }
+  const merged = [...kpis.values()].map(({ w, wv, pw, pwv, ...kpi }) => kpi.format === 'percent'
+    ? { ...kpi, value: w > 0 ? Math.round(wv / w) : null, previous: pw ? Math.round(pwv / pw) : null }
+    : kpi);
+
+  const result: Record<string, unknown> = {
+    companyId: groupId,
+    days,
+    currency,
+    variant: finance && operations ? 'Admin' : operations ? 'Manager' : finance ? 'Accountant' : 'Employee',
+    kpis: merged,
+    otherCurrency,
+  };
+
+  const cashflow = pick(moneyParts, 'cashflow');
+  if (cashflow.length) result.cashflow = sumRows(cashflow, 'month');
+  const forecasts = moneyParts.map((p) => (p.data as Row).forecast).filter(Boolean) as Row[];
+  if (forecasts.length) {
+    result.forecast = {
+      weeks: sumRows(forecasts.map((f) => f.weeks as Row[]), 'from'),
+      overdueIncoming: r3(forecasts.reduce((n, f) => n + f.overdueIncoming, 0)),
+      overdueOutgoing: r3(forecasts.reduce((n, f) => n + f.overdueOutgoing, 0)),
+    };
+  }
+  const clients = pick(moneyParts, 'topClients').flat();
+  if (pick(moneyParts, 'topClients').length) {
+    const byName = new Map<string, Row>();
+    for (const c of clients) {
+      const key = c.name || c.clientId;
+      const seen = byName.get(key);
+      if (seen) seen.billed = r3(seen.billed + c.billed); else byName.set(key, { ...c });
+    }
+    const total = [...byName.values()].reduce((n, c) => n + c.billed, 0);
+    result.topClients = [...byName.values()].sort((a, b) => b.billed - a.billed).slice(0, 5)
+      .map((c) => ({ ...c, share: total > 0 ? Math.round((c.billed / total) * 100) : 0 }));
+  }
+  // The pipeline mixes counts with money: counts from all, money from the group's currency.
+  const pipelines = pick(parts, 'pipeline');
+  if (pipelines.length) {
+    const rows = sumRows(pick(moneyParts, 'pipeline').length ? pick(moneyParts, 'pipeline') : pipelines.map((l) => l.map((r) => ({ ...r, value: 0, weighted: 0 }))), 'stage');
+    const counts = sumRows(pipelines, 'stage');
+    result.pipeline = counts.map((row, i) => ({ stage: row.stage, count: row.count, value: rows[i]?.value ?? 0, weighted: rows[i]?.weighted ?? 0 }));
+    result.staleDeals = parts.reduce((n, p) => n + (((p.data as Row).staleDeals as number) ?? 0), 0);
+  }
+  const throughput = pick(parts, 'throughput');
+  if (throughput.length) result.throughput = sumRows(throughput, 'week');
+  const teams = pick(parts, 'team').flat();
+  if (pick(parts, 'team').length) {
+    const byUser = new Map<string, Row>();
+    for (const t of teams) {
+      const seen = byUser.get(t.userId);
+      if (seen) { seen.open += t.open; seen.overdue += t.overdue; } else byUser.set(t.userId, { ...t });
+    }
+    result.team = [...byUser.values()].sort((a, b) => b.overdue - a.overdue || b.open - a.open).slice(0, 8);
+  }
+  return result;
+}
