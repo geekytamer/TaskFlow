@@ -353,7 +353,7 @@ import { runCampaignPass } from './services/whatsappCampaigns';
 import { normalizeNiches } from './niches';
 import { subtreeIds, topOf } from './companies/tree';
 import { planGroupScope, SCOPE_ROLES, scopeGiven, type WorkScope } from './companies/work-scope';
-import { askedCompanyIds, groupDashboard, groupMyWork } from './authz/group-dashboard';
+import { askedCompanyIds, groupDashboard, groupMyWork, groupInsights } from './authz/group-dashboard';
 import { agreementView, setAgreementStatus, syncCampaignAgreements } from './crm/agreements';
 const ledgerAccountTypes: LedgerAccountType[] = [
   'Asset',
@@ -9109,6 +9109,8 @@ export function createServer(options: CreateServerOptions = {}) {
           ...groupDashboard({ store, allowsRule, viewerOf, accessibleCompanyIds }, req, req.params.companyId, tree),
           // The person's own work across the same companies (group-dashboard.ts).
           mine: groupMyWork({ store, allowsKey, viewerOf, accessibleCompanyIds }, req, req.params.companyId, tree, days),
+          // The group's period figures (cash, sales, tasks), merged (group-dashboard.ts).
+          insights: groupInsights({ store, allowsRule, accessibleCompanyIds }, req, req.params.companyId, tree, days),
           separate: separate.map((id) => groupDashboard({ store, allowsRule, viewerOf, accessibleCompanyIds }, req, id, [id])),
         });
       }

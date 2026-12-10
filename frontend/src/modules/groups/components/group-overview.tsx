@@ -20,7 +20,9 @@ import { useCompanyScope } from '@/context/company-scope-context';
 import { useI18n } from '@/context/i18n-context';
 import { CurrencyAmount } from '@/lib/currency';
 import { cn } from '@/lib/utils';
-import type { GroupDashboard, GroupMyWork } from '@/services/dashboardService';
+import type { GroupDashboard, GroupMyWork, InsightPeriod } from '@/services/dashboardService';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { DashboardInsightsView } from '@/modules/dashboard/components/dashboard-insights';
 import { MyWorkStrip } from './my-work-strip';
 import { GroupAddCompany } from './group-add-company';
 import { ScopeBar } from './scope-bar';
@@ -34,12 +36,15 @@ const COLUMNS: Array<{ metricId: string; en: string; ar: string; money?: boolean
   { metricId: 'low-stock-items', en: 'Low stock', ar: 'مخزون منخفض', bad: true },
 ];
 
-export function GroupOverview({ data, loading, myWork }: {
+export function GroupOverview({ data, loading, myWork, days = 30, onDays }: {
   /** The group's dashboard, loaded by the page (dashboard.tsx). */
   data: GroupDashboard | null;
   loading: boolean;
   /** The reader's own work across the same companies, shown on top. */
   myWork: GroupMyWork | null;
+  /** The period the group's figures cover, and how to change it. */
+  days?: InsightPeriod;
+  onDays?: (days: InsightPeriod) => void;
 }) {
   const { inTree, companyIds, companyName } = useCompanyScope();
   const { companies, selectedCompany, setSelectedCompany, lockedCompanyId: lockedId } = useCompany();
@@ -123,10 +128,36 @@ export function GroupOverview({ data, loading, myWork }: {
             )}
           </p>
         </div>
-        <ScopeBar />
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+          {onDays && (
+            <Tabs value={String(days)} onValueChange={(v) => onDays(Number(v) as InsightPeriod)}>
+              <TabsList>
+                <TabsTrigger value="30">{tr('30 days', '30 يوم')}</TabsTrigger>
+                <TabsTrigger value="90">{tr('90 days', '90 يوم')}</TabsTrigger>
+                <TabsTrigger value="365">{tr('Year', 'سنة')}</TabsTrigger>
+              </TabsList>
+            </Tabs>
+          )}
+          <ScopeBar />
+        </div>
       </div>
 
       {myWork && myWork.companies.length > 0 && <MyWorkStrip myWork={myWork} />}
+
+      {/* The group's own figures: sales, cash, deals and work, as one company's dashboard shows them. */}
+      {data?.insights && data.insights.kpis.length > 0 && (
+        <div className="space-y-2">
+          <DashboardInsightsView data={data.insights} tr={tr} language={language} />
+          {(data.insights.otherCurrency?.length ?? 0) > 0 && (
+            <p className="text-xs text-muted-foreground">
+              {tr(
+                `Money above is in ${data.insights.currency} only. Not added: ${data.insights.otherCurrency!.map((c) => `${c.name} (${c.currencyCode})`).join(', ')}.`,
+                `المبالغ فوق بعملة ${data.insights.currency} بس. ما انضافت: ${data.insights.otherCurrency!.map((c) => `${c.name} (${c.currencyCode})`).join('، ')}.`,
+              )}
+            </p>
+          )}
+        </div>
+      )}
 
       {loading && !data && (
         <div className="space-y-3" aria-busy="true" aria-label={tr('Loading', 'جارٍ التحميل')}>

@@ -109,6 +109,8 @@ export interface GroupDashboard {
    * each on its own line and never in the totals above.
    */
   separate: GroupCompanyFigures[];
+  /** The group's period figures merged; money from companies in the group's currency only. */
+  insights: (DashboardInsights & { otherCurrency?: Array<{ id: string; name: string; currencyCode: string }> }) | null;
 }
 
 export interface GroupMyWork {
@@ -153,6 +155,7 @@ export async function getGroupDashboardPayload(
     money: Array.isArray(raw.money) ? raw.money : [],
     observations: Array.isArray(raw.observations) ? raw.observations : [],
     mine: mapMyWork(raw.mine),
+    insights: raw.insights && Array.isArray(raw.insights.kpis) ? raw.insights : null,
     separate: Array.isArray(raw.separate)
       ? raw.separate.flatMap((part: any) => (Array.isArray(part?.perCompany) ? part.perCompany : []))
       : [],
