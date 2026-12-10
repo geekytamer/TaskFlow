@@ -113,7 +113,7 @@ export function TaskCalendar() {
                 <ul className="space-y-0.5">
                   {list.slice(0, 3).map((t) => (
                     <li key={t.id}>
-                      <button type="button" onClick={() => setOpen(t)} title={inTree ? `${t.title} · ${companyName(t.forCompanyId ?? t.companyId)}` : t.title} className={cn('flex w-full items-center gap-1 truncate rounded px-1 py-0.5 text-start text-xs hover:bg-accent', t.status === 'Done' && 'line-through opacity-60')}>
+                      <button type="button" onClick={() => setOpen(t)} title={inTree ? `${t.title} · ${companyName(t.companyId)}` : t.title} className={cn('flex w-full items-center gap-1 truncate rounded px-1 py-0.5 text-start text-xs hover:bg-accent', t.status === 'Done' && 'line-through opacity-60')}>
                         <span className={cn('h-1.5 w-1.5 shrink-0 rounded-full', statusDot(t))} aria-hidden="true" />
                         <span className="truncate" dir="auto">{t.title}</span>
                       </button>
