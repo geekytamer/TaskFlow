@@ -6382,6 +6382,14 @@ export class DataStore {
         id: '191_group_contact_book',
         run: () => this.moveContactsIntoGroupBooks(),
       },
+      {
+        // Email summary (owner 2026-12-10): when each person last got one. Empty until first read, which starts the clock.
+        id: '192_email_summary',
+        run: () => {
+          const cols = (this.db.prepare('PRAGMA table_info(users)').all() as any[]).map((c) => c.name);
+          if (!cols.includes('summarySentAt')) this.db.exec('ALTER TABLE users ADD COLUMN summarySentAt TEXT;');
+        },
+      },
     ];
 
     migrations.forEach((migration) => {
@@ -24991,18 +24999,58 @@ export class DataStore {
     tx(ids);
   }
 
+  /**
+   * When the person last got the email summary. Someone never counted starts
+   * now, so nobody gets a summary the moment this ships or the day they join.
+   */
+  getSummarySentAt(userId: string): Date | undefined {
+    const row = this.db.prepare('SELECT summarySentAt FROM users WHERE id = ?').get(userId) as { summarySentAt: string | null } | undefined;
+    if (!row) return undefined;
+    if (row.summarySentAt) return new Date(row.summarySentAt);
+    const now = new Date();
+    this.setSummarySentAt(userId, now);
+    return now;
+  }
+
+  setSummarySentAt(userId: string, at: Date): void {
+    this.db.prepare('UPDATE users SET summarySentAt = ? WHERE id = ?').run(at.toISOString(), userId);
+  }
+
+  /** A reminder whose item is dealt with since (task done, invoice paid, follow-up closed, stock back): left out of the summary. */
+  isReminderSettled(n: Pick<Notification, 'type' | 'entityId'>): boolean {
+    if (!n.entityId) return false;
+    switch (n.type) {
+      case 'task_due': {
+        const live = this.db.prepare(`SELECT status FROM tasks WHERE id = ? AND ${NOT_ARCHIVED}`).get(n.entityId) as { status: string } | undefined;
+        return !live || live.status === 'Done';
+      }
+      case 'invoice_overdue': {
+        const inv = this.getInvoiceById(n.entityId);
+        return !inv || inv.status === 'Paid' || inv.status === 'Draft' || (inv.outstandingAmount ?? inv.total) <= 0;
+      }
+      case 'followup_due': {
+        const row = this.db.prepare('SELECT status FROM follow_ups WHERE id = ?').get(n.entityId) as { status: string } | undefined;
+        return !row || row.status !== 'open';
+      }
+      case 'low_stock': {
+        const row = this.db.prepare('SELECT onHand, reorderPoint FROM inventory_items WHERE id = ?').get(n.entityId) as { onHand: number; reorderPoint: number } | undefined;
+        return !row || Number(row.onHand) > Number(row.reorderPoint);
+      }
+      default:
+        return false;
+    }
+  }
+
   /** Set (or replace) the post-creation hook used to dispatch emails. */
   setOnNotificationsCreated(fn: (notifications: Notification[]) => void): void {
     this.onNotificationsCreated = fn;
   }
 
-  /** Normal-priority, not-yet-emailed notifications — fodder for the daily digest. */
-  listPendingDigestNotifications(): Notification[] {
-    const rows = this.db
-      .prepare(
-        "SELECT * FROM notifications WHERE priority = 'normal' AND emailedAt IS NULL ORDER BY userId, createdAt ASC",
-      )
-      .all() as any[];
+  /** Normal-priority, not-yet-emailed notifications (one person's, when given): what the email summary is made of. */
+  listPendingDigestNotifications(userId?: string): Notification[] {
+    const rows = (userId
+      ? this.db.prepare("SELECT * FROM notifications WHERE priority = 'normal' AND emailedAt IS NULL AND userId = ? ORDER BY createdAt ASC").all(userId)
+      : this.db.prepare("SELECT * FROM notifications WHERE priority = 'normal' AND emailedAt IS NULL ORDER BY userId, createdAt ASC").all()) as any[];
     return rows
       .filter((row) => this.notificationModuleOn(row.companyId, row.type))
       .map((row) => this.decodeNotification(row));

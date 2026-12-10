@@ -2061,9 +2061,14 @@ export interface NotificationChannelPref {
   push: boolean;
 }
 
+/** How often the person gets the email summary of their updates and reminders (email-summary.ts). */
+export type SummaryFrequency = 'weekly' | 'daily' | 'off';
+
 export type NotificationPrefs = Record<NotificationCategory, NotificationChannelPref> & {
   /** Show the start of a client's message on the lock screen (never internal notes). */
   pushPreview: boolean;
+  /** The email summary: weekly (Sunday 08:00 Muscat) unless the person picked daily or off. */
+  summary: SummaryFrequency;
 };
 
 export type RecordEntityType =

@@ -47,7 +47,11 @@ export interface NotificationChannelPref {
 export type NotificationPrefs = Record<NotificationCategory, NotificationChannelPref> & {
   /** Show the start of a client's message on the lock screen. */
   pushPreview: boolean;
+  /** The email summary: weekly (Sunday 08:00), daily (08:00) or off. */
+  summary: SummaryFrequency;
 };
+
+export type SummaryFrequency = 'weekly' | 'daily' | 'off';
 
 export const NOTIFICATION_CATEGORIES: NotificationCategory[] = ['tasks', 'finance', 'crm', 'inventory', 'messages'];
 

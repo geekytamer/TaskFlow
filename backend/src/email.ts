@@ -81,32 +81,6 @@ export async function sendNotificationEmail(input: {
   return send(input.to, input.title, html);
 }
 
-/** Daily digest email rolling up a user's normal-priority notifications. */
-export async function sendNotificationDigestEmail(input: {
-  to: string;
-  name: string;
-  items: Array<{ title: string; body?: string; link?: string }>;
-}): Promise<EmailResult> {
-  if (input.items.length === 0) return { sent: false, error: 'No items to send.' };
-  const rows = input.items
-    .map(
-      (item) => `
-      <tr>
-        <td style="padding:10px 0;border-bottom:1px solid #e5e7eb">
-          <a href="${linkHref(item.link)}" style="color:#0f172a;font-weight:600;text-decoration:none">${escapeHtml(item.title)}</a>
-          ${item.body ? `<div style="color:#64748b;font-size:13px;margin-top:2px">${escapeHtml(item.body)}</div>` : ''}
-        </td>
-      </tr>`,
-    )
-    .join('');
-  const html = `
-    <h2 style="margin:0 0 4px">Your Al Yarubi Group summary</h2>
-    <p style="color:#64748b;margin:0 0 12px">${input.items.length} update${input.items.length === 1 ? '' : 's'} since yesterday.</p>
-    <table style="width:100%;border-collapse:collapse">${rows}</table>
-  `;
-  return send(input.to, `Al Yarubi Group: ${input.items.length} new update${input.items.length === 1 ? '' : 's'}`, html);
-}
-
 export interface PasswordEmailInput {
   to: string;
   name: string;

@@ -733,6 +733,13 @@ test('notifications: task assignment notifies the assignee, supports read + pref
     crm: { inApp: true, email: true },
   });
   assert.equal(updated.body.tasks.inApp, false);
+  // The email summary: weekly by default, daily or off by choice, nothing else.
+  assert.equal(prefs.body.summary, 'weekly');
+  const daily = await userAuth(request(app).put('/notifications/preferences')).send({ summary: 'daily' });
+  assert.equal(daily.body.summary, 'daily');
+  assert.equal(daily.body.tasks.inApp, false, 'other choices kept');
+  const junk = await userAuth(request(app).put('/notifications/preferences')).send({ summary: 'hourly' });
+  assert.equal(junk.status, 400);
   const mutedList = await userAuth(request(app).get('/notifications'));
   assert.equal(mutedList.body.some((n) => n.type === 'task_assigned'), false);
 });
@@ -1313,6 +1320,7 @@ test('health endpoint reports status and applied migrations', async () => {
     '189_campaign_agreements',
     '190_agreement_terms_en',
     '191_group_contact_book',
+    '192_email_summary',
   ]);
 });
 

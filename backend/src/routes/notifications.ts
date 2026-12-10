@@ -1,5 +1,6 @@
-import { NOTIFICATION_CATEGORIES, normalizeNotificationPrefs } from '../notifications';
+import { NOTIFICATION_CATEGORIES, SUMMARY_FREQUENCIES, normalizeNotificationPrefs } from '../notifications';
 import type { NotificationPrefs } from '../types';
+import { HttpError } from '../http';
 import { asRecord } from '../validation';
 import type { RouteContext } from './context';
 import { handler } from './shared';
@@ -72,6 +73,10 @@ export function registerNotificationRoutes(app: Express, ctx: RouteContext): voi
         };
       }
       next.pushPreview = body.pushPreview === undefined ? current.pushPreview : body.pushPreview !== false;
+      if (body.summary !== undefined && !SUMMARY_FREQUENCIES.includes(body.summary as never)) {
+        throw new HttpError(400, 'summary must be weekly, daily or off.');
+      }
+      next.summary = body.summary === undefined ? current.summary : body.summary;
       const prefs = store.updateNotificationPrefs(
         req.user!.id,
         normalizeNotificationPrefs(next) as NotificationPrefs,
