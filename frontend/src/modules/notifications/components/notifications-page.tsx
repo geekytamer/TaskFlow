@@ -6,6 +6,7 @@ import { CheckCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { InstallAppCard } from '@/components/install-app-card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useI18n } from '@/context/i18n-context';
@@ -24,6 +25,7 @@ import {
   type AppNotification,
   type NotificationCategory,
   type NotificationPrefs,
+  type SummaryFrequency,
 } from '@/services/notificationService';
 
 const CATEGORY_BORDER: Record<NotificationCategory, string> = {
@@ -119,6 +121,24 @@ function PreferencesCard() {
         ))}
       </div>
       <p className="mt-2 text-xs text-muted-foreground">{t('notifPage.prefsHint')}</p>
+      <div className="mt-4 flex flex-wrap items-start justify-between gap-4 rounded-lg border p-4">
+        <div className="min-w-0 flex-1">
+          <Label htmlFor="email-summary" className="text-sm font-semibold">{tr('Email summary', 'ملخص البريد')}</Label>
+          <p id="email-summary-hint" className="mt-0.5 text-sm text-muted-foreground">
+            {tr('One email with your reminders and updates, each item once. Saved with the button above.', 'بريد واحد فيه تذكيراتك وتحديثاتك، كل أمر مرة واحدة. يُحفظ بالزر أعلاه.')}
+          </p>
+        </div>
+        <Select value={prefs.summary} onValueChange={(v) => setPrefs((prev) => (prev ? { ...prev, summary: v as SummaryFrequency } : prev))}>
+          <SelectTrigger id="email-summary" aria-describedby="email-summary-hint" className="w-56">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="weekly">{tr('Weekly, Sunday 8:00 am', 'أسبوعي، الأحد الساعة ٨ صباحًا')}</SelectItem>
+            <SelectItem value="daily">{tr('Daily, 8:00 am', 'يومي، الساعة ٨ صباحًا')}</SelectItem>
+            <SelectItem value="off">{tr('Off', 'إيقاف')}</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
       <div className="mt-4 flex items-start justify-between gap-4 rounded-lg border p-4">
         <div className="min-w-0">
           <Label htmlFor="push-preview" className="text-sm font-semibold">{tr('Show message text in phone notifications', 'إظهار نص الرسالة في إشعارات الهاتف')}</Label>

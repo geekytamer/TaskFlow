@@ -1,4 +1,5 @@
 import type {
+  SummaryFrequency,
   NotificationCategory,
   NotificationPriority,
   NotificationPrefs,
@@ -8,13 +9,17 @@ import type {
 /**
  * Static metadata for each notification type: which preference category it
  * belongs to, and whether it's "critical" (emailed immediately) or "normal"
- * (rolled into the daily digest).
+ * (rolled into the person's email summary, weekly by default).
+ * Owner 2026-12-10: only what needs someone's decision (approvals) or is new
+ * work for them (a task given to them) is emailed at once. Daily reminders of
+ * the same item (task due, follow-up due, overdue invoice, low stock) go to
+ * the summary, once each.
  */
 export const NOTIFICATION_META: Record<
   NotificationType,
   { category: NotificationCategory; priority: NotificationPriority }
 > = {
-  task_assigned: { category: 'tasks', priority: 'normal' },
+  task_assigned: { category: 'tasks', priority: 'critical' },
   task_status: { category: 'tasks', priority: 'normal' },
   task_part_done: { category: 'tasks', priority: 'normal' },
   task_mention: { category: 'tasks', priority: 'normal' },
@@ -25,11 +30,11 @@ export const NOTIFICATION_META: Record<
   project_postponed: { category: 'tasks', priority: 'normal' },
   task_completed: { category: 'tasks', priority: 'normal' },
   task_comment: { category: 'tasks', priority: 'normal' },
-  task_due: { category: 'tasks', priority: 'critical' },
-  invoice_overdue: { category: 'finance', priority: 'critical' },
+  task_due: { category: 'tasks', priority: 'normal' },
+  invoice_overdue: { category: 'finance', priority: 'normal' },
   invoice_payment: { category: 'finance', priority: 'normal' },
   vendor_bill_approval: { category: 'finance', priority: 'critical' },
-  followup_due: { category: 'crm', priority: 'critical' },
+  followup_due: { category: 'crm', priority: 'normal' },
   followup_assigned: { category: 'crm', priority: 'normal' },
   mention: { category: 'messages', priority: 'normal' },
   lead_assigned: { category: 'crm', priority: 'normal' },
@@ -95,6 +100,8 @@ export const NOTIFICATION_MODULES: Record<NotificationType, string> = {
   whatsapp_assigned: 'whatsapp',
 };
 
+export const SUMMARY_FREQUENCIES: SummaryFrequency[] = ['weekly', 'daily', 'off'];
+
 export const NOTIFICATION_CATEGORIES: NotificationCategory[] = ['tasks', 'finance', 'crm', 'inventory', 'messages'];
 
 /**
@@ -109,6 +116,7 @@ export function defaultNotificationPrefs(): NotificationPrefs {
     inventory: { inApp: true, email: true, push: true },
     messages: { inApp: true, email: false, push: true },
     pushPreview: true,
+    summary: 'weekly',
   };
 }
 
@@ -130,5 +138,6 @@ export function normalizeNotificationPrefs(raw: unknown): NotificationPrefs {
     }
   }
   base.pushPreview = input.pushPreview !== false;
+  base.summary = SUMMARY_FREQUENCIES.includes(input.summary as SummaryFrequency) ? (input.summary as SummaryFrequency) : 'weekly';
   return base;
 }

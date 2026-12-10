@@ -16,7 +16,8 @@ import { sweepClientReminders } from './finance/client-email';
 import { sweepOverdueReadings } from './inventory/cold-chain';
 import { ApprovalError, type ApprovalDocType } from './approvals/approvals';
 import { sweepShipments } from './logistics/shipments';
-import { sendNotificationEmail, sendNotificationDigestEmail, sendPasswordEmail, type PasswordEmailSender } from './email';
+import { sendNotificationEmail, sendPasswordEmail, type PasswordEmailSender } from './email';
+import { sendEmailSummaries } from './email-summary';
 import { makePasswordLinkSender, registerPasswordRoutes } from './routes/password';
 import { registerTaskPartRoutes } from './routes/task-parts';
 import { registerTaskChecklistRoutes } from './routes/task-checklist';
@@ -802,36 +803,6 @@ export function createServer(options: CreateServerOptions = {}) {
     for (const [userId, topics] of byUser) liveHub.publish({ userIds: [userId], topics: [...topics] });
   });
 
-  // Daily digest: roll each user's unsent normal-priority notifications into one
-  // email, respecting their per-category email preference.
-  const dispatchNotificationDigests = async () => {
-    const pending = store.listPendingDigestNotifications();
-    if (pending.length === 0) return;
-    const byUser = new Map<string, Notification[]>();
-    for (const n of pending) {
-      const arr = byUser.get(n.userId) ?? [];
-      arr.push(n);
-      byUser.set(n.userId, arr);
-    }
-    for (const [userId, items] of byUser) {
-      try {
-        const prefs = store.getNotificationPrefs(userId);
-        const emailable = items.filter((n) => prefs[n.category].email);
-        if (emailable.length === 0) continue;
-        const user = store.getUserById(userId);
-        if (!user?.email) continue;
-        const result = await sendNotificationDigestEmail({
-          to: user.email,
-          name: user.name,
-          items: emailable.map((n) => ({ title: n.title, body: n.body, link: n.link })),
-        });
-        if (result.sent) store.markNotificationEmailed(emailable.map((n) => n.id));
-      } catch (error) {
-        logger.error('[notifications] digest email failed', error);
-      }
-    }
-  };
-
   // Background sweep: every 30 minutes, queue InvoiceOverdue follow-ups for
   // any unpaid invoice past its dueDate. Idempotent — won't duplicate.
   // Disabled in test environment to avoid leaking timers.
@@ -930,12 +901,14 @@ export function createServer(options: CreateServerOptions = {}) {
     setTimeout(runReminders, 60 * 1000).unref?.();
     setInterval(runReminders, 60 * 60 * 1000).unref?.();
 
-    // Daily: send the digest of normal-priority notifications.
-    const digestIntervalMs =
-      Number(process.env.NOTIFICATION_DIGEST_INTERVAL_MS) || 24 * 60 * 60 * 1000;
-    setInterval(() => {
-      void dispatchNotificationDigests();
-    }, digestIntervalMs).unref?.();
+    // Hourly: the email summary of each person whose summary is due (weekly on Sunday 08:00 Muscat by default).
+    const runSummaries = () => {
+      void sendEmailSummaries(store, new Date(), undefined, (error) => logger.error('[notifications] summary email failed', error))
+        .then((n) => { if (n > 0) logger.info(`[notifications] ${n} summary email(s) sent`); })
+        .catch((error) => logger.error('[notifications] summary run failed', error));
+    };
+    setTimeout(runSummaries, 2 * 60 * 1000).unref?.();
+    setInterval(runSummaries, 60 * 60 * 1000).unref?.();
   }
 
   const app = express();
