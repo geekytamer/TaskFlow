@@ -106,7 +106,10 @@ export function MyLeaveCard({ onChanged, refreshKey = 0 }: { onChanged?: () => v
               <ul className="divide-y rounded-md border text-sm">
                 {r.requests.slice(0, 5).map((q) => (
                   <li key={q.id} className="flex items-center justify-between gap-2 px-3 py-1.5">
-                    <span className="tabular-nums">{fmt(q.startDate)} – {fmt(q.endDate)} <span className="text-muted-foreground">({q.days})</span></span>
+                    <span className="min-w-0">
+                      <span className="tabular-nums">{fmt(q.startDate)} – {fmt(q.endDate)} <span className="text-muted-foreground">({q.days})</span></span>
+                      {q.reason && <span className="block truncate text-xs text-muted-foreground" title={q.reason}>{q.reason}</span>}
+                    </span>
                     <Badge variant="outline">{tr(...STATUS_TEXT[q.status])}</Badge>
                   </li>
                 ))}

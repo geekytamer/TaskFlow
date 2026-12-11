@@ -285,7 +285,10 @@ export function LeavePage() {
                 ) : requests.map((r) => (
                   <TableRow key={r.id}>
                     <TableCell className="font-medium">{employeeName(r.employeeId)}<CompanyLabel companyId={r.companyId} /></TableCell>
-                    <TableCell>{typeName(r.leaveTypeId)}</TableCell>
+                    <TableCell>
+                      {typeName(r.leaveTypeId)}
+                      {r.reason && <div className="mt-0.5 max-w-[16rem] whitespace-pre-wrap break-words text-xs text-muted-foreground">{r.reason}</div>}
+                    </TableCell>
                     <TableCell className="text-sm">{fmt(r.startDate)} – {fmt(r.endDate)}</TableCell>
                     <TableCell className="text-end">{r.days}</TableCell>
                     <TableCell>
