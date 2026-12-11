@@ -185,6 +185,12 @@ export async function createEmployee(companyId: string, input: Partial<Employee>
   });
   return decodeEmployee(data);
 }
+/** Moves a person to another company of the group from a date; returns the new employment. */
+export async function transferEmployee(id: string, companyId: string, date: string): Promise<Employee> {
+  const data = await apiFetch<any>(`/employees/${id}/transfer`, { method: 'POST', body: JSON.stringify({ companyId, date }) });
+  return decodeEmployee(data);
+}
+
 export async function updateEmployee(id: string, updates: Partial<Employee>): Promise<Employee> {
   const data = await apiFetch<any>(`/employees/${id}`, {
     method: 'PUT',

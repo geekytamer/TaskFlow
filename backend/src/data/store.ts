@@ -10959,6 +10959,71 @@ export class DataStore {
     return this.getEmployeeById(row.id)!;
   }
 
+  /**
+   * Moves a person to another company of the group, from a date. The old
+   * employment ends that day (its payslips and attendance stay where they
+   * were earned); a new one opens in the target company with the same
+   * person, pay, login and hire date. Leave from this year on and the
+   * person's files go with them, so their balance and papers carry over;
+   * each leave type is matched by name in the target, made there if missing.
+   * Department, manager and device number belong to a company and are left
+   * for the new one to set. One transaction: nothing half-moved.
+   */
+  transferEmployee(id: string, targetCompanyId: string, on: Date): Employee {
+    return this.db.transaction(() => {
+      const from = this.getEmployeeById(id);
+      if (!from) throw new Error('Employee not found.');
+      const created = this.createEmployee({
+        companyId: targetCompanyId,
+        userId: from.userId,
+        name: from.name,
+        nameAr: from.nameAr,
+        nameEn: from.nameEn,
+        email: from.email,
+        phone: from.phone,
+        jobTitle: from.jobTitle,
+        employmentType: from.employmentType,
+        status: 'Active',
+        hireDate: from.hireDate,
+        annualLeaveAllowance: from.annualLeaveAllowance,
+        notes: from.notes,
+        basicSalary: from.basicSalary,
+        allowances: from.allowances,
+        deductions: from.deductions,
+        bankName: from.bankName,
+        iban: from.iban,
+        bankCode: from.bankCode,
+        idType: from.idType,
+        idNumber: from.idNumber,
+        attendanceMode: from.attendanceMode,
+        workDays: from.workDays,
+        workStart: from.workStart,
+        workEnd: from.workEnd,
+        breakMinutes: from.breakMinutes,
+      } as CreateEmployeeInput);
+      this.updateEmployee(id, { status: 'Terminated', endDate: on });
+
+      const yearStart = new Date(Date.UTC(on.getUTCFullYear(), 0, 1)).toISOString();
+      const targetTypes = this.listLeaveTypes(targetCompanyId);
+      const typeFor = (typeId: string | null): string | null => {
+        if (!typeId) return null;
+        const type = this.db.prepare('SELECT name, paid FROM leave_types WHERE id = ?').get(typeId) as { name: string; paid: number } | undefined;
+        if (!type) return null;
+        const match = targetTypes.find((t) => t.name.trim() === type.name.trim());
+        if (match) return match.id;
+        const made = this.createLeaveType({ companyId: targetCompanyId, name: type.name, paid: Number(type.paid) === 1 });
+        targetTypes.push(made);
+        return made.id;
+      };
+      const moving = this.db.prepare('SELECT id, leaveTypeId FROM leave_requests WHERE employeeId = ? AND startDate >= ?').all(id, yearStart) as Array<{ id: string; leaveTypeId: string | null }>;
+      const move = this.db.prepare('UPDATE leave_requests SET employeeId = ?, companyId = ?, leaveTypeId = ?, updatedAt = ? WHERE id = ?');
+      const now = new Date().toISOString();
+      for (const row of moving) move.run(created.id, targetCompanyId, typeFor(row.leaveTypeId), now, row.id);
+      this.db.prepare('UPDATE employee_files SET employeeId = ?, companyId = ? WHERE employeeId = ?').run(created.id, targetCompanyId, id);
+      return this.getEmployeeById(created.id)!;
+    })();
+  }
+
   updateEmployee(id: string, updates: UpdateEmployeeInput): Employee | undefined {
     const e = this.getEmployeeById(id);
     if (!e) return undefined;

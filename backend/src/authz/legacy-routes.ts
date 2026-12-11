@@ -388,6 +388,7 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, RoutePermission>> = {
   'POST /companies/:companyId/leave-requests': { module: 'hr', action: 'create' },
   'PUT /departments/:id': { module: 'hr', action: 'write' },
   'PUT /employees/:id': { module: 'hr', action: 'write' },
+  'POST /employees/:id/transfer': { module: 'hr', action: 'write' },
   'PUT /leave-types/:id': { module: 'hr', action: 'write' },
   'PUT /leave-requests/:id/status': { module: 'hr', action: 'write' },
   'DELETE /attendance/:id': { module: 'hr', action: 'delete' },
