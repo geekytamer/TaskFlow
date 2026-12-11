@@ -379,6 +379,7 @@ export const ROUTES: readonly RouteDecl[] = [
   { method: 'POST', path: '/companies/:companyId/employees', permission: 'hr.create', legacyRoles: MGMT },
   { method: 'GET', path: '/employees/:id', permission: 'hr.view', legacyRoles: ALL },
   { method: 'PUT', path: '/employees/:id', permission: 'hr.edit', legacyRoles: MGMT },
+  { method: 'POST', path: '/employees/:id/transfer', permission: 'hr.edit', legacyRoles: MGMT, note: 'move to another company of the group; management, salary/ID/bank field edit in both companies' },
   { method: 'GET', path: '/employees/:id/leave-balance', permission: 'hr.view', legacyRoles: ALL },
   { method: 'GET', path: '/companies/:companyId/attendance', permission: 'hr.view_attendance', legacyRoles: MGMT },
   { method: 'POST', path: '/companies/:companyId/attendance', permission: 'hr.create', legacyRoles: MGMT },

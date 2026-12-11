@@ -147,6 +147,34 @@ export function registerHrRoutes(app: Express, ctx: RouteContext): void {
     const updated = store.updateEmployee(req.params.id, changes);
     res.json(updated ? employeeFor(req, updated) : updated);
   }));
+  /**
+   * Move a person to another company of the same group from a date: the old
+   * employment ends, a new one opens there (store.transferEmployee). Needs HR
+   * management in both companies and the right to set pay, IDs and bank
+   * details, since those are written into the new company.
+   */
+  app.post('/employees/:id/transfer', authMiddleware, handler((req, res) => {
+    const employee = store.getEmployeeById(req.params.id);
+    if (!employee) throw new HttpError(404, 'Employee not found.');
+    requireCompanyRoles(req, employee.companyId, companyManagementRoles);
+    const body = asRecord(req.body ?? {}, 'body');
+    const targetId = requiredString(body.companyId, 'companyId');
+    const on = new Date(requiredString(body.date, 'date'));
+    if (Number.isNaN(on.getTime())) throw new HttpError(400, 'date is not a valid date.');
+    requireCompanyAccess(req, targetId);
+    requireCompanyRoles(req, targetId, companyManagementRoles);
+    for (const companyId of [employee.companyId, targetId]) {
+      for (const field of ['salary', 'personal_ids', 'bank_details'] as const) requireFieldEdit(req, companyId, field);
+    }
+    if (targetId === employee.companyId) throw new HttpError(400, 'The person is already registered in this company.');
+    const nodes = store.companyTreeNodes();
+    if (topOf(nodes, targetId) !== topOf(nodes, employee.companyId)) throw new HttpError(400, 'A person can only move to a company of the same group.');
+    if (employee.status === 'Terminated') throw new HttpError(409, 'This employment has ended; there is nothing to move.', { code: 'ENDED' });
+    const pending = store.listLeaveRequests(employee.companyId).filter((r) => r.employeeId === employee.id && r.status === 'Pending');
+    if (pending.length) throw new HttpError(409, 'Approve or reject this person\'s waiting leave first.', { code: 'LEAVE_PENDING' });
+    const moved = withActor(req, () => store.transferEmployee(employee.id, targetId, on));
+    res.status(201).json(employeeFor(req, moved));
+  }));
   app.get('/employees/:id/leave-balance', authMiddleware, handler((req, res) => {
     const employee = store.getEmployeeById(req.params.id);
     if (!employee) throw new HttpError(404, 'Employee not found.');

@@ -14,7 +14,7 @@ import { useCompany } from '@/context/company-context';
 import { useI18n } from '@/context/i18n-context';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
-import { Plus, Trash2, Pencil, X, Search, FileText } from 'lucide-react';
+import { Plus, Trash2, Pencil, X, Search, FileText, ArrowRightLeft } from 'lucide-react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { usePermissions } from '@/context/permissions-context';
 import { HiddenValue } from '@/components/hidden-value';
@@ -44,6 +44,7 @@ import { MissingCompanies } from '@/modules/groups/components/missing-companies'
 import { useCompanyAccess } from '@/modules/groups/hooks/use-company-access';
 import { mergeMissing, openCompanies } from '../lib/open-companies';
 import { EmployeeFilesDialog, FILE_TYPE_LABELS } from './employee-files';
+import { EmployeeTransferDialog } from './employee-transfer-dialog';
 import { attendanceFormOf, attendancePayload, EmployeeAttendanceFields, type AttendanceForm } from './employee-attendance-fields';
 
 const EMPLOYMENT_TYPES: EmploymentType[] = ['Full-time', 'Part-time', 'Contractor', 'Intern'];
@@ -119,6 +120,7 @@ export function EmployeesPage() {
   const [deptDialogOpen, setDeptDialogOpen] = React.useState(false);
   const [dialogOpen, setDialogOpen] = React.useState(false);
   const [editing, setEditing] = React.useState<Employee | null>(null);
+  const [moving, setMoving] = React.useState<Employee | null>(null);
   const [form, setForm] = React.useState<Form>(emptyForm());
   const [names, setNames] = React.useState<BilingualNames>(namesOf(null));
   const nameReady = Boolean(names.nameAr.trim() || names.nameEn.trim());
@@ -453,6 +455,14 @@ export function EmployeesPage() {
         </CardContent>
       </Card>
 
+      <EmployeeTransferDialog
+        employee={moving}
+        targets={moving ? createIds.filter((id) => id !== moving.companyId && canIn(id, 'hr.edit')) : []}
+        companyName={companyName}
+        onClose={() => setMoving(null)}
+        onDone={() => { void load(); }}
+      />
+
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
@@ -463,7 +473,14 @@ export function EmployeesPage() {
               <div className="space-y-1 sm:col-span-2">
                 <Label htmlFor="employee-company">{tr('Registered in', 'مسجّل في')}</Label>
                 {editing ? (
-                  <p className="text-sm font-medium">{companyName(editing.companyId)}</p>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-sm font-medium">{companyName(editing.companyId)}</p>
+                    {editing.status !== 'Terminated' && createIds.some((id) => id !== editing.companyId) && (
+                      <Button type="button" variant="outline" size="sm" onClick={() => { const e = editing; setDialogOpen(false); setMoving(e); }}>
+                        <ArrowRightLeft className="me-1.5 h-4 w-4" />{tr('Move to another company', 'نقل إلى شركة ثانية')}
+                      </Button>
+                    )}
+                  </div>
                 ) : (
                   <Select value={targetCompanyId} onValueChange={(v) => { setTargetCompanyId(v); setForm((p) => ({ ...p, departmentId: '', managerId: '' })); }}>
                     <SelectTrigger id="employee-company"><SelectValue placeholder={tr('Choose a company', 'اختر شركة')} /></SelectTrigger>
