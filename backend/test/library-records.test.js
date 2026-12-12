@@ -175,6 +175,14 @@ for (const engine of ['legacy', 'shadow', 'v2']) {
     await ok(designer.post(`/companies/${co.id}/library/files`, { fileName: 'a.jpg', contentBase64: PDF, sectionId: 'design', thumbBase64: PDF }), 400);
     store.deleteRecordAttachment(art.id);
     for (const table of ['library_thumbs', 'library_reviews']) assert.equal(store.db.prepare(`SELECT COUNT(*) n FROM ${table} WHERE sourceId = ?`).get(art.id).n, 0, table);
+    // Without a list on the section: whoever keeps the company's files is told, and can decide.
+    grant('design', []);
+    const told = bell(manager).length;
+    const flyer = await upload(as(admin), { fileName: 'Flyer.jpg', mimeType: 'image/jpeg', sectionId: 'design' });
+    await ok(as(admin).put(`/library-files/attachment/${flyer.id}/review`, { status: 'waiting' }));
+    assert.equal(bell(manager).length, told + 1, 'the manager is told');
+    assert.equal(bell(viewer).length, 0);
+    await ok(as(manager).put(`/library-files/attachment/${flyer.id}/review`, { status: 'approved' }));
   });
 
   test(`stars and recently opened are each person's own (${engine})`, async () => {
@@ -261,7 +269,34 @@ test('sent influencer agreements are listed for whoever sees the campaign, and c
   const page = await lib(as(manager), `?section=design&client=${client.id}`);
   assert.deepEqual(page.items.map((i) => [i.name, i.client.name, i.campaign.name]), [['art.png', 'Noor Trading', 'Ramadan']]);
   assert.deepEqual(page.campaigns, [{ id: campaign.id, name: 'Ramadan' }]);
+  // Added from the library: only to a campaign the person sees, and only a design.
+  const up = `/companies/${co.id}/library/files`;
+  const file = { fileName: 'new.png', mimeType: 'image/png', contentBase64: Buffer.from('y').toString('base64'), sectionId: 'design', campaignId: campaign.id };
+  const added = await as(manager).post(up, file);
+  assert.equal(added.status, 201, JSON.stringify(added.body));
+  assert.deepEqual([added.body.entityType, added.body.entityId], ['campaign', campaign.id]);
+  assert.equal((await as(manager).post(up, { ...file, sectionId: 'work' })).status, 400);
+  assert.equal((await as(manager).post(up, { ...file, campaignId: 'nope' })).status, 404);
+  grant('design', [{ kind: 'user', value: employee.id, level: 'edit' }]);
+  assert.equal((await as(employee).post(up, { ...file, campaignId: undefined })).status, 201, 'they add designs');
+  assert.equal((await as(employee).post(up, file)).status, 404, 'but not to a campaign that is not theirs');
+  assert.notEqual((await as(employee).get(`/record-attachments/${added.body.id}/content`)).status, 200, 'nor open its files');
   assert.equal((await lib(as(manager), '?section=design&client=none')).items.length, 0);
   grant('contracts', [{ kind: 'user', value: employee.id, level: 'view' }]);
   assert.deepEqual(await ok(as(manager).get(url)), []);
+});
+
+test('a campaign that is not theirs keeps its files from someone who may see documents (v2)', async () => {
+  const { store, co, as, ok, employee, manager } = setup('v2');
+  const role = store.authz.saveRole(co.id, { name: 'Files reader', grants: [{ key: 'documents.view' }], fields: [] }, null);
+  const main = store.authz.assignments(employee.id, co.id).find((a) => a.isMain).roleId;
+  store.authz.setAssignments(employee.id, co.id, { mainRoleId: main, addOnRoleIds: [role.id] }, null);
+  const client = store.createContact({ companyId: co.id, name: 'Noor Trading', type: 'Client', status: 'Active' });
+  const campaignOf = (ownerUserId) => store.createCrmCampaign({ companyId: co.id, name: 'C', contactId: client.id, status: 'Active', visibility: 'Private', ownerUserId });
+  const fileOn = (campaign) => store.createRecordAttachment({ companyId: co.id, entityType: 'campaign', entityId: campaign.id, fileName: 'art.png', mimeType: 'image/png', content: Buffer.from('x') });
+  const theirs = fileOn(campaignOf(employee.id));
+  const another = fileOn(campaignOf(manager.id));
+  assert.equal((await as(employee).get(`/record-attachments/${theirs.id}/content`)).status, 200);
+  assert.equal((await as(employee).get(`/record-attachments/${another.id}/content`)).status, 404);
+  assert.deepEqual((await ok(as(employee).get(`/companies/${co.id}/library`))).items.map((i) => i.id), [theirs.id]);
 });

@@ -5,8 +5,8 @@ import { mergeLibrary } from './merge-library';
 const item = (id: string, name: string, day: string, extra: object = {}) => ({ id, name, kind: 'attachment', entityType: 'company', entityId: 'x', hasContent: true, route: null, createdAt: new Date(day), ...extra }) as any;
 
 const rights = { hasOwner: false, isOwner: false, canNameOwners: false, canAddSection: false };
-const page = (p: object) => ({ truncated: false, folders: [], total: 0, uploaders: [], sections: [], library: rights, ...p }) as any;
-const section = (id: string, extra: object = {}) => ({ id, name: id, icon: 'folder', builtIn: true, isPrivate: false, restricted: false, canAdd: false, canConfigure: false, count: 1, ...extra });
+const page = (p: object) => ({ truncated: false, folders: [], total: 0, uploaders: [], parties: [], clients: [], campaigns: [], sections: [], library: rights, ...p }) as any;
+const section = (id: string, extra: object = {}) => ({ id, name: id, icon: 'folder', builtIn: true, isPrivate: false, restricted: false, canAdd: false, canConfigure: false, count: 1, records: 0, ...extra });
 
 test('newest first across companies, each row keeping its company', () => {
   const merged = mergeLibrary([
@@ -24,6 +24,14 @@ test('with a search, a name match beats a newer text match', () => {
     { companyId: 'b', page: page({ items: [item('name', 'Register.pdf', '2026-01-01')], truncated: false, folders: [] }) },
   ], 'register');
   assert.deepEqual(merged.items.map((i) => i.id), ['name', 'text']);
+});
+
+test('recently opened: the last one opened first, whichever company it is in', () => {
+  const merged = mergeLibrary([
+    { companyId: 'a', page: page({ items: [item('1', 'old', '2026-01-01', { openedAt: '2026-12-02' })] }) },
+    { companyId: 'b', page: page({ items: [item('2', 'new', '2026-02-01', { openedAt: '2026-12-01' })] }) },
+  ], '');
+  assert.deepEqual(merged.items.map((i) => i.id), ['1', '2']);
 });
 
 test('built-in sections are one across companies, custom ones sit before Private', () => {

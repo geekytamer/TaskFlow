@@ -522,8 +522,15 @@ export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
       const { companyId } = req.params;
       requireCompanyAccess(req, companyId);
       const body = asRecord(req.body, 'body');
-      const input = ctx.uploadedFile!(body, companyId, 'company', companyId);
       const asked = text(body.sectionId, 'sectionId', 80);
+      // A design can be a campaign's: one the person sees.
+      const campaignId = text(body.campaignId, 'campaignId', 80);
+      if (campaignId) {
+        if (asked !== 'design') throw new HttpError(400, 'Only a design is added to a campaign.');
+        const campaign = guard.recordOf('campaign', campaignId);
+        if (campaign?.companyId !== companyId || !guard.recordAllows(req, { companyId, entityType: 'campaign', entityId: campaignId }, campaign, true)) throw new HttpError(404, 'Campaign not found.');
+      }
+      const input = campaignId ? ctx.uploadedFile!(body, companyId, 'campaign', campaignId) : ctx.uploadedFile!(body, companyId, 'company', companyId);
       const target = asked ?? library.sectionOf({ kind: 'attachment', id: '', companyId, entityType: 'company', paperType: input.paperType });
       const section = sectionIn(companyId, target);
       const isPrivate = body.isPrivate === true || target === 'private';
