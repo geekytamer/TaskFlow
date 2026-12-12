@@ -3,6 +3,7 @@
 // prints it. The look lives entirely in data so the engine stays generic.
 
 import type { InvoiceColumn } from '../types';
+import type { EasyChoices } from './easy-doc';
 
 export type DocAlign = 'left' | 'center' | 'right';
 
@@ -103,6 +104,8 @@ export interface LineItemsBlock extends BaseBlock {
   columns?: InvoiceColumn[];
   /** A trade sheet's table: columns mirror in Arabic and quantities are grouped (12,000). */
   trade?: boolean;
+  /** A light header row (a line under the words) instead of a filled one. */
+  plainHead?: boolean;
 }
 
 export interface TotalsBlock extends BaseBlock {
@@ -123,6 +126,8 @@ export interface DetailsBlock extends BaseBlock {
   title?: string;
   /** 'rows': label on the start side, value on the end side, a thin line between rows. Unset is 'inline'. */
   layout?: 'inline' | 'rows';
+  /** Leave out the lines that have nothing to show. */
+  hideEmpty?: boolean;
   fields: DetailsField[];
 }
 
@@ -212,5 +217,7 @@ export interface InvoiceDoc {
   direction?: 'rtl' | 'ltr';
   /** Labels for the fill-in boxes ({{field.*}}), in the document's language. */
   fieldLabels?: Record<string, string>;
+  /** The choices of the easy setup this design was made from (easy-doc.ts). */
+  easy?: EasyChoices;
   // overlay layer (repeating per-page elements) lands in P3.
 }

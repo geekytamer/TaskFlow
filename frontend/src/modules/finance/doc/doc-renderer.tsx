@@ -814,7 +814,7 @@ function LineItemsView({ block, ctx, theme, money, template, style, lineItems, r
     <table className="doc-line-items" style={{ width: '100%', borderCollapse: 'collapse', fontSize: 14, ...style }}>
       <colgroup>{columns.map((c) => <col key={c.id} style={c.width ? { width: `${c.width}%` } : undefined} />)}</colgroup>
       <thead>
-        <tr style={{ background: theme.primaryColor, color: '#fff' }}>
+        <tr style={block.plainHead ? { color: theme.primaryColor, borderBottom: `2px solid ${theme.accentColor}` } : { background: theme.primaryColor, color: '#fff' }}>
           {columns.map((c) => <th key={c.id} style={{ padding: '12px 16px', textAlign: alignClass[defaultAlign(c)], fontWeight: 600 }}>{s ? localizeLabel(c.label, s) : c.label}</th>)}
         </tr>
       </thead>
@@ -826,7 +826,7 @@ function LineItemsView({ block, ctx, theme, money, template, style, lineItems, r
             </td>
           </tr>
         ) : (
-          <tr key={rowOffset + i} style={{ background: (rowOffset + i) % 2 ? '#f8fafc' : '#fff', fontStyle: line.optional && !priceList ? 'italic' : undefined }}>
+          <tr key={rowOffset + i} style={{ background: (rowOffset + i) % 2 ? '#f8fafc' : template?.letterheadImageUrl ? 'transparent' : '#fff', fontStyle: line.optional && !priceList ? 'italic' : undefined }}>
             {columns.map((c) => <td key={c.id} style={{ padding: '12px 16px', borderBottom: '1px solid #e5e7eb', textAlign: alignClass[defaultAlign(c)] }}>{cell(c, line, i)}</td>)}
           </tr>
         ))}
@@ -864,7 +864,9 @@ function TotalsView({ block, ctx, theme, money, style, s }: { block: TotalsBlock
   );
 }
 
-function DetailsView({ block, ctx, style }: { block: DetailsBlock; ctx: DocDataContext; theme: InvoiceDoc['theme']; style: React.CSSProperties }) {
+function DetailsView({ block: given, ctx, style }: { block: DetailsBlock; ctx: DocDataContext; theme: InvoiceDoc['theme']; style: React.CSSProperties }) {
+  const block = given.hideEmpty ? { ...given, fields: given.fields.filter((f) => resolveTokens(f.value, ctx).trim()) } : given;
+  if (given.hideEmpty && !block.fields.length) return null;
   if (block.layout === 'rows') {
     const last = block.fields.length - 1;
     return (

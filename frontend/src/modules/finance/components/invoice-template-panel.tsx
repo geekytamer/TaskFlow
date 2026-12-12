@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { Check, Copy, Eye, PlusCircle, Trash2 } from 'lucide-react';
+import { Check, Copy, Eye, Pencil, PlusCircle, Trash2 } from 'lucide-react';
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog';
@@ -41,6 +41,9 @@ import { invoiceSections } from '../types';
 import type { Company } from '@/modules/companies/types';
 import { InvoiceDocument } from './invoice-document';
 import { InvoiceDesigner } from './invoice-designer';
+import { EasyTemplateEditor, TemplateSheetPreview, type EasyAsset } from './easy-template-editor';
+import { buildEasyDoc, defaultEasyChoices, easyChoicesOf, isEasyType, refreshEasyDoc, type EasyChoices } from '../doc/easy-doc';
+import { useCompanyCurrency } from '@/lib/currency';
 import { ArrowUp, ArrowDown } from 'lucide-react';
 
 const makeId = () =>
@@ -322,6 +325,11 @@ export function InvoiceTemplatePanel({
   const [form, setForm] = React.useState<InvoiceTemplateInput>(newTemplateForm);
   const [loading, setLoading] = React.useState(true);
   const [designing, setDesigning] = React.useState(false);
+  /** The easy setup, when open: its choices (the rest lives in the form). */
+  const [easy, setEasy] = React.useState<EasyChoices | null>(null);
+  const easyStart = React.useRef('');
+  const easyType = isEasyType(docType);
+  const { currencyCode } = useCompanyCurrency();
   const [saving, setSaving] = React.useState(false);
 
   const loadTemplates = React.useCallback(async () => {
@@ -395,15 +403,72 @@ export function InvoiceTemplatePanel({
     setForm(toForm(template));
   };
 
+  const openEasy = (nextForm: InvoiceTemplateInput, choices: EasyChoices) => {
+    easyStart.current = JSON.stringify([nextForm, choices]);
+    setForm(nextForm);
+    setEasy(choices);
+  };
+
   const startNewTemplate = () => {
+    const issuer = defaultIssuer();
     setSelectedTemplateId(undefined);
-    setIssuerId(defaultIssuer());
-    setForm({ ...newTemplateForm, name: `Template ${templates.length + 1}` });
+    setIssuerId(issuer);
+    if (!easyType) {
+      setForm({ ...newTemplateForm, name: `Template ${templates.length + 1}` });
+      return;
+    }
+    // The company's papers are the same on every template: start from the ones it already uploaded.
+    const own = templates.filter((t) => t.companyId === issuer);
+    const last = own.find((t) => t.letterheadImageUrl) ?? own.find((t) => t.isDefault) ?? own[0];
+    const from = last ? toForm(last) : undefined;
+    const choices = defaultEasyChoices(docType);
+    const start: InvoiceTemplateInput = {
+      ...newTemplateForm,
+      name: `${documentTypeLabel} ${templates.length + 1}`,
+      isDefault: templates.length === 0,
+      primaryColor: brandColour ?? newTemplateForm.primaryColor,
+      accentColor: brandColour ?? newTemplateForm.primaryColor,
+      ...(from ? {
+        logoUrl: from.logoUrl, letterheadImageUrl: from.letterheadImageUrl, stampUrl: from.stampUrl, signatureUrl: from.signatureUrl,
+        signatureLabel: from.signatureLabel, bankAccounts: from.bankAccounts, paymentInstructions: from.paymentInstructions,
+        primaryColor: from.primaryColor, accentColor: from.accentColor,
+      } : {}),
+    };
+    const space = easyChoicesOf(last?.doc)?.space;
+    openEasy(start, space ? { ...choices, space } : choices);
+    if (!space && start.letterheadImageUrl) void fitLetterhead(start.letterheadImageUrl);
+  };
+
+  const editEasy = () => {
+    const choices = easyChoicesOf(form.doc);
+    openEasy(form, choices ?? defaultEasyChoices(docType));
+    if (!choices && form.letterheadImageUrl) void fitLetterhead(form.letterheadImageUrl);
+  };
+
+  /** Keep the text inside the empty part of the letterhead. */
+  const fitLetterhead = async (image: string) => {
+    try {
+      const { measureLetterhead } = await import('@/lib/pdf-raster');
+      const space = await measureLetterhead(image);
+      setEasy((current) => (current ? { ...current, space: { ...current.space, ...space } } : current));
+    } catch { /* The sliders are still there. */ }
+  };
+
+  const closeEasy = () => {
+    if (JSON.stringify([form, easy]) !== easyStart.current
+      && !window.confirm(tr('Leave without saving?', 'تطلع بدون حفظ؟'))) return;
+    setEasy(null);
+    const current = templates.find((t) => t.id === selectedTemplateId) ?? pickTemplate(templates, '', selectedCompany?.id ?? '');
+    setSelectedTemplateId(current?.id);
+    setForm(current ? toForm(current) : newTemplateForm);
   };
 
   const handleSave = async () => {
     if (!selectedCompany) return;
-    const payload = cleanForm(form);
+    const cleaned = cleanForm(form);
+    const payload = easy
+      ? { ...cleaned, docType, doc: buildEasyDoc(easy, { ...cleaned, docType } as unknown as InvoiceTemplate) }
+      : refreshEasyDoc(cleaned as never) as InvoiceTemplateInput;
     if (!payload.name) {
       toast({
         variant: 'destructive',
@@ -426,6 +491,7 @@ export function InvoiceTemplatePanel({
       await reload();
       setSelectedTemplateId(saved.id);
       setForm(toForm(saved));
+      setEasy(null);
       onChanged?.();
       toast({
         title: tr('Template saved', 'تم حفظ القالب'),
@@ -544,6 +610,7 @@ export function InvoiceTemplatePanel({
             : await rasterizePdfFirstPage(dataUrl);
           updateForm('letterheadImageUrl', image);
           updateForm('letterheadPdfUrl', '');
+          if (easy) { await fitLetterhead(image); return; }
           toast({
             title: tr('Letterhead ready', 'الترويسة جاهزة'),
             description: isImage
@@ -583,118 +650,7 @@ export function InvoiceTemplatePanel({
   // The issuing company's own details print on the template: preview and design with them.
   const issuingCompany = allCompanies.find((c) => c.id === (selectedTemplate?.companyId ?? issuerId)) ?? selectedCompany;
   const readOnly = Boolean(selectedTemplate && !selectedTemplate.canEdit);
-  if (designing && selectedTemplate) {
-    return (
-      <InvoiceDesigner
-        template={selectedTemplate}
-        company={issuingCompany}
-        onClose={() => setDesigning(false)}
-        onSaved={() => {
-          setDesigning(false);
-          loadTemplates();
-          onChanged?.();
-        }}
-      />
-    );
-  }
-
-  return (
-    <div className="grid gap-4 lg:grid-cols-[280px_1fr]">
-      <div className="space-y-3">
-        <Button type="button" className="w-full justify-start" onClick={startNewTemplate} disabled={issuers.length === 0}>
-          <PlusCircle className="me-2 h-4 w-4" />
-          {tr('New Template', 'قالب جديد')}
-        </Button>
-        <div className="space-y-2">
-          {loading && (
-            <div className="rounded-lg border p-4 text-sm text-muted-foreground">
-              {tr('Loading templates...', 'جارٍ تحميل القوالب...')}
-            </div>
-          )}
-          {!loading && templates.map((template) => (
-            <button
-              key={template.id}
-              type="button"
-              onClick={() => selectTemplate(template)}
-              className={`w-full rounded-lg border p-3 text-left transition-colors ${
-                template.id === selectedTemplateId ? 'border-primary bg-muted' : 'hover:bg-muted/50'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-medium">{template.name}</span>
-                {template.isDefault && <Badge>{tr('Default', 'افتراضي')}</Badge>}
-              </div>
-              {manyIssuers && (
-                <div className="mt-1 text-xs text-muted-foreground">
-                  {template.issuingCompanyName ?? tr('Group — choose a company to issue it', 'المجموعة — اختر شركة تُصدِره')}
-                </div>
-              )}
-              <div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
-                <span>{layoutLabel(template.layout)}</span>
-                <span
-                  className="h-3 w-3 rounded-full border"
-                  style={{ backgroundColor: template.primaryColor }}
-                />
-                <span
-                  className="h-3 w-3 rounded-full border"
-                  style={{ backgroundColor: template.accentColor }}
-                />
-              </div>
-            </button>
-          ))}
-          {library.missing.length > 0 && (
-            <p className="text-xs text-muted-foreground">
-              {tr(`Not shown (no access): ${library.missing.join(', ')}`, `غير معروضة (لا صلاحية): ${library.missing.join('، ')}`)}
-            </p>
-          )}
-        </div>
-      </div>
-
-      <Card>
-        <CardHeader className="flex flex-row items-center justify-between gap-3">
-          <CardTitle>
-            {selectedTemplateId
-              ? tr(`Edit ${documentTypeLabel} Template`, `تعديل قالب ${documentTypeLabel}`)
-              : tr(`New ${documentTypeLabel} Template`, `قالب ${documentTypeLabel} جديد`)}
-          </CardTitle>
-          <div className="flex gap-2">
-            {selectedTemplateId && !readOnly && (
-              <Button type="button" variant="secondary" size="sm" onClick={() => setDesigning(true)}>
-                {tr('Design visually', 'تصميم مرئي')}
-              </Button>
-            )}
-            {selectedTemplateId && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={startCopy}
-                disabled={saving || issuers.length === 0}
-              >
-                <Copy className="me-2 h-4 w-4" />
-                {tr('Copy', 'نسخ')}
-              </Button>
-            )}
-            {selectedTemplateId && !readOnly && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={handleDelete}
-                disabled={saving || (docType === 'invoice' && templates.filter((t) => t.companyId === selectedTemplate?.companyId).length <= 1)}
-              >
-                <Trash2 className="me-2 h-4 w-4" />
-                {tr('Delete', 'حذف')}
-              </Button>
-            )}
-            <Button type="button" size="sm" onClick={handleSave} disabled={saving || readOnly}>
-              <Check className="me-2 h-4 w-4" />
-              {tr('Save', 'حفظ')}
-            </Button>
-          </div>
-        </CardHeader>
-        <CardContent className="space-y-5">
-          {manyIssuers && (
+  const issuerPicker = manyIssuers && (
             <div className="space-y-1">
               <Label>{tr('Issued by', 'الشركة المُصدِرة')}</Label>
               {!selectedTemplate ? (
@@ -727,7 +683,42 @@ export function InvoiceTemplatePanel({
                 <p className="text-xs text-muted-foreground">{tr('You can use this template but not change it.', 'يمكنك استخدام هذا القالب لكن لا يمكنك تعديله.')}</p>
               )}
             </div>
-          )}
+          );
+  if (easy) {
+    return (
+      <EasyTemplateEditor
+        form={form}
+        choices={easy}
+        company={issuingCompany}
+        currency={currencyCode}
+        saving={saving}
+        replacesDesign={Boolean(form.doc && !easyChoicesOf(form.doc))}
+        header={issuerPicker || undefined}
+        onForm={(patch) => setForm((current) => ({ ...current, ...patch }))}
+        onChoices={setEasy}
+        onUpload={(field: EasyAsset, file) => handleAssetUpload(field, file)}
+        onSave={() => void handleSave()}
+        onClose={closeEasy}
+      />
+    );
+  }
+  if (designing && selectedTemplate) {
+    return (
+      <InvoiceDesigner
+        template={selectedTemplate}
+        company={issuingCompany}
+        onClose={() => setDesigning(false)}
+        onSaved={() => {
+          setDesigning(false);
+          loadTemplates();
+          onChanged?.();
+        }}
+      />
+    );
+  }
+
+  const settings = (
+    <>
           <div className="grid gap-4 md:grid-cols-2">
             <div className="space-y-1">
               <Label>{tr('Name', 'الاسم')}</Label>
@@ -1040,7 +1031,141 @@ export function InvoiceTemplatePanel({
             </div>
           </div>
 
-          <InvoiceTemplatePreview template={form} />
+    </>
+  );
+
+  return (
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-[280px_minmax(0,1fr)]">
+      <div className="space-y-3">
+        <Button type="button" className="w-full justify-start" onClick={startNewTemplate} disabled={issuers.length === 0}>
+          <PlusCircle className="me-2 h-4 w-4" />
+          {tr('New Template', 'قالب جديد')}
+        </Button>
+        <div className="space-y-2">
+          {loading && (
+            <div className="rounded-lg border p-4 text-sm text-muted-foreground">
+              {tr('Loading templates...', 'جارٍ تحميل القوالب...')}
+            </div>
+          )}
+          {!loading && templates.map((template) => (
+            <button
+              key={template.id}
+              type="button"
+              onClick={() => selectTemplate(template)}
+              className={`w-full rounded-lg border p-3 text-left transition-colors ${
+                template.id === selectedTemplateId ? 'border-primary bg-muted' : 'hover:bg-muted/50'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium">{template.name}</span>
+                {template.isDefault && <Badge>{tr('Default', 'افتراضي')}</Badge>}
+              </div>
+              {manyIssuers && (
+                <div className="mt-1 text-xs text-muted-foreground">
+                  {template.issuingCompanyName ?? tr('Group — choose a company to issue it', 'المجموعة — اختر شركة تُصدِره')}
+                </div>
+              )}
+              <div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
+                {!easyType && <span>{layoutLabel(template.layout)}</span>}
+                <span
+                  className="h-3 w-3 rounded-full border"
+                  style={{ backgroundColor: template.primaryColor }}
+                />
+                <span
+                  className="h-3 w-3 rounded-full border"
+                  style={{ backgroundColor: template.accentColor }}
+                />
+              </div>
+            </button>
+          ))}
+          {library.missing.length > 0 && (
+            <p className="text-xs text-muted-foreground">
+              {tr(`Not shown (no access): ${library.missing.join(', ')}`, `غير معروضة (لا صلاحية): ${library.missing.join('، ')}`)}
+            </p>
+          )}
+        </div>
+      </div>
+
+      <Card>
+        <CardHeader className="flex flex-row items-center justify-between gap-3">
+          <CardTitle>
+            {selectedTemplateId
+              ? tr(`Edit ${documentTypeLabel} Template`, `تعديل قالب ${documentTypeLabel}`)
+              : tr(`New ${documentTypeLabel} Template`, `قالب ${documentTypeLabel} جديد`)}
+          </CardTitle>
+          <div className="flex gap-2">
+            {easyType && selectedTemplateId && !readOnly && (
+              <Button type="button" size="sm" onClick={editEasy}>
+                <Pencil className="me-2 h-4 w-4" />
+                {tr('Edit', 'تعديل')}
+              </Button>
+            )}
+            {!easyType && selectedTemplateId && !readOnly && (
+              <Button type="button" variant="secondary" size="sm" onClick={() => setDesigning(true)}>
+                {tr('Design visually', 'تصميم مرئي')}
+              </Button>
+            )}
+            {selectedTemplateId && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={startCopy}
+                disabled={saving || issuers.length === 0}
+              >
+                <Copy className="me-2 h-4 w-4" />
+                {tr('Copy', 'نسخ')}
+              </Button>
+            )}
+            {selectedTemplateId && !readOnly && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={handleDelete}
+                disabled={saving || (docType === 'invoice' && templates.filter((t) => t.companyId === selectedTemplate?.companyId).length <= 1)}
+              >
+                <Trash2 className="me-2 h-4 w-4" />
+                {tr('Delete', 'حذف')}
+              </Button>
+            )}
+            {!easyType && (
+            <Button type="button" size="sm" onClick={handleSave} disabled={saving || readOnly}>
+              <Check className="me-2 h-4 w-4" />
+              {tr('Save', 'حفظ')}
+            </Button>
+            )}
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-5">
+          {issuerPicker}
+          {easyType ? (selectedTemplate ? (
+            <>
+              <TemplateSheetPreview template={{ ...refreshEasyDoc({ ...form, docType } as unknown as InvoiceTemplate), id: selectedTemplate.id }} company={issuingCompany} currency={currencyCode} />
+              {!readOnly && (
+                <details className="rounded-lg border p-4">
+                  <summary className="cursor-pointer text-sm font-semibold">{tr('Advanced settings', 'إعدادات متقدمة')}</summary>
+                  <div className="space-y-5 pt-4">
+                    <div className="flex flex-wrap justify-end gap-2">
+                      <Button type="button" variant="outline" size="sm" onClick={() => setDesigning(true)}>{tr('Design piece by piece', 'تصميم قطعة قطعة')}</Button>
+                      <Button type="button" size="sm" onClick={handleSave} disabled={saving}><Check className="me-2 h-4 w-4" />{tr('Save', 'حفظ')}</Button>
+                    </div>
+                    {settings}
+                  </div>
+                </details>
+              )}
+            </>
+          ) : !loading && (
+            <div className="flex flex-col items-center gap-3 py-10 text-center text-sm text-muted-foreground">
+              {tr('No template yet. Upload your letterhead, pick a look, and it is ready.', 'ما فيه قالب بعد. ارفع ورقتكم الرسمية واختر الشكل ويجهز.')}
+              <Button type="button" onClick={startNewTemplate} disabled={issuers.length === 0}><PlusCircle className="me-2 h-4 w-4" />{tr('New template', 'قالب جديد')}</Button>
+            </div>
+          )) : (
+            <>
+              {settings}
+              <InvoiceTemplatePreview template={form} />
+            </>
+          )}
         </CardContent>
       </Card>
 

@@ -453,7 +453,9 @@ export function InvoiceDesigner({ template, company, onClose, onSaved }: Invoice
     }
     setSaving(true);
     try {
-      await updateInvoiceTemplate(template.id, { doc });
+      // Changed by hand: the easy setup's choices no longer describe it.
+      const { easy: _easy, ...drawn } = doc;
+      await updateInvoiceTemplate(template.id, { doc: drawn });
       savedSnapshot.current = JSON.stringify(doc);
       setHistory([]);
       setFuture([]);

@@ -51,12 +51,15 @@ export function formatCurrency(
   locale = getCurrentLocale(),
 ) {
   const currency = getCurrencyMeta(currencyCode);
-  return new Intl.NumberFormat(locale, {
+  const write = (inLocale: string) => new Intl.NumberFormat(inLocale, {
     style: 'currency',
     currency: currency.code,
     minimumFractionDigits: currency.decimals,
     maximumFractionDigits: currency.decimals,
   }).format(value || 0);
+  const text = write(locale);
+  // Arabic writes the dollar as "700.00 US$", which a right-to-left line shows as "$US 700.00".
+  return locale.toLowerCase().startsWith('ar') && /[A-Za-z]\$/.test(text) ? write('en-US') : text;
 }
 
 export function CurrencyAmount({

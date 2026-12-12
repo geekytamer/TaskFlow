@@ -1,5 +1,6 @@
 import type { InvoiceTemplateInput } from '@/services/financeService';
 import { docStrings } from './doc/strings';
+import { refreshEasyDoc } from './doc/easy-doc';
 import type { InvoiceTemplate, TemplateDocumentType } from './types';
 
 /**
@@ -73,7 +74,8 @@ export function copyTemplateInput(
   const { id: _id, companyId: _company, createdAt: _created, updatedAt: _updated, ...rest } = template;
   // Deep copies: editing the copy must never change the original.
   const clone = <T,>(value: T): T => (value === undefined ? value : JSON.parse(JSON.stringify(value)));
-  return {
+  // A template made the easy way is rebuilt for its new kind (a delivery note has no prices).
+  return refreshEasyDoc({
     ...rest,
     name,
     docType: target.docType,
@@ -82,5 +84,5 @@ export function copyTemplateInput(
     bankAccounts: clone(template.bankAccounts),
     sectionBreaks: clone(template.sectionBreaks),
     doc: swapHeadings(clone(template.doc), from, target.docType),
-  } as InvoiceTemplateInput;
+  } as InvoiceTemplateInput as never) as InvoiceTemplateInput;
 }

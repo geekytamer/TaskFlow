@@ -215,7 +215,9 @@ function block(
       break;
     case 'lineItems':
       columns(value.columns, `${path}.columns`, errors);
-      if (value.trade !== undefined && typeof value.trade !== 'boolean') errors.push(`${path}.trade must be a boolean.`);
+      for (const key of ['trade', 'plainHead']) {
+        if (value[key] !== undefined && typeof value[key] !== 'boolean') errors.push(`${path}.${key} must be a boolean.`);
+      }
       break;
     case 'totals':
       for (const key of ['showSubtotal', 'showTax', 'showTotal']) {
@@ -223,6 +225,7 @@ function block(
       }
       break;
     case 'details':
+      if (value.hideEmpty !== undefined && typeof value.hideEmpty !== 'boolean') errors.push(`${path}.hideEmpty must be a boolean.`);
       if (value.layout !== undefined && value.layout !== 'inline' && value.layout !== 'rows') errors.push(`${path}.layout must be inline or rows.`);
       stringValue(value.title, `${path}.title`, errors, { optional: true, max: 200, allowEmpty: true });
       if (!Array.isArray(value.fields) || value.fields.length > 50) {
@@ -262,9 +265,9 @@ export function validateInvoiceDoc(value: unknown): string[] {
     if (!isRecord(value.page.margin)) {
       errors.push('page.margin must be an object.');
     } else {
-      spacing(value.page.margin, 'page.margin', errors, 0, 50);
+      spacing(value.page.margin, 'page.margin', errors, 0, 100);
       for (const side of ['top', 'right', 'bottom', 'left']) {
-        finiteNumber(value.page.margin[side], `page.margin.${side}`, errors, { min: 0, max: 50 });
+        finiteNumber(value.page.margin[side], `page.margin.${side}`, errors, { min: 0, max: 100 });
       }
     }
   }

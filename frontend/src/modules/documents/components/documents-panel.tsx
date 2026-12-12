@@ -87,6 +87,7 @@ export function DocumentsPanel({ part, onComposing }: {
   const { can } = usePermissions();
   const canCreateDocument = can('documents.create');
   const loadRequest = React.useRef(0);
+  const loadedCompany = React.useRef<string | null>(null);
   const activeTab = part ?? getDocumentWorkspaceTab(searchParams.get('tab'));
   const requestedTemplateType = searchParams.get('type');
   const activeTemplateType = (
@@ -116,7 +117,9 @@ export function DocumentsPanel({ part, onComposing }: {
       setLoading(false);
       return;
     }
-    setLoading(true);
+    // Another company clears the screen; a refresh must not close what is being worked on.
+    if (loadedCompany.current !== companyId) setLoading(true);
+    loadedCompany.current = companyId;
     try {
       const [templateGroups, d] = await Promise.all([
         Promise.all(
