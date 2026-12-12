@@ -26,6 +26,7 @@ import {
   type PersonDetail,
   type Role,
 } from '@/services/authzService';
+import { EmployeeRecordLink } from '@/modules/hr/components/employee-record-link';
 import { explainSummary } from '../lib/explain';
 import { beyondMe } from '../lib/beyond';
 import { PersonFlags, SwitchOverChip, waitsForSwitchOver } from './people-page';
@@ -167,6 +168,7 @@ export function PersonPage({ userId }: { userId: string }) {
             </div>
           </header>
           <EngineNotice />
+          <EmployeeRecordLink userId={person.userId} />
 
           <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start">
             <section aria-labelledby="summary-heading">
