@@ -132,12 +132,9 @@
     "DELETE /work-templates/:id"
   ],
   "documents:read": [
-    "GET /companies/:companyId/papers",
-    "GET /documents/:id/text",
-    "GET /record-attachments/:id/text"
+    "GET /companies/:companyId/papers"
   ],
   "documents:write": [
-    "PATCH /record-attachments/:id",
     "POST /companies/:companyId/work-templates",
     "PUT /work-templates/:id"
   ],

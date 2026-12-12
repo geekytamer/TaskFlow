@@ -1070,6 +1070,9 @@ export interface DocumentRecord {
   docSnapshot?: unknown;
   letterheadSnapshot?: unknown;
   status: DocumentStatus;
+  /** Library section and privacy, as on RecordAttachment. */
+  sectionId?: string;
+  isPrivate?: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -2100,6 +2103,10 @@ export interface RecordAttachment {
   expiresOn?: string;
   uploadedByUserId?: string;
   uploadedByName?: string;
+  /** Documents → Library section chosen by hand; unset = by its record (documents/library-store.ts). */
+  sectionId?: string;
+  /** Only the people named on it and the library owners see it. */
+  isPrivate?: boolean;
   /** True when the file bytes are stored in the system and can be viewed/downloaded. */
   hasContent?: boolean;
   createdAt: Date;

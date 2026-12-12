@@ -110,7 +110,7 @@ export function registerAdminRoutes(app: Express, ctx: RouteContext, deps: Admin
     requireSuperAdmin(req);
     const target = store.getUserById(req.params.userId);
     if (!target) throw new HttpError(404, 'User not found.');
-    const token = store.issueToken(target.id);
+    const token = store.issueToken(target.id, req.user!.id);
     // Audit
     store.createActivityEvent({
       companyId: target.companyIds[0] ?? 'system',

@@ -93,6 +93,8 @@ export interface DocumentInstance {
   docSnapshot?: DocumentModel;
   letterheadSnapshot?: Letterhead;
   status: DocumentStatus;
+  /** Only its named people and the library owners see it (Documents → Library). */
+  isPrivate?: boolean;
   createdAt: string;
   updatedAt: string;
 }

@@ -75,7 +75,8 @@ export default function DocumentPrintPage() {
 
   React.useEffect(() => {
     let cancelled = false;
-    getPublicDocument(id)
+    // A private document's page comes with a short-lived key (openPrivateDocument).
+    getPublicDocument(id, new URLSearchParams(window.location.search).get('token'))
       .then((d) => { if (!cancelled) setData(d); })
       .catch((e) => { if (!cancelled) setError(e?.message || 'Failed to load document.'); });
     return () => { cancelled = true; };
