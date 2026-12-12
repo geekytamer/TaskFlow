@@ -1,8 +1,10 @@
 import type { InvoiceTemplate, InvoiceColumn, TemplateDocumentType } from '../types';
 import { buildEasyDoc, defaultEasyChoices, easyChoicesOf, type EasyChoices } from './easy-doc';
+import { buildSheetStarter, sheetStarters } from './sheet-starters';
 import { templateToDoc } from './template-to-doc';
 import { cloneInvoiceDoc, isInvoiceDoc } from './validation';
-import type { Block, BlockStyle, ContainerBlock, DocLook, InvoiceDoc, SpacerBlock } from './types';
+import type { Block, BlockStyle, ContainerBlock, DocLanguage, DocLook, InvoiceDoc, SpacerBlock } from './types';
+import { isWrittenKind } from './written-kinds';
 
 /** Changes to a design, one at a time. Each returns a new design; the given one is never touched. */
 
@@ -54,18 +56,21 @@ export function openDoc(template: TemplateLike): InvoiceDoc {
 }
 
 /** Was this template's design saved from the sheet editor? */
-export const isSheetDoc = (doc: unknown): boolean => {
-  const d = doc as Partial<InvoiceDoc> | undefined;
-  return Boolean(d && typeof d === 'object' && !d.easy && (d.look || d.words));
-};
+export { madeOnSheet as isSheetDoc } from './words';
 
-/** A new template to start writing on. */
-export function starterDoc(docType: TemplateDocumentType, template: TemplateLike): InvoiceDoc {
+/** A new template to start writing on; a written kind starts in one language, from the ready sheet chosen. */
+export function starterDoc(docType: TemplateDocumentType, template: TemplateLike, language: DocLanguage = 'en', key?: string): InvoiceDoc {
+  if (isWrittenKind(docType)) {
+    const around = fromEasy(defaultEasyChoices(docType), { ...template, docType, terms: '', footerNote: '' }).body;
+    const of = (...names: string[]) => around.filter((b) => names.includes(b.id));
+    return buildSheetStarter(key ?? sheetStarters(docType)[0].key, language, template, { before: of('e-header-image', 'e-company'), after: of('e-footer-image') });
+  }
   const choices = defaultEasyChoices(docType);
   const doc = fromEasy(choices, { ...template, docType, qrEnabled: docType === 'invoice' && template.qrEnabled !== false });
   const signers: Record<string, [en: string[], ar: string[]]> = {
     quote: [['Sales representative', 'Client approval'], ['مندوب المبيعات', 'موافقة العميل']],
     delivery: [['Delivered by', 'Received by'], ['المُسلِّم', 'المُستلِم']],
+    bill: [['Received by', 'Approved by'], ['استلمها', 'اعتمدها']],
   };
   const names = signers[docType];
   if (!names) return doc;
@@ -263,7 +268,11 @@ const COLUMN: Record<string, Omit<InvoiceColumn, 'id' | 'key' | 'visible'>> = {
 };
 
 /** The columns a kind of document can show, in the order they print. */
-export const columnKeys = (docType: TemplateDocumentType): ColumnKey[] => COLUMN_ORDER.filter((key) => docType !== 'delivery' || !['unitPrice', 'discount', 'amount'].includes(key));
+export const columnKeys = (docType: TemplateDocumentType): ColumnKey[] => {
+  // A supplier's bill keeps no code, unit or discount for its lines.
+  const without: ColumnKey[] = docType === 'delivery' ? ['unitPrice', 'discount', 'amount'] : docType === 'bill' ? ['sku', 'unit', 'discount'] : [];
+  return COLUMN_ORDER.filter((key) => !without.includes(key));
+};
 
 /** Show or hide a column; a column never shown before comes in at its usual place. */
 export function toggleColumn(columns: InvoiceColumn[], key: ColumnKey): InvoiceColumn[] {
@@ -292,20 +301,22 @@ const has = (blocks: Block[], test: (b: Block) => boolean): boolean => blocks.so
 /** What can be added to this design: a table, a total or a per-quote text comes once. */
 export function pieceKinds(doc: InvoiceDoc, docType: TemplateDocumentType): PieceKind[] {
   const once = (kind: PieceKind, test: (b: Block) => boolean): PieceKind[] => (has(doc.body, test) ? [] : [kind]);
-  const money = docType !== 'delivery';
+  const written = isWrittenKind(docType);
   return [
     'text', 'heading', 'details',
-    ...once('lineItems', (b) => b.type === 'lineItems'),
-    ...(money ? once('totals', (b) => b.type === 'totals') : []),
+    // A document written by hand has no lines to make a table or a total of.
+    ...(written ? [] : once('lineItems', (b) => b.type === 'lineItems')),
+    ...(written || docType === 'delivery' ? [] : once('totals', (b) => b.type === 'totals')),
     ...(docType === 'quote' ? [
       ...once('intro', (b) => b.type === 'slot' && b.slot === 'intro'),
       ...once('terms', (b) => b.type === 'slot' && b.slot === 'terms'),
       ...once('supply', (b) => b.type === 'details' && b.fields.some((f) => f.value.includes('{{field.origin}}'))),
     ] : []),
-    ...(docType === 'invoice' ? once('payment', (b) => b.type === 'payment') : []),
+    ...(docType === 'invoice' || docType === 'statement' ? once('payment', (b) => b.type === 'payment') : []),
     ...once('notes', (b) => (b.type === 'text' && /\{\{\s*(invoice|document)\.notes\s*\}\}/.test(b.content))),
     'signature', 'stamp', 'image',
-    ...once('qr', (b) => b.type === 'qr'),
+    // A supplier's bill has no public page for a code to open.
+    ...(docType === 'bill' ? [] : once('qr', (b) => b.type === 'qr')),
     'divider', 'spacer', 'pageBreak',
   ];
 }
@@ -332,7 +343,7 @@ export function makePiece(kind: PieceKind, docType: TemplateDocumentType): Block
       const full = buildEasyDoc({ ...defaultEasyChoices('quote'), show: { ...defaultEasyChoices('quote').show, supply: true } }, { docType: 'quote' });
       return { ...findBlock(full.body, 'e-supply')!, id };
     }
-    case 'notes': return { id, type: 'text', content: '{{invoice.notes}}', visibleWhen: 'hasNotes', style: { fontSize: 13, margin } };
+    case 'notes': return isWrittenKind(docType) ? { id, type: 'text', content: '{{document.notes}}', style: { lineHeight: 1.7, margin } } : { id, type: 'text', content: '{{invoice.notes}}', visibleWhen: 'hasNotes', style: { fontSize: 13, margin } };
     default: return { id, type: 'text', content: '', style: { margin } };
   }
 }
@@ -340,29 +351,47 @@ export function makePiece(kind: PieceKind, docType: TemplateDocumentType): Block
 /** A column of the template's own, filled in on each line of an invoice. */
 export const addOwnColumn = (columns: InvoiceColumn[]): InvoiceColumn[] => [...columns, { id: newId(), key: 'custom', label: '', visible: true, width: 14, align: 'left' }];
 
+const MONEY_KINDS: TemplateDocumentType[] = ['invoice', 'quote', 'delivery', 'bill', 'statement'];
+const CLIENT_TITLES: Partial<Record<TemplateDocumentType, string>> = { delivery: 'Deliver to', quote: 'Prepared for', bill: 'Billed By' };
+
 /** A copied design made to suit its new kind: a delivery note has no prices, an invoice is due rather than valid. */
 export function suitKind(doc: InvoiceDoc, from: TemplateDocumentType, to: TemplateDocumentType): InvoiceDoc {
-  if (from === to) return doc;
+  if (from === to || !MONEY_KINDS.includes(from) || !MONEY_KINDS.includes(to)) return doc;
   const swap: Record<string, string> = from === 'quote' ? { 'Valid until': 'Due date', 'Quotation no.': 'Number' } : {};
   // The client's block is titled for what the document is.
-  for (const title of ['Prepared for', 'Bill To', 'Deliver to']) swap[title] = to === 'delivery' ? 'Deliver to' : to === 'quote' ? 'Prepared for' : 'Bill To';
+  for (const title of ['Prepared for', 'Bill To', 'Deliver to', 'Billed By']) swap[title] = CLIENT_TITLES[to] ?? 'Bill To';
   const label = (text: string) => swap[text] ?? text;
+  const priced = !['delivery', 'statement'].includes(to);
+  const columns = (block: Extract<Block, { type: 'lineItems' }>): InvoiceColumn[] => {
+    const allowed = columnKeys(to);
+    const now = block.columns ?? usualColumns(from);
+    const kept = to === 'delivery' || to === 'bill' ? now.filter((c) => c.key === 'custom' ? to === 'delivery' : allowed.includes(c.key)) : now;
+    const full = priced && from === 'delivery' ? (['unitPrice', 'amount'] as const).reduce((cols, key) => (cols.some((c) => c.key === key) ? cols : toggleColumn(cols, key)), kept) : kept;
+    return full.length ? full : usualColumns(to);
+  };
   const suit = (blocks: Block[]): Block[] => blocks.flatMap((block): Block[] => {
-    if (block.type === 'container') return [{ ...block, children: suit(block.children) }];
-    if (to === 'delivery') {
-      if (block.type === 'totals' || block.type === 'payment') return [];
-      if (block.type === 'lineItems') {
-        const columns = (block.columns ?? usualColumns('delivery')).filter((c) => !['unitPrice', 'discount', 'amount'].includes(c.key));
-        return [{ ...block, columns: columns.length ? columns : usualColumns('delivery') }];
-      }
+    if (block.type === 'container') {
+      const children = suit(block.children);
+      return children.length || !block.children.length ? [{ ...block, children }] : [];
     }
-    if (from === 'delivery' && block.type === 'lineItems') {
-      const priced = (['unitPrice', 'amount'] as const).reduce((cols, key) => (cols.some((c) => c.key === key) ? cols : toggleColumn(cols, key)), block.columns ?? usualColumns('delivery'));
-      const table: Block = { ...block, columns: priced };
-      return has(doc.body, (b) => b.type === 'totals') ? [table] : [table, makePiece('totals', to)];
+    if (block.type === 'totals' && !priced) return [];
+    if (block.type === 'payment' && (to === 'delivery' || to === 'bill')) return [];
+    if (block.type === 'qr' && to === 'bill') return [];
+    if (block.type === 'lineItems') {
+      if (to === 'statement') return [];
+      const table: Block = { ...block, columns: columns(block) };
+      return from !== 'delivery' || !priced || has(doc.body, (b) => b.type === 'totals') ? [table] : [table, makePiece('totals', to)];
     }
-    if (block.type === 'details') return [{ ...block, ...(block.title ? { title: label(block.title) } : {}), fields: block.fields.filter((f) => to !== 'delivery' || !f.value.includes('{{invoice.dueDate}}')).map((f) => ({ ...f, label: label(f.label) })) }];
+    if (block.type === 'details') return [{ ...block, ...(block.title ? { title: label(block.title) } : {}), fields: block.fields.filter((f) => (to !== 'delivery' && to !== 'statement') || !f.value.includes('{{invoice.dueDate}}')).map((f) => ({ ...f, label: label(f.label) })) }];
     return [block];
   });
-  return { ...doc, body: suit(doc.body) };
+  const { direction, ...rest } = doc;
+  const body = suit(doc.body);
+  if (from !== 'statement') return { ...doc, body };
+  // A statement has no table, and is in one language; what it becomes has lines and follows its reader.
+  if (!has(body, (b) => b.type === 'lineItems')) {
+    const last = body.reduce((at, b, i) => (has([b], (x) => x.type === 'details') ? i : at), 0);
+    body.splice(last + 1, 0, makePiece('lineItems', to), ...(priced ? [makePiece('totals', to)] : []));
+  }
+  return { ...rest, body };
 }

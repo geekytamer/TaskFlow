@@ -13,9 +13,10 @@ import { cn } from '@/lib/utils';
 import { addOwnColumn, addRow, columnKeys, copyPiece, nudge, patchBlock, patchStyle, removeBlock, removeRow, toggleColumn } from '../doc/edit-doc';
 import { lookTitleLevel } from '../doc/looks';
 import { docStrings, localizeLabel } from '../doc/strings';
-import { sheetTokenGroups } from '../doc/tokens';
+import { sheetTokenGroups, templateFields, tokenName } from '../doc/tokens';
 import type { Block, BlockStyle, DetailsBlock, DocLanguage, ImageBlock, InvoiceDoc, LineItemsBlock, SignatureBlock, SpacerBlock, TotalsBlock } from '../doc/types';
 import { applyWords } from '../doc/words';
+import { isWrittenKind } from '../doc/written-kinds';
 import type { InvoiceColumn, TemplateDocumentType } from '../types';
 
 type Change = (next: (doc: InvoiceDoc) => InvoiceDoc, tag?: string) => void;
@@ -128,6 +129,12 @@ export function SheetToolbar({ doc, block, path, docType, sheet, ar, change, onS
   });
   const worded = (type === 'lineItems' ? (applyWords([block], doc.words, sheet)[0] as LineItemsBlock).columns : undefined) ?? [];
   const stay = (event: Event) => event.preventDefault();
+  const groups = React.useMemo(() => {
+    const known = sheetTokenGroups(docType, ar ? 'ar' : 'en');
+    if (!isWrittenKind(docType)) return known;
+    const boxes = [...new Set([...templateFields(doc), 'field.subject', 'field.recipient', 'field.reference', 'field.date', 'field.amount'])];
+    return [...known, { group: ar ? 'خانات تُعبأ في كل مستند' : 'Boxes filled in on each document', tokens: boxes.map((token) => ({ token, label: tokenName(token, docType, ar ? 'ar' : 'en', doc.fieldLabels) })) }];
+  }, [doc, docType, ar]);
 
   return (
     <div role="toolbar" aria-label={tr('Options of the selected piece', 'خيارات الجزء المحدد')} className="flex items-center gap-0.5 whitespace-nowrap text-white">
@@ -137,7 +144,7 @@ export function SheetToolbar({ doc, block, path, docType, sheet, ar, change, onS
             <Tool gold label={tr('Insert data that fills itself in', 'أضف معلومة تتعبأ تلقائيًا')}><Plus className="h-4 w-4" />{tr('Insert data', 'أضف معلومة')}</Tool>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" className="max-h-[min(420px,60vh)] min-w-60 overflow-y-auto" onCloseAutoFocus={stay}>
-            {sheetTokenGroups(docType, ar ? 'ar' : 'en').map((group, i) => (
+            {groups.map((group, i) => (
               <React.Fragment key={group.group}>
                 {i > 0 && <DropdownMenuSeparator />}
                 <DropdownMenuLabel className="text-xs text-muted-foreground">{group.group}</DropdownMenuLabel>
@@ -147,7 +154,7 @@ export function SheetToolbar({ doc, block, path, docType, sheet, ar, change, onS
             {onNewField && (
               <>
                 <DropdownMenuSeparator />
-                <DropdownMenuLabel className="text-xs text-muted-foreground">{tr('A box filled in on each quotation', 'خانة تُكتب في كل عرض')}</DropdownMenuLabel>
+                <DropdownMenuLabel className="text-xs text-muted-foreground">{docType === 'quote' ? tr('A box filled in on each quotation', 'خانة تُكتب في كل عرض') : tr('A new box, filled in on each document', 'خانة جديدة تُعبأ في كل مستند')}</DropdownMenuLabel>
                 <form
                   className="flex gap-1 p-1"
                   onKeyDown={(event) => event.stopPropagation()}

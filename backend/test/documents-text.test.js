@@ -230,3 +230,26 @@ test('the text written on the page is saved, may be long, and must be editor JSO
   assert.equal((await as(admin).put(`/documents/${made.body.id}`, { fieldValues: { 'document.body': tooLong } })).status, 400);
   assert.equal((await as(admin).put(`/documents/${made.body.id}`, { fieldValues: { 'field.other': 'y'.repeat(20001) } })).status, 400, 'other fields keep their limit');
 });
+
+test('a design made on the sheet is read in its own language, under the title it keeps', () => {
+  const { documentText } = X;
+  const design = (direction) => ({
+    direction,
+    body: [
+      { id: 'h', type: 'heading', role: 'title', content: 'Subject: {{field.subject}}' },
+      { id: 'g', type: 'text', content: 'Dear {{client.name}},' },
+      { id: 'n', type: 'text', content: '{{document.notes}}' },
+      { id: 'r', type: 'details', fields: [{ label: 'Date', value: '{{document.date}}' }] },
+    ],
+    words: { ar: { 'h:content': 'الموضوع: {{field.subject}}', 'g:content': 'السادة {{client.name}}', 'r:fields.0.label': 'التاريخ' } },
+  });
+  const tokens = { 'field.subject': 'X1', 'client.name': 'Sohar Trading', 'document.notes': 'Notes here', 'document.date': '2026' };
+  const ar = documentText({ title: 'T', templateSnapshot: { doc: design('rtl') } }, tokens).text;
+  assert.ok(ar.includes('الموضوع: X1') && ar.includes('السادة Sohar Trading') && ar.includes('التاريخ: 2026') && !ar.includes('Dear'), ar);
+  const en = documentText({ title: 'T', templateSnapshot: { doc: design('ltr') } }, tokens).text;
+  assert.ok(en.includes('Subject: X1') && en.includes('Dear Sohar Trading') && !en.includes('السادة'), en);
+  // Written on the page: the text takes the wording's place, the title stays.
+  const body = JSON.stringify({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'My own letter' }] }] });
+  const written = documentText({ title: 'T', templateSnapshot: { doc: design('rtl') } }, { ...tokens, 'document.body': body }).text;
+  assert.ok(written.includes('الموضوع: X1') && written.includes('My own letter') && !written.includes('السادة') && !written.includes('Notes here'), written);
+});

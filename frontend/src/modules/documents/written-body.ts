@@ -9,13 +9,13 @@
  * paragraph so pages still break between paragraphs. Logo, signatures, tables of
  * line items and everything else around the wording stay as the template made them.
  */
-import type { Block, InvoiceDoc, RichNode } from '@/modules/finance/doc/types';
+import type { Block, BlockStyle, InvoiceDoc, RichNode } from '@/modules/finance/doc/types';
 
 export const BODY_KEY = 'document.body';
 const NOTES_KEY = 'document.notes';
 
-/** Blocks that are plain wording and can be written over. */
-const isWording = (block: Block) => block.type === 'heading' || block.type === 'text';
+/** Blocks that are plain wording and can be written over. The title marked on the sheet keeps its place and look. */
+const isWording = (block: Block) => (block.type === 'heading' && block.role !== 'title') || block.type === 'text';
 
 /**
  * The run of top-level wording blocks that becomes the written body: the
@@ -62,8 +62,10 @@ function lines(text: string): RichNode[] {
   return out;
 }
 
-const alignOf = (block: Block) => {
-  const align = block.style?.align;
+/** On the page 'left' is where an Arabic line ends; in a design it is where reading starts. */
+const alignOf = (block: Block, rtl: boolean) => {
+  const set = block.style?.align;
+  const align = rtl && set === 'left' ? 'right' : rtl && set === 'right' ? 'left' : set;
   return align === 'center' || align === 'right' || align === 'left' ? align : null;
 };
 
@@ -78,14 +80,15 @@ function paragraphs(text: string, textAlign: string | null): RichNode[] {
  * The template's wording as a body to write in. `notes` (what used to go in the
  * notes box) is written in where the template had {{document.notes}}.
  */
-export function blocksToBody(blocks: Block[], notes = ''): RichNode {
+export function blocksToBody(blocks: Block[], notes = '', direction?: 'rtl' | 'ltr'): RichNode {
+  const rtl = direction === 'rtl';
   const content: RichNode[] = [];
   for (const block of blocks) {
     if (block.type === 'heading') {
-      content.push({ type: 'heading', attrs: { level: block.level ?? 2, textAlign: alignOf(block) }, content: inline(block.content.replace(/\n+/g, ' ')) });
+      content.push({ type: 'heading', attrs: { level: block.level ?? 2, textAlign: alignOf(block, rtl) }, content: inline(block.content.replace(/\n+/g, ' ')) });
     } else if (block.type === 'text') {
       const text = block.content.replace(/\{\{\s*(document|invoice)\.notes\s*\}\}/g, notes);
-      content.push(...paragraphs(text, alignOf(block)));
+      content.push(...paragraphs(text, alignOf(block, rtl)));
     }
   }
   // Empty text nodes are not allowed in the editor's model.
@@ -107,12 +110,23 @@ export function parseBody(raw: string | undefined | null): RichNode | null {
   }
 }
 
+/** The size and colour the template's wording was given on the sheet, for the text written in its place. */
+export function wordingStyle(doc: InvoiceDoc): BlockStyle | undefined {
+  if (!doc.look && !doc.words) return undefined;
+  const range = writableRange(doc.body);
+  const texts = range ? doc.body.slice(range.start, range.end).filter((b) => b.type === 'text') : [];
+  const from = (texts.find((b) => /\{\{\s*(document|invoice)\.notes\s*\}\}/.test(b.content)) ?? texts[0])?.style;
+  const style = { ...(from?.fontSize ? { fontSize: from.fontSize } : {}), ...(from?.color ? { color: from.color } : {}) };
+  return Object.keys(style).length ? style : undefined;
+}
+
 /** The design to print: the template with its wording swapped for the written body. */
 export function withWrittenBody(doc: InvoiceDoc, raw: string | undefined | null): InvoiceDoc {
   const body = parseBody(raw);
   if (!body) return doc;
   const range = writableRange(doc.body);
-  const written: Block[] = (body.content ?? []).map((node, index) => ({ id: `written-${index}`, type: 'richText', node }));
+  const style = wordingStyle(doc);
+  const written: Block[] = (body.content ?? []).map((node, index) => ({ id: `written-${index}`, type: 'richText', node, ...(style ? { style } : {}) }));
   if (!range) return { ...doc, body: [...doc.body, ...written] };
   return { ...doc, body: [...doc.body.slice(0, range.start), ...written, ...doc.body.slice(range.end)] };
 }

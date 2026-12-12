@@ -25,16 +25,13 @@ export interface EasyChoices {
   intro: string;
 }
 
-export const EASY_TYPES: TemplateDocumentType[] = ['quote', 'invoice', 'delivery'];
-export const isEasyType = (type?: string): boolean => EASY_TYPES.includes((type ?? 'invoice') as TemplateDocumentType);
-
 /** The widest margin the document model takes, in mm. */
 export const MAX_SPACE_MM = 100;
 
 export const defaultEasyChoices = (docType: TemplateDocumentType = 'quote'): EasyChoices => ({
   look: 'clean',
   space: { top: 15, bottom: 15, sides: 15 },
-  show: { contact: docType === 'quote', number: false, sku: false, unit: docType !== 'invoice', supply: false, sign: true },
+  show: { contact: docType === 'quote', number: false, sku: false, unit: docType === 'quote' || docType === 'delivery', supply: false, sign: true },
   intro: '',
 });
 
@@ -53,7 +50,7 @@ export function easyChoicesOf(doc: unknown): EasyChoices | undefined {
 
 type EasyTemplate = Pick<Partial<InvoiceTemplate>, 'docType' | 'primaryColor' | 'accentColor' | 'terms' | 'footerNote' | 'showCompanyAddress' | 'qrEnabled'>;
 
-const TITLES: Partial<Record<TemplateDocumentType, string>> = { quote: 'QUOTATION', invoice: 'INVOICE', delivery: 'Delivery Note' };
+const TITLES: Partial<Record<TemplateDocumentType, string>> = { quote: 'QUOTATION', invoice: 'INVOICE', delivery: 'Delivery Note', bill: 'VENDOR BILL' };
 
 const SUPPLY: DetailsField[] = [
   { label: 'Origin', value: '{{field.origin}}' },
@@ -85,7 +82,7 @@ export function buildEasyDoc(choices: EasyChoices, template: EasyTemplate): Invo
     { label: '', value: '{{client.address}}' },
     { label: '', value: '{{client.email}}' },
   ];
-  const clientTitle = quote ? 'Prepared for' : 'Bill To';
+  const clientTitle = quote ? 'Prepared for' : docType === 'bill' ? 'Billed By' : 'Bill To';
 
   const company: Block = {
     id: 'e-company', type: 'container', layout: 'stack', visibleWhen: 'noLetterhead',

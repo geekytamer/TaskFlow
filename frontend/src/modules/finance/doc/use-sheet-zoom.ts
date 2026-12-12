@@ -1,7 +1,14 @@
 import * as React from 'react';
+import type { DocPageSetup } from './types';
 
 /** A4 upright at 96 dpi. */
 export const A4_WIDTH_PX = 794;
+
+/** The width of a sheet on screen, by its paper and which way it is turned. */
+export function sheetWidthPx(page: Pick<DocPageSetup, 'size' | 'orientation'>): number {
+  const [short, long] = page.size === 'Letter' ? [216, 279] : [210, 297];
+  return Math.round(((page.orientation === 'landscape' ? long : short) / 25.4) * 96);
+}
 
 /** Draws a sheet at its real size and shrinks it to the room there is (never enlarges it). */
 export function useSheetZoom(sheetWidth = A4_WIDTH_PX, gutter = 24) {
