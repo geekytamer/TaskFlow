@@ -15896,6 +15896,7 @@ export class DataStore {
       id: row.id,
       companyId: row.companyId,
       followsIdentity: Boolean(row.followsIdentity),
+      ...(row.pageSpace ? { pageSpace: JSON.parse(row.pageSpace) } : {}),
       name: row.name,
       docType: templateDocTypes.includes(row.docType) ? row.docType : 'invoice',
       layout: invoiceTemplateLayouts.includes(row.layout) ? row.layout : 'classic',
@@ -16070,7 +16071,7 @@ export class DataStore {
       this.db
         .prepare(
           `UPDATE invoice_templates SET
-            name=@name, layout=@layout, isDefault=@isDefault, followsIdentity=@followsIdentity, primaryColor=@primaryColor,
+            name=@name, layout=@layout, isDefault=@isDefault, followsIdentity=@followsIdentity, pageSpace=@pageSpace, primaryColor=@primaryColor,
             accentColor=@accentColor, logoUrl=@logoUrl, headerImageUrl=@headerImageUrl,
             footerImageUrl=@footerImageUrl, letterheadPdfUrl=@letterheadPdfUrl, letterheadImageUrl=@letterheadImageUrl,
             stampUrl=@stampUrl, signatureUrl=@signatureUrl, signatureLabel=@signatureLabel,
@@ -16085,6 +16086,7 @@ export class DataStore {
           id,
           isDefault: merged.isDefault ? 1 : 0,
           followsIdentity: merged.followsIdentity ? 1 : 0,
+          pageSpace: merged.pageSpace ? JSON.stringify(merged.pageSpace) : null,
           logoUrl: merged.logoUrl ?? null,
           headerImageUrl: merged.headerImageUrl ?? null,
           footerImageUrl: merged.footerImageUrl ?? null,

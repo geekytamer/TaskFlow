@@ -147,3 +147,16 @@ test('an identity is refused unless it is pictures, a plain colour and a sane ro
   assert.equal(store.identity.get(a.id), undefined, 'nothing was saved');
   assert.deepEqual(parseIdentity({ primaryColor: '#0F4C5C' }), { primaryColor: '#0f4c5c', space: { top: 15, right: 15, bottom: 15, left: 15 } });
 });
+
+test('a template with no design of its own keeps the room the letterhead left after it stops following', async () => {
+  const { store, a, call, admin } = setup('v2');
+  const t = store.createInvoiceTemplate(template(a.id, { doc: undefined }));
+  const url = `/companies/${a.id}/document-identity`;
+  const space = () => store.getInvoiceTemplateById(t.id).pageSpace;
+  assert.equal(space(), undefined);
+  await call(admin, 'put', url, { identity: IDENTITY, follows: [t.id] });
+  assert.deepEqual(space(), IDENTITY.space);
+  await call(admin, 'put', url, { identity: { ...IDENTITY, space: { top: 10, right: 10, bottom: 10, left: 10 } }, follows: [] });
+  assert.deepEqual(space(), IDENTITY.space);
+  assert.equal(store.getInvoiceTemplateById(t.id).letterheadImageUrl, IDENTITY.letterheadImageUrl);
+});

@@ -1093,7 +1093,7 @@ export interface InvoiceTemplate {
   companyId: string;
   /** Drawn with its company's identity instead of papers of its own. */
   followsIdentity?: boolean;
-  /** Only while following, on a template with no design of its own: the room the letterhead leaves, in mm. */
+  /** On a template with no design of its own that follows the identity, or did: the room the letterhead leaves, in mm. */
   pageSpace?: CompanyIdentity['space'];
   name: string;
   /** Which document this template designs. Defaults to 'invoice'. */

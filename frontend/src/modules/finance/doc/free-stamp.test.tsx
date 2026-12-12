@@ -4,7 +4,7 @@ import test from 'node:test';
 import * as React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { findBlock, makePiece, removeBlock, starterDoc } from './edit-doc';
-import { freeStamp, placeStamp, resizeStamp, settleStamp, stampSpot } from './free-stamp';
+import { freeStamp, onPaper, placeStamp, resizeStamp, settleStamp, stampSpot } from './free-stamp';
 import { validateInvoiceDoc } from './validation';
 import type { InvoiceDoc } from './types';
 
@@ -69,6 +69,7 @@ test('it is kept from the piece under its middle, the same on a shrunk sheet and
   assert.equal(placeStamp({ x: 0, y: 0 }, 100, [], 1, false), undefined);
   assert.deepEqual(resizeStamp({ piece: 'a', x: 10, y: 10, w: 100 }, 20, 500), { piece: 'a', x: 8, y: 0, w: 120 });
   assert.equal(resizeStamp({ piece: 'a', x: 10, y: 10, w: 45 }, -20, 500).w, 40);
+  assert.deepEqual(onPaper({ piece: 'a', x: 400, y: -9000, w: 100 }), { piece: 'a', x: 105, y: -2000, w: 100 });
 });
 
 test('both checks take a stamp put by hand and refuse a broken one', () => {

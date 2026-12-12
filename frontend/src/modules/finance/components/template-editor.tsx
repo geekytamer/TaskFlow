@@ -17,7 +17,7 @@ import type { InvoiceTemplateInput } from '@/services/financeService';
 import type { CompanyIdentity, InvoiceTemplate, TemplateDocumentType } from '../types';
 import { DocRenderer, type SheetEditor } from '../doc/doc-renderer';
 import { addPiece, findBlock, makePiece, nudge, patchBlock, pieceIndex, placePiece, recolour, removeBlock, type PieceKind } from '../doc/edit-doc';
-import { freeStamp, holdsStamp, placeStamp, resizeStamp, settleStamp, stampSpot } from '../doc/free-stamp';
+import { freeStamp, holdsStamp, onPaper, placeStamp, resizeStamp, settleStamp, stampSpot } from '../doc/free-stamp';
 import { withIdentity } from '../doc/identity';
 import { chooseLook } from '../doc/looks';
 import { sampleDocument } from '../doc/sample-document';
@@ -462,7 +462,7 @@ export function TemplateEditor({ start, docType, company, currency, saving, isNe
   const stampAcross = () => (frame.current?.querySelector('[data-doc-stamp="free"]')?.parentElement?.getBoundingClientRect().width ?? 0) / zoom || 600;
   const changeStamp = (next: (stamp: FreeStamp) => FreeStamp) => changeDoc((d) => {
     const now = stampSpot(d);
-    return now ? { ...d, stamp: next(now) } : d;
+    return now ? { ...d, stamp: onPaper(next(now)) } : d;
   }, 'stamp');
   const dragStamp = (event: React.PointerEvent, at: HTMLElement) => {
     const box = frame.current;

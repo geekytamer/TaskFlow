@@ -94,7 +94,7 @@ export function withIdentity<T extends Partial<InvoiceTemplate>>(template: T, id
     letterheadPdfUrl: undefined,
     // The letterhead carries the company's own top and bottom.
     ...(letterhead ? { headerImageUrl: undefined, footerImageUrl: undefined } : {}),
-    ...(!doc && letterhead ? { pageSpace: { ...space } } : {}),
+    ...(!doc && letterhead ? { pageSpace: { ...space } } : template.pageSpace ? { pageSpace: undefined } : {}),
     ...(painted ? { doc: letterhead ? { ...painted, page: { ...page, margin: { ...space } }, ...easy } : painted } : {}),
   };
 }
@@ -125,6 +125,7 @@ export class CompanyIdentityStore {
     )`);
     const cols = (db.prepare(`PRAGMA table_info('invoice_templates')`).all() as Array<{ name: string }>).map((c) => c.name);
     if (!cols.includes('followsIdentity')) db.exec('ALTER TABLE invoice_templates ADD COLUMN followsIdentity INTEGER NOT NULL DEFAULT 0;');
+    if (!cols.includes('pageSpace')) db.exec('ALTER TABLE invoice_templates ADD COLUMN pageSpace TEXT;');
   }
 
   get(companyId: string): CompanyIdentity | undefined {

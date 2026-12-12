@@ -43,6 +43,9 @@ export function freeStamp(doc: InvoiceDoc, stamp: FreeStamp, from?: string): Inv
   return { ...without, stamp };
 }
 
+/** Moved by the arrow keys it stops near the edges of the paper. */
+export const onPaper = (stamp: FreeStamp): FreeStamp => ({ ...stamp, x: within(stamp.x, -10, 105), y: within(stamp.y, -2000, 5000) });
+
 /** Another size, around the same middle. */
 export function resizeStamp(stamp: FreeStamp, by: number, across: number): FreeStamp {
   const w = within(stamp.w + by, STAMP_SIZE.min, STAMP_SIZE.max);

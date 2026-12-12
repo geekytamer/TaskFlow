@@ -50,7 +50,7 @@ export function withIdentity<T extends Partial<InvoiceTemplate>>(template: T, id
     letterheadPdfUrl: undefined,
     // The letterhead carries the company's own top and bottom.
     ...(letterhead ? { headerImageUrl: undefined, footerImageUrl: undefined } : {}),
-    ...(!doc && letterhead ? { pageSpace: { ...space } } : {}),
+    ...(!doc && letterhead ? { pageSpace: { ...space } } : template.pageSpace ? { pageSpace: undefined } : {}),
     ...(painted ? { doc: letterhead ? { ...painted, page: { ...painted.page, margin: { ...space } }, ...easy } : painted } : {}),
   };
 }
