@@ -119,7 +119,7 @@ export function CompanyIdentityDialog({ companies, companyId, currency, brandCol
         {problem ? <p role="alert" className="py-10 text-center text-sm text-destructive">{problem}</p> : !kept ? (
           <p className="py-10 text-center text-sm text-muted-foreground">{tr('Loading…', 'جارٍ التحميل…')}</p>
         ) : (
-          <div className="-mx-1 grid min-h-0 flex-1 gap-5 overflow-y-auto px-1 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+          <div className="-mx-1 grid min-h-0 flex-1 grid-cols-1 gap-5 overflow-y-auto px-1 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
             <div className="space-y-5">
               {!kept.identity && kept.suggested && (kept.suggested.letterheadImageUrl || kept.suggested.logoUrl || kept.suggested.stampUrl) && (
                 <p className="rounded-lg bg-muted px-3 py-2 text-[13px]">{tr('Filled in from the papers already on your templates. Check them, then save.', 'عبّيناها من الأوراق الموجودة في قوالبك. راجعها ثم احفظ.')}</p>

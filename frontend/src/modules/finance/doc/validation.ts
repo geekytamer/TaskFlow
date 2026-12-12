@@ -1,4 +1,4 @@
-import type { Block, BlockStyle, BoxSpacing, InvoiceDoc } from './types';
+import type { BlockStyle, BoxSpacing, InvoiceDoc } from './types';
 
 const BLOCK_TYPES = new Set([
   'container',

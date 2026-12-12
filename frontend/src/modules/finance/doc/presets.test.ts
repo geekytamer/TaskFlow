@@ -69,3 +69,13 @@ test('a quotation can start from each ready design, and each is a design the she
   }
   assert.equal(new Set(docs.map((d) => JSON.stringify(d.body))).size, 3);
 });
+
+test('every piece of data in the ready designs is shown by a plain name', async () => {
+  const { sheetStarters } = await import('./sheet-starters');
+  const { starterDoc } = await import('./edit-doc');
+  const { tokenName } = await import('./tokens');
+  for (const { key } of sheetStarters('quote')) {
+    const used = new Set([...JSON.stringify(starterDoc('quote', {}, 'ar', key)).matchAll(/\{\{([\w.]+)\}\}/g)].map((m) => m[1]));
+    assert.deepEqual([...used].filter((t) => !t.startsWith('field.') && !/[\u0600-\u06FF]/.test(tokenName(t, 'quote', 'ar'))), [], key);
+  }
+});
