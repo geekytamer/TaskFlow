@@ -2,5 +2,5 @@
 export function redactUrl(url: string): string {
   return url
     .replace(/(\/push-actions\/)[^/?#]+/g, '$1[redacted]')
-    .replace(/([?&]endpoint=)[^&#]*/g, '$1[redacted]');
+    .replace(/([?&](?:endpoint|token)=)[^&#]*/g, '$1[redacted]');
 }

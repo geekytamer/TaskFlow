@@ -1,8 +1,11 @@
 import type { Express } from 'express';
-import { RECORD_ENTITY_MODULES } from '../permissions/company-modules';
+import { attachmentRef, documentRef } from '../documents/library-guard';
+import { atLeast, FILE_KINDS, GRANT_KINDS, isBuiltIn, LEVELS, SECTION_ICONS, type FileKind, type FilePerson, type FileRef, type Grant, type Level, type Section } from '../documents/library-store';
+import { HttpError } from '../http';
 import { snippetOf } from '../documents/text-extract';
-import type { RecordAttachment, UserRole } from '../types';
+import type { UserRole } from '../types';
 import type { RouteContext } from './context';
+import { asRecord } from '../validation';
 import { type AuthedRequest, handler } from './shared';
 
 /**
@@ -14,9 +17,13 @@ import { type AuthedRequest, handler } from './shared';
  * Employee today) it lists only the files on tasks and projects the person can
  * see — the only files /record-attachments/:id/content opens for them — and no
  * company papers or generated documents.
+ *
+ * Sections, access lists and private files (spec 2026-12-12-library-sections):
+ * documents/library-store.ts holds the rules, library-guard.ts applies them.
  */
 
 const MANAGEMENT: UserRole[] = ['Admin', 'Manager', 'Accountant'];
+const ROLE_VALUES = ['Admin', 'Manager', 'Accountant', 'Employee'] as const;
 const LIMIT = 500;
 
 /** Where a record opens in the app, by entity type. */
@@ -71,34 +78,18 @@ export interface LibraryItem {
   route: string | null;
   uploadedByName?: string;
   createdAt: Date;
+  uploadedByUserId?: string;
+  sectionId: string;
+  isPrivate: boolean;
+  /** What this person may do with it here. */
+  can: { edit: boolean; manage: boolean };
   /** Where the search words appear in the file's text, when they matched inside it. */
   snippet?: string;
 }
 
 export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
-  const { store, documentText, authMiddleware, requireCompanyAccess, requireCompanyRoles, allowsKey, canSee, canViewProject, canViewTask } = ctx;
-
-  /** The record behind an attachment, by entity type (undefined when gone or unknown). */
-  const recordOf = (entityType: string, id: string): any => {
-    switch (entityType) {
-      case 'task': return store.getTaskById(id);
-      case 'project': return store.getProjectById(id);
-      case 'contact': case 'client': case 'supplier':
-        return store.getContactById(id) ?? (entityType === 'supplier' ? store.getSupplierById(id) : store.getClientById(id));
-      case 'opportunity': return store.getOpportunityById(id);
-      case 'invoice': return store.getInvoiceById(id);
-      case 'credit_note': return store.getCreditNoteById(id);
-      case 'vendor_bill': return store.getVendorBillById(id);
-      case 'sales_order': return store.getSalesOrderById(id);
-      case 'quotation': return store.getQuotationById(id);
-      case 'delivery': return store.getDeliveryById(id);
-      case 'purchase_order': return store.getPurchaseOrderById(id);
-      case 'inventory_item': return store.getInventoryItemById(id);
-      case 'employee': return store.getEmployeeById(id);
-      case 'document': return store.getDocumentById(id);
-      default: return undefined;
-    }
-  };
+  const { store, documentText, library: guard, authMiddleware, requireCompanyAccess, requireCompanyRoles, requirePermission, allowsKey, withActor } = ctx;
+  const { library } = store;
 
   const labelOf = (record: any): string | undefined => {
     if (!record) return undefined;
@@ -106,25 +97,159 @@ export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
     return undefined;
   };
 
-  /** Whether the person could open this record's attachments from the record itself. */
-  const mayOpen = (req: AuthedRequest, companyId: string, a: RecordAttachment, record: any, full: boolean): boolean => {
-    const module = RECORD_ENTITY_MODULES[a.entityType];
-    if (module && !store.isModuleEnabled(companyId, module)) return false;
-    if (a.entityType === 'task') return Boolean(record) && record.companyId === companyId && canViewTask(req, record);
-    if (a.entityType === 'project') return Boolean(record) && record.companyId === companyId && canViewProject(req, record);
-    // Everything else opens only with the management gate (requireRecordSupportAccess).
-    if (!full) return false;
-    switch (a.entityType) {
-      case 'company': return a.entityId === companyId;
-      case 'contact': case 'client': case 'supplier':
-        if (store.getContactById(a.entityId)) return canSee(req, 'contacts', companyId, a.entityId);
-        return allowsKey(req, companyId, 'contacts.view', MANAGEMENT);
-      case 'opportunity': return canSee(req, 'opportunities', companyId, a.entityId);
-      case 'campaign': return canSee(req, 'campaigns', companyId, a.entityId);
-      case 'commission': return canSee(req, 'commissions', companyId, a.entityId);
-      default:
-        return module ? allowsKey(req, companyId, `${module}.view`, MANAGEMENT) : false;
+  const refOf = (kind: FileKind, id: string): FileRef | undefined => {
+    if (kind === 'document') {
+      const d = store.getDocumentById(id);
+      return d && documentRef(d);
     }
+    const a = store.getRecordAttachmentById(id);
+    return a && attachmentRef(a);
+  };
+
+  const sectionIn = (companyId: string, id: string): Section => {
+    const section = library.sections(companyId).find((s) => s.id === id);
+    if (!section) throw new HttpError(404, 'Section not found.');
+    return section;
+  };
+
+  /** Whether the person may change a section: its name, and who uses it. The built-in Private one has nothing to change. */
+  const mayConfigure = (req: AuthedRequest, section: Section): boolean => {
+    if (section.id === 'private') return false;
+    if (section.isPrivate) return atLeast(guard.sectionLevel(req, section), 'manage');
+    return guard.isAdmin(req, section.companyId) || guard.isOwner(req, section.companyId) || atLeast(guard.sectionLevel(req, section), 'manage');
+  };
+  const requireConfigure = (req: AuthedRequest, section: Section): void => {
+    if (mayConfigure(req, section)) return;
+    if (section.isPrivate && guard.sectionLevel(req, section) === null) throw new HttpError(404, 'Section not found.');
+    throw new HttpError(403, 'Only the people who manage this section can change it.', { code: 'LIBRARY_LEVEL' });
+  };
+
+  const requireOwnerNamed = (companyId: string): void => {
+    if (!library.allOwners(companyId).length) {
+      throw new HttpError(409, 'Name a library owner first: private files always have one.', { code: 'NO_LIBRARY_OWNER' });
+    }
+  };
+
+  const text = (value: unknown, field: string, max: number, required = false): string | undefined => {
+    if (value !== undefined && value !== null && typeof value !== 'string') throw new HttpError(400, `${field} must be text.`);
+    const out = ((value as string | undefined) ?? '').trim().replace(/\s+/g, ' ').slice(0, max);
+    if (!out && required) throw new HttpError(400, `${field} is required.`);
+    return out || undefined;
+  };
+  const levelIn = (value: unknown): Level => {
+    if (!(LEVELS as readonly unknown[]).includes(value)) throw new HttpError(400, 'level must be view, edit or manage.');
+    return value as Level;
+  };
+  const sectionInput = (body: Record<string, unknown>) => {
+    const icon = body.icon ?? 'folder';
+    if (!(SECTION_ICONS as readonly unknown[]).includes(icon)) throw new HttpError(400, 'Unknown icon.');
+    return { name: text(body.name, 'name', 60, true)!, nameAr: text(body.nameAr, 'nameAr', 60), icon: icon as string };
+  };
+
+  /** The people who can be given access: whoever works in the company. `kept`: ones already there stay valid. */
+  const peopleIn = (companyId: string) => store.getUsersByCompany(companyId);
+  const parsePeople = (companyId: string, value: unknown, kept: string[] = []): FilePerson[] => {
+    if (!Array.isArray(value)) throw new HttpError(400, 'people must be a list.');
+    const known = new Set([...peopleIn(companyId).map((u) => u.id), ...kept]);
+    const out = new Map<string, FilePerson>();
+    for (const row of value) {
+      const { userId, level } = asRecord(row, 'person');
+      if (typeof userId !== 'string' || !known.has(userId)) throw new HttpError(400, 'Choose people who work in this company.');
+      out.set(userId, { userId, level: levelIn(level) });
+    }
+    return [...out.values()];
+  };
+  const parseGrants = (section: Section, value: unknown): Grant[] => {
+    if (!Array.isArray(value)) throw new HttpError(400, 'grants must be a list.');
+    const { companyId } = section;
+    const before = library.grants(companyId, section.id);
+    const users = new Set(peopleIn(companyId).map((u) => u.id));
+    const teams = new Set(store.approvals.teams(companyId).map((t) => t.id));
+    const departments = new Set(store.listDepartments(companyId).map((d) => d.id));
+    const out = new Map<string, Grant>();
+    for (const row of value) {
+      const { kind, value: id, level } = asRecord(row, 'grant');
+      if (!(GRANT_KINDS as readonly unknown[]).includes(kind) || typeof id !== 'string') throw new HttpError(400, 'Unknown kind of access.');
+      if (section.isPrivate && kind !== 'user') throw new HttpError(400, 'A private section is given to people by name only.');
+      const exists = kind === 'user' ? users.has(id) : kind === 'team' ? teams.has(id) : kind === 'department' ? departments.has(id) : (ROLE_VALUES as readonly string[]).includes(id);
+      if (!exists && !before.some((g) => g.kind === kind && g.value === id)) throw new HttpError(400, 'This person, team, department or role is not in this company.');
+      out.set(`${kind}:${id}`, { kind: kind as Grant['kind'], value: id, level: levelIn(level) });
+    }
+    return [...out.values()];
+  };
+
+  /** Everything the person may see in the library, before any filter. */
+  const visibleItems = (req: AuthedRequest, companyId: string, full: boolean): LibraryItem[] => {
+    const mayEdit = full && allowsKey(req, companyId, 'documents.edit', MANAGEMENT);
+    const mayDelete = full && allowsKey(req, companyId, 'documents.delete', MANAGEMENT);
+    const levels = new Map(library.sections(companyId).map((s) => [s.id, guard.sectionLevel(req, s)]));
+    const items: LibraryItem[] = [];
+    /** A file's place here, or null when the person doesn't see it. `rule`: its record's own answer, given documents.view or a section's list in its place. */
+    const placed = (file: FileRef, rule: (full: boolean) => boolean): Pick<LibraryItem, 'sectionId' | 'isPrivate' | 'can'> | null => {
+      const sectionId = library.sectionOf(file);
+      const isPrivate = library.isPrivate(file);
+      const level = isPrivate ? guard.levelOf(req, file) : levels.get(sectionId);
+      if (level === null) return null;
+      const own = file.kind === 'document' || file.entityType === 'company';
+      if (!isPrivate && !(own && level) && !rule(full || Boolean(level))) return null;
+      const byLevel = level && (isPrivate || own);
+      return { sectionId, isPrivate, can: byLevel ? { edit: atLeast(level, 'edit'), manage: atLeast(level, 'manage') } : { edit: mayEdit, manage: mayDelete } };
+    };
+    for (const a of store.listCompanyAttachments(companyId)) {
+      const record = a.entityType === 'company' ? undefined : guard.recordOf(a.entityType, a.entityId);
+      const rule = (f: boolean) => guard.recordAllows(req, a, record, f);
+      const place = placed(attachmentRef(a), rule);
+      if (!place) continue;
+      // A private file's person may not see the record it is on: then neither its name nor the way to it.
+      const showsRecord = !place.isPrivate || rule(full);
+      items.push({
+        id: a.id,
+        kind: 'attachment',
+        name: a.fileName,
+        mimeType: a.mimeType,
+        sizeBytes: a.sizeBytes,
+        folder: a.folder,
+        paperType: a.paperType,
+        paperNumber: a.paperNumber,
+        issuedOn: a.issuedOn,
+        expiresOn: a.expiresOn,
+        hasContent: Boolean(a.hasContent),
+        url: a.url,
+        entityType: a.entityType,
+        entityId: a.entityId,
+        recordLabel: showsRecord ? labelOf(record) : undefined,
+        route: showsRecord ? (ROUTES[a.entityType] ?? (() => null))(a.entityId, record) : null,
+        uploadedByName: a.uploadedByName,
+        uploadedByUserId: a.uploadedByUserId,
+        createdAt: a.createdAt,
+        ...place,
+      });
+    }
+    for (const d of store.listDocuments(companyId)) {
+      const place = placed(documentRef(d), (f) => f);
+      if (!place) continue;
+      items.push({
+        id: d.id,
+        kind: 'document',
+        name: d.title,
+        mimeType: 'application/pdf',
+        hasContent: true,
+        entityType: 'document',
+        entityId: d.id,
+        recordLabel: d.templateName,
+        route: full ? '/documents?tab=documents' : null,
+        createdAt: d.createdAt,
+        ...place,
+      });
+    }
+    return items;
+  };
+
+  const day = (value: unknown, field: string): string | undefined => {
+    const s = String(value ?? '').trim();
+    if (!s) return undefined;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) throw new HttpError(400, `${field} must be a date like 2026-12-31.`);
+    return s;
   };
 
   app.get(
@@ -132,62 +257,35 @@ export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
     authMiddleware,
     handler((req, res) => {
       const companyId = req.params.companyId;
-      // Any member; what each one sees is decided per row below.
+      // Any member; what each one sees is decided per row (visibleItems).
       requireCompanyAccess(req, companyId);
       const full = allowsKey(req, companyId, 'documents.view', MANAGEMENT);
       const q = String(req.query.q ?? '').trim().toLowerCase();
       const source = String(req.query.source ?? '').trim();
       const folder = String(req.query.folder ?? '').trim();
+      const sectionId = String(req.query.section ?? '').trim();
+      const uploader = String(req.query.uploader ?? '').trim();
+      const from = day(req.query.from, 'from');
+      const to = day(req.query.to, 'to');
 
-      const items: LibraryItem[] = [];
-      for (const a of store.listCompanyAttachments(companyId)) {
-        const record = a.entityType === 'company' ? undefined : recordOf(a.entityType, a.entityId);
-        if (!mayOpen(req, companyId, a, record, full)) continue;
-        items.push({
-          id: a.id,
-          kind: 'attachment',
-          name: a.fileName,
-          mimeType: a.mimeType,
-          sizeBytes: a.sizeBytes,
-          folder: a.folder,
-          paperType: a.paperType,
-          paperNumber: a.paperNumber,
-          issuedOn: a.issuedOn,
-          expiresOn: a.expiresOn,
-          hasContent: Boolean(a.hasContent),
-          url: a.url,
-          entityType: a.entityType,
-          entityId: a.entityId,
-          recordLabel: labelOf(record),
-          route: (ROUTES[a.entityType] ?? (() => null))(a.entityId, record),
-          uploadedByName: a.uploadedByName,
-          createdAt: a.createdAt,
-        });
-      }
-      for (const d of full ? store.listDocuments(companyId) : []) {
-        items.push({
-          id: d.id,
-          kind: 'document',
-          name: d.title,
-          mimeType: 'application/pdf',
-          hasContent: true,
-          entityType: 'document',
-          entityId: d.id,
-          recordLabel: d.templateName,
-          route: '/documents?tab=documents',
-          createdAt: d.createdAt,
-        });
-      }
-
+      const all = visibleItems(req, companyId, full);
+      // What the filters offer comes from the open section, so no choice leads nowhere.
+      const items = sectionId ? all.filter((i) => i.sectionId === sectionId) : all;
       const folders = [...new Set(items.map((i) => i.folder).filter((f): f is string => Boolean(f)))].sort((a, b) => a.localeCompare(b));
+      const uploaders = [...new Map(items.filter((i) => i.uploadedByUserId).map((i) => [i.uploadedByUserId!, i.uploadedByName ?? ''])).entries()]
+        .map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
       // Words inside a file's text count too (stage 4); only rows already allowed above can match.
       const rawQ = String(req.query.q ?? '').trim();
       const textRank = new Map<string, number>();
       if (rawQ) documentText.search(companyId, rawQ).forEach((hit, i) => textRank.set(`${hit.sourceKind}:${hit.sourceId}`, i));
       const nameMatch = (i: LibraryItem) => [i.name, i.recordLabel, i.folder, i.uploadedByName].some((f) => f && f.toLowerCase().includes(q));
+      const added = (i: LibraryItem) => new Date(i.createdAt).toISOString().slice(0, 10);
       const matches = items.filter((i) =>
         (!source || i.entityType === source)
         && (!folder || i.folder === folder)
+        && (!uploader || i.uploadedByUserId === uploader)
+        && (!from || added(i) >= from)
+        && (!to || added(i) <= to)
         && (!q || nameMatch(i) || textRank.has(`${i.kind}:${i.id}`)));
       if (q) {
         // Best first: a name match, then the strongest text match, then the newest.
@@ -195,13 +293,39 @@ export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
         matches.sort((a, b) => score(a) - score(b) || new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
         for (const item of matches.slice(0, 50)) {
           if (!textRank.has(`${item.kind}:${item.id}`)) continue;
-          const text = documentText.get(item.kind, item.id)?.text;
-          if (text) item.snippet = snippetOf(text, rawQ);
+          const found = documentText.get(item.kind, item.id)?.text;
+          if (found) item.snippet = snippetOf(found, rawQ);
         }
       } else {
         matches.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
       }
-      res.json({ items: matches.slice(0, LIMIT), truncated: matches.length > LIMIT, folders });
+
+      const counts = new Map<string, number>();
+      for (const i of all) counts.set(i.sectionId, (counts.get(i.sectionId) ?? 0) + 1);
+      const mayCreate = full && allowsKey(req, companyId, 'documents.create', MANAGEMENT);
+      const hasOwner = library.allOwners(companyId).length > 0;
+      const sections = library.sections(companyId).flatMap((s) => {
+        const level = guard.sectionLevel(req, s);
+        const count = counts.get(s.id) ?? 0;
+        const canConfigure = mayConfigure(req, s);
+        // A section with a list is there only for its people; the others, when they hold something or can be filled.
+        const shown = s.id === 'private' ? count > 0 || mayCreate : level !== undefined ? level !== null : count > 0 || full || canConfigure;
+        if (!shown) return [];
+        return [{
+          id: s.id, name: s.name, nameAr: s.nameAr, icon: s.icon, isPrivate: s.isPrivate, builtIn: isBuiltIn(s.id), count, canConfigure,
+          restricted: !s.isPrivate && level !== undefined,
+          canAdd: s.id === 'private' ? mayCreate && hasOwner && !guard.impersonated(req) : level === undefined ? mayCreate : atLeast(level, 'edit'),
+        }];
+      });
+      res.json({
+        items: matches.slice(0, LIMIT), truncated: matches.length > LIMIT, total: matches.length, folders, uploaders, sections,
+        library: {
+          hasOwner,
+          isOwner: guard.isOwner(req, companyId),
+          canNameOwners: mayNameOwners(req, companyId),
+          canAddSection: guard.isAdmin(req, companyId) || guard.isOwner(req, companyId),
+        },
+      });
     }),
   );
 
@@ -211,7 +335,201 @@ export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
     authMiddleware,
     handler((req, res) => {
       requireCompanyRoles(req, req.params.companyId, MANAGEMENT);
-      res.json(store.listAttachmentPapers(req.params.companyId));
+      res.json(store.listAttachmentPapers(req.params.companyId).filter((a) => !guard.hidden(req, attachmentRef(a))));
     }),
   );
+
+  // ── Adding a file to a section ─────────────────────────────────────
+
+  app.post(
+    '/companies/:companyId/library/files',
+    authMiddleware,
+    handler((req, res) => {
+      const { companyId } = req.params;
+      requireCompanyAccess(req, companyId);
+      const body = asRecord(req.body, 'body');
+      const input = ctx.uploadedFile!(body, companyId, 'company', companyId);
+      const asked = text(body.sectionId, 'sectionId', 80);
+      const target = asked ?? library.sectionOf({ kind: 'attachment', id: '', companyId, entityType: 'company', paperType: input.paperType });
+      const section = sectionIn(companyId, target);
+      const isPrivate = body.isPrivate === true || target === 'private';
+      // A section's list lets its people add to it; everywhere else it takes documents.create.
+      const level = target === 'private' ? undefined : guard.sectionLevel(req, section);
+      if (level === undefined) requirePermission(req, companyId, 'documents.create', MANAGEMENT);
+      else guard.requireSection(req, companyId, target);
+      if (isPrivate || section.isPrivate) {
+        requireOwnerNamed(companyId);
+        if (guard.impersonated(req)) throw new HttpError(403, 'Private files are closed while signed in as someone else.', { code: 'IMPERSONATION' });
+      }
+      const people = isPrivate && body.people !== undefined ? parsePeople(companyId, body.people) : [];
+      const attachment = withActor(req, () => store.createRecordAttachment({ ...input, sectionId: asked && asked !== 'private' ? asked : undefined, isPrivate }));
+      const file = attachmentRef(attachment);
+      if (isPrivate) library.setFileAccess(file, { isPrivate: true, people: [...people.filter((p) => p.userId !== req.user!.id), { userId: req.user!.id, level: 'manage' }] });
+      if (library.isPrivate(file)) library.log(file, req.user!, 'add');
+      void documentText.enqueue('attachment', attachment.id);
+      res.status(201).json(attachment);
+    }),
+  );
+
+  // ── One file: its section, whether it is private, and its people ───
+
+  /** The file, once the person may `need` it: by the library's rules, else by today's documents permission. */
+  const loadFile = (req: AuthedRequest, need: Level, action?: string): FileRef => {
+    const kind = req.params.kind as FileKind;
+    const file = FILE_KINDS.includes(kind) ? refOf(kind, req.params.id) : undefined;
+    if (!file) throw new HttpError(404, 'File not found.');
+    if (guard.open(req, file, need, action)) return file;
+    requireCompanyAccess(req, file.companyId);
+    requirePermission(req, file.companyId, need === 'manage' ? 'documents.delete' : need === 'edit' ? 'documents.edit' : 'documents.view', MANAGEMENT);
+    if (file.kind === 'attachment') {
+      const a = store.getRecordAttachmentById(file.id)!;
+      if (!guard.recordAllows(req, a, guard.recordOf(a.entityType, a.entityId), true)) throw new HttpError(404, 'File not found.');
+    }
+    return file;
+  };
+  /** Not while its approvers are waiting for a document they could no longer open. */
+  const requireDecided = (file: FileRef): void => {
+    if (file.kind === 'document' && store.approvals.outcome('document', file.id) === 'pending') {
+      throw new HttpError(409, 'This document is waiting for approval. Make it private once it is decided.', { code: 'APPROVAL_PENDING' });
+    }
+  };
+  const userName = (id: string) => store.getUserById(id)?.name ?? '';
+
+  app.get('/library-files/:kind/:id/access', authMiddleware, handler((req, res) => {
+    const file = loadFile(req, 'manage');
+    const isPrivate = library.isPrivate(file);
+    res.json({
+      isPrivate: Boolean(file.isPrivate),
+      sectionId: library.sectionOf(file),
+      inPrivateSection: isPrivate && !file.isPrivate,
+      people: library.filePeople(file.kind, file.id).map((p) => ({ ...p, name: userName(p.userId) })),
+      owners: library.allOwners(file.companyId).map((id) => ({ userId: id, name: userName(id) })),
+      log: isPrivate ? library.accessLog(file.kind, file.id) : [],
+    });
+  }));
+
+  app.put('/library-files/:kind/:id/access', authMiddleware, handler((req, res) => {
+    const file = loadFile(req, 'manage', 'change_access');
+    const body = asRecord(req.body, 'body');
+    if (typeof body.isPrivate !== 'boolean') throw new HttpError(400, 'isPrivate must be true or false.');
+    if (body.isPrivate) {
+      requireOwnerNamed(file.companyId);
+      if (guard.impersonated(req)) throw new HttpError(403, 'Private files are closed while signed in as someone else.', { code: 'IMPERSONATION' });
+      if (!file.isPrivate) requireDecided(file);
+    }
+    const people = body.isPrivate ? parsePeople(file.companyId, body.people ?? [], library.filePeople(file.kind, file.id).map((p) => p.userId)) : [];
+    // Making a file private never locks out whoever does it.
+    if (body.isPrivate && !file.isPrivate && !people.some((p) => p.userId === req.user!.id)) people.push({ userId: req.user!.id, level: 'manage' });
+    library.setFileAccess(file, { isPrivate: body.isPrivate, people });
+    if (body.isPrivate && !library.isPrivate(file)) library.log({ ...file, isPrivate: true }, req.user!, 'make_private');
+    if (!body.isPrivate && file.isPrivate) library.log(file, req.user!, 'make_shared');
+    res.json({ isPrivate: body.isPrivate, people });
+  }));
+
+  app.put('/library-files/:kind/:id/section', authMiddleware, handler((req, res) => {
+    const file = loadFile(req, 'edit', 'move');
+    const sectionId = text(asRecord(req.body, 'body').sectionId, 'sectionId', 80) ?? null;
+    if (sectionId === 'private') throw new HttpError(400, 'Make the file private instead: choose who may open it.');
+    const target = sectionId ?? library.sectionOf({ ...file, sectionId: undefined, isPrivate: false });
+    const section = sectionIn(file.companyId, target);
+    guard.requireSection(req, file.companyId, target);
+    const next: FileRef = { ...file, sectionId: sectionId ?? undefined };
+    if (library.isPrivate(file) !== library.isPrivate(next)) {
+      // Moving in or out of a private section changes who sees the file, as making it private does.
+      loadFile(req, 'manage');
+      if (section.isPrivate) {
+        requireOwnerNamed(file.companyId);
+        requireDecided(file);
+      }
+    }
+    library.moveFile(file, sectionId);
+    res.json({ sectionId: library.sectionOf(next) });
+  }));
+
+  // ── Sections ───────────────────────────────────────────────────────
+
+  app.post('/companies/:companyId/library/sections', authMiddleware, handler((req, res) => {
+    const { companyId } = req.params;
+    requireCompanyAccess(req, companyId);
+    if (!guard.isAdmin(req, companyId) && !guard.isOwner(req, companyId)) throw ctx.forbidden(companyId, 'people.manage_roles');
+    const body = asRecord(req.body, 'body');
+    const isPrivate = body.isPrivate === true;
+    if (isPrivate) {
+      requireOwnerNamed(companyId);
+      if (guard.impersonated(req)) throw new HttpError(403, 'Private files are closed while signed in as someone else.', { code: 'IMPERSONATION' });
+    }
+    res.status(201).json(library.createSection(companyId, { ...sectionInput(body), isPrivate }, req.user!.id));
+  }));
+
+  const customSection = (req: AuthedRequest): Section => {
+    const section = library.customSection(req.params.id);
+    if (!section) throw new HttpError(404, 'Section not found.');
+    requireConfigure(req, section);
+    requireCompanyAccess(req, section.companyId);
+    return section;
+  };
+  app.put('/library-sections/:id', authMiddleware, handler((req, res) => {
+    const section = customSection(req);
+    res.json(library.updateSection(section.id, sectionInput(asRecord(req.body, 'body'))));
+  }));
+  app.delete('/library-sections/:id', authMiddleware, handler((req, res) => {
+    library.deleteSection(customSection(req));
+    res.status(204).end();
+  }));
+
+  app.get('/companies/:companyId/library/sections/:sectionId/access', authMiddleware, handler((req, res) => {
+    requireCompanyAccess(req, req.params.companyId);
+    const section = sectionIn(req.params.companyId, req.params.sectionId);
+    requireConfigure(req, section);
+    res.json({ grants: library.grants(section.companyId, section.id).map((g) => (g.kind === 'user' ? { ...g, name: userName(g.value) } : g)) });
+  }));
+  app.put('/companies/:companyId/library/sections/:sectionId/access', authMiddleware, handler((req, res) => {
+    requireCompanyAccess(req, req.params.companyId);
+    const section = sectionIn(req.params.companyId, req.params.sectionId);
+    requireConfigure(req, section);
+    library.setGrants(section.companyId, section.id, parseGrants(section, asRecord(req.body, 'body').grants));
+    res.json({ grants: library.grants(section.companyId, section.id) });
+  }));
+
+  // Names to choose from when giving access.
+  app.get('/companies/:companyId/library/subjects', authMiddleware, handler((req, res) => {
+    const { companyId } = req.params;
+    requireCompanyAccess(req, companyId);
+    res.json({
+      people: peopleIn(companyId).map((u) => ({ id: u.id, name: u.name, nameAr: u.nameAr, nameEn: u.nameEn })),
+      teams: store.approvals.teams(companyId).map((t) => ({ id: t.id, name: t.name })),
+      departments: store.listDepartments(companyId).map((d) => ({ id: d.id, name: d.name })),
+      roles: ROLE_VALUES,
+    });
+  }));
+
+  // ── Owners ─────────────────────────────────────────────────────────
+
+  /** The platform administrator names the first owner; from then on only an owner changes them. */
+  const mayNameOwners = (req: AuthedRequest, companyId: string): boolean =>
+    guard.isOwner(req, companyId) || (!library.allOwners(companyId).length && Boolean(req.user!.isSuperAdmin) && !guard.impersonated(req));
+
+  app.get('/companies/:companyId/library/owners', authMiddleware, handler((req, res) => {
+    const { companyId } = req.params;
+    requireCompanyAccess(req, companyId);
+    const own = library.ownersOf(companyId);
+    if (!guard.isAdmin(req, companyId) && !mayNameOwners(req, companyId)) throw ctx.forbidden(companyId, 'people.manage_roles');
+    res.json({
+      owners: own.map((id) => ({ userId: id, name: userName(id) })),
+      fromGroup: library.allOwners(companyId).filter((id) => !own.includes(id)).map((id) => ({ userId: id, name: userName(id) })),
+      canChange: mayNameOwners(req, companyId),
+    });
+  }));
+  app.put('/companies/:companyId/library/owners', authMiddleware, handler((req, res) => {
+    const { companyId } = req.params;
+    requireCompanyAccess(req, companyId);
+    if (!mayNameOwners(req, companyId)) throw new HttpError(403, 'Only a library owner can change the owners.', { code: 'LIBRARY_OWNER_ONLY' });
+    const { userIds } = asRecord(req.body, 'body');
+    if (!Array.isArray(userIds) || userIds.some((id) => typeof id !== 'string')) throw new HttpError(400, 'userIds must be a list.');
+    const known = new Set([...peopleIn(companyId).map((u) => u.id), ...library.ownersOf(companyId)]);
+    if (userIds.some((id) => !known.has(id))) throw new HttpError(400, 'Choose people who work in this company.');
+    if (!userIds.length) throw new HttpError(409, 'Keep at least one library owner.', { code: 'LAST_LIBRARY_OWNER' });
+    library.setOwners(companyId, userIds as string[], req.user!.id);
+    res.json({ owners: library.ownersOf(companyId) });
+  }));
 }

@@ -175,6 +175,8 @@ import { registerRecurringRoutes } from './routes/recurring';
 import { registerClientEmailRoutes } from './routes/client-email';
 import { registerSearchRoutes } from './routes/search';
 import { registerLibraryRoutes } from './routes/library';
+import { attachmentRef, createLibraryGuard, documentRef } from './documents/library-guard';
+import { autoSection } from './documents/library-store';
 import { registerServiceRoutes } from './routes/services';
 import { assertPaper, parsePaper, withoutType, type PaperDetails } from './documents/papers';
 import { guestMayUpdate, guestTask } from './tasks/guest-assignee';
@@ -943,7 +945,7 @@ export function createServer(options: CreateServerOptions = {}) {
   // scans, small PDFs) go through while other endpoints keep the stricter limit.
   const attachmentJson = express.json({ limit: '28mb' });
   app.use((req, res, next) => (
-    ((/^\/companies\/[^/]+\/records\/[^/]+\/[^/]+\/attachments$/.test(req.path) || /^\/companies\/[^/]+\/whatsapp\/send-media$/.test(req.path) || req.path === '/assistant/files') && req.method === 'POST')
+    ((/^\/companies\/[^/]+\/records\/[^/]+\/[^/]+\/attachments$/.test(req.path) || /^\/companies\/[^/]+\/whatsapp\/send-media$/.test(req.path) || /^\/companies\/[^/]+\/library\/files$/.test(req.path) || req.path === '/assistant/files') && req.method === 'POST')
       ? attachmentJson(req, res, next)
       : next()
   ));
@@ -2383,8 +2385,10 @@ export function createServer(options: CreateServerOptions = {}) {
   if (options.documentTextBackfill ?? process.env.NODE_ENV !== 'test') {
     setTimeout(() => { void documentText.backfill(); }, 3000).unref();
   }
+  /** Who may open a library file: private files, sections with their own list (documents/library-guard.ts). */
+  const library = createLibraryGuard({ store, requireCompanyAccess, requireModuleOn, allowsKey, canSee, canViewProject, canViewTask });
   const routeContext: RouteContext = {
-    documentText,
+    documentText, library,
     store, permissionsEngine: engine, authMiddleware, requireCompanyAccess, requireCompanyRoles, allowsRule, allowsKey, requirePermission, forbidden, withActor, viewerOf, maskFor, maskEvent, seesField, requireFieldEdit, requireFieldEdits, canSee, canViewProject, canViewTask, requireTaskWork, showGuest, ensureClientBelongsToCompany, ensureWorkClient, parseInvoiceLineItems,
     requireSuperAdmin, ensureSalesItemsBelongToCompany, accessibleCompanyIds, logger, uploadedImage, parseSalesOrderItems,
   };
@@ -2571,7 +2575,7 @@ export function createServer(options: CreateServerOptions = {}) {
         { kind: 'invoice', module: 'invoices', load: () => store.getInvoiceById(id) },
         { kind: 'quotation', module: 'sales', load: () => store.getQuotationById(id) },
         { kind: 'delivery', module: 'sales', load: () => store.getDeliveryById(id) },
-        { kind: 'document', module: 'documents', load: () => store.getDocumentById(id) },
+        { kind: 'document', module: 'documents', load: () => { const d = store.getDocumentById(id); return d && library.publicMayOpen(d, undefined) ? d : undefined; } },
       ];
       for (const candidate of candidates) {
         const record = candidate.load();
@@ -2961,10 +2965,11 @@ export function createServer(options: CreateServerOptions = {}) {
     catch (error) { throw new HttpError(400, error instanceof Error ? error.message : 'Could not delete template.'); }
   }));
 
-  const loadDocument = (req: AuthedRequest) => {
+  const DOCUMENT_KEYS = { view: 'documents.view', edit: 'documents.edit', manage: 'documents.delete' } as const;
+  const loadDocument = (req: AuthedRequest, need: keyof typeof DOCUMENT_KEYS = 'view', action = 'open') => {
     const d = store.getDocumentById(req.params.id);
     if (!d) throw new HttpError(404, 'Document not found.');
-    requireCompanyRoles(req, d.companyId, companyManagementRoles);
+    if (!library.open(req, documentRef(d), need, action)) requireCompanyRoles(req, d.companyId, companyManagementRoles, DOCUMENT_KEYS[need]);
     return d;
   };
   // A document prints what it links to, so the record must be the company's own.
@@ -3015,7 +3020,7 @@ export function createServer(options: CreateServerOptions = {}) {
 
   app.get('/companies/:companyId/documents', authMiddleware, handler((req, res) => {
     requireCompanyRoles(req, req.params.companyId, companyManagementRoles);
-    res.json(store.listDocuments(req.params.companyId));
+    res.json(store.listDocuments(req.params.companyId).filter((d) => !library.hidden(req, documentRef(d))));
   }));
   app.post('/companies/:companyId/documents', authMiddleware, handler((req, res) => {
     requireCompanyRoles(req, req.params.companyId, companyManagementRoles);
@@ -3041,7 +3046,7 @@ export function createServer(options: CreateServerOptions = {}) {
   }));
   app.get('/documents/:id', authMiddleware, handler((req, res) => { res.json(loadDocument(req)); }));
   app.put('/documents/:id', authMiddleware, handler((req, res) => {
-    const existing = loadDocument(req);
+    const existing = loadDocument(req, 'edit', 'edit');
     const body = asRecord(req.body, 'body');
     // A finalized document is what was issued: its wording never changes.
     const editsContent = body.title !== undefined || body.fieldValues !== undefined || body.recordId !== undefined || body.recordType !== undefined;
@@ -3069,14 +3074,14 @@ export function createServer(options: CreateServerOptions = {}) {
     res.json(saved);
   }));
   app.delete('/documents/:id', authMiddleware, handler((req, res) => {
-    loadDocument(req);
+    loadDocument(req, 'manage', 'delete');
     store.deleteDocument(req.params.id);
     documentText.remove('document', req.params.id);
     res.status(204).end();
   }));
   // The text of a generated document, fields filled in (what the assistant reads).
   app.get('/documents/:id/text', authMiddleware, handler((req, res) => {
-    const doc = loadDocument(req);
+    const doc = loadDocument(req, 'view', 'read');
     const known = documentText.get('document', doc.id);
     // Read again when the document changed after its text was last read.
     const stored = known && new Date(known.extractedAt) >= new Date(doc.updatedAt) ? known : documentText.indexDocument(doc.id);
@@ -3127,6 +3132,8 @@ export function createServer(options: CreateServerOptions = {}) {
     const doc = store.getDocumentById(req.params.id);
     if (!doc) throw new HttpError(404, 'Document not found.');
     if (!store.isModuleEnabled(doc.companyId, 'documents')) throw new HttpError(404, 'Document not found.');
+    // A private document has no public page; the people who may open it come with a short-lived key.
+    if (!library.publicMayOpen(doc, req.query.token)) throw new HttpError(404, 'Document not found.');
     const company = store.getCompanyById(doc.companyId);
     const client = doc.recordType === 'client' && doc.recordId
       ? store.getClientById(doc.recordId)
@@ -3166,10 +3173,14 @@ export function createServer(options: CreateServerOptions = {}) {
     });
   }));
 
+  // Opening a private document in the browser: the key its page needs (null when it has an ordinary page).
+  app.get('/documents/:id/view-key', authMiddleware, handler((req, res) => {
+    const doc = loadDocument(req);
+    res.json({ key: store.library.isPrivate(documentRef(doc)) ? library.viewKey(doc.id) : null });
+  }));
+
   app.get('/documents/:id/pdf', authMiddleware, handler(async (req, res) => {
-    const doc = store.getDocumentById(req.params.id);
-    if (!doc) throw new HttpError(404, 'Document not found.');
-    requireCompanyRoles(req, doc.companyId, companyManagementRoles);
+    const doc = loadDocument(req, 'view', 'download');
     const appUrl = (process.env.APP_PUBLIC_URL || 'http://localhost:3000').replace(/\/$/, '');
     const typedPage = doc.templateSnapshot?.doc && typeof doc.templateSnapshot.doc === 'object'
       ? (doc.templateSnapshot.doc as any).page
@@ -3179,7 +3190,8 @@ export function createServer(options: CreateServerOptions = {}) {
         ? 'Letter'
         : 'A4';
     const landscape = typedPage?.orientation === 'landscape';
-    const url = `${appUrl}/document/${doc.id}`;
+    const key = store.library.isPrivate(documentRef(doc)) ? `?token=${library.viewKey(doc.id)}` : '';
+    const url = `${appUrl}/document/${doc.id}${key}`;
     let pdf: Buffer;
     try {
       pdf = await renderInvoicePdf({ url, format, landscape });
@@ -6641,9 +6653,59 @@ export function createServer(options: CreateServerOptions = {}) {
         recordEntityTypes,
       ) as RecordEntityType;
       requireRecordSupportAccess(req, req.params.companyId, entityType, req.params.entityId, undefined, { guest: true });
-      res.json(store.listRecordAttachments(req.params.companyId, entityType, req.params.entityId));
+      res.json(store.listRecordAttachments(req.params.companyId, entityType, req.params.entityId).filter((a) => !library.hidden(req, attachmentRef(a))));
     }),
   );
+
+  /** The file in an upload body: its bytes (base64, optionally a full data: URL), name, paper details and folder. */
+  const uploadedFile = (body: Record<string, unknown>, companyId: string, entityType: RecordEntityType, entityId: string) => {
+    const sizeBytes = optionalNumber(body.sizeBytes);
+    if (sizeBytes !== undefined && sizeBytes < 0) {
+      throw new HttpError(400, 'sizeBytes must not be negative.');
+    }
+
+    // Accept the file bytes as base64 (optionally a full data: URL). The bytes
+    // are stored so the attachment can actually be viewed and downloaded later.
+    let content: Buffer | undefined;
+    const rawContent = optionalString(body.contentBase64);
+    if (rawContent) {
+      const base64 = rawContent.includes(',') ? rawContent.slice(rawContent.indexOf(',') + 1) : rawContent;
+      try {
+        content = Buffer.from(base64, 'base64');
+      } catch {
+        throw new HttpError(400, 'contentBase64 is not valid base64 data.');
+      }
+      if (content.length === 0) {
+        throw new HttpError(400, 'contentBase64 decoded to an empty file.');
+      }
+      if (content.length > MAX_ATTACHMENT_BYTES) {
+        throw new HttpError(413, `Attachment exceeds the ${Math.round(MAX_ATTACHMENT_BYTES / (1024 * 1024))} MB limit.`);
+      }
+    }
+
+    const sent = parsePaper(body);
+    assertPaper(entityType, sent);
+    // Company papers are a register's papers: the umbrella group has none.
+    if (sent.paperType && store.isUmbrellaCompany(companyId)) throw new HttpError(400, UMBRELLA_REFUSAL);
+    const paper = withoutType(sent);
+    return {
+      companyId,
+      entityType,
+      entityId,
+      paperType: paper.paperType ?? undefined,
+      paperNumber: paper.paperNumber ?? undefined,
+      issuedOn: paper.issuedOn ?? undefined,
+      expiresOn: paper.expiresOn ?? undefined,
+      fileName: requiredString(body.fileName, 'fileName', { min: 1 }),
+      url: optionalString(body.url),
+      mimeType: optionalString(body.mimeType),
+      sizeBytes,
+      note: optionalString(body.note),
+      folder: libraryFolder(body.folder) ?? undefined,
+      content,
+    };
+  };
+  routeContext.uploadedFile = uploadedFile;
 
   app.post(
     '/companies/:companyId/records/:entityType/:entityId/attachments',
@@ -6655,54 +6717,10 @@ export function createServer(options: CreateServerOptions = {}) {
         recordEntityTypes,
       ) as RecordEntityType;
       requireRecordSupportAccess(req, req.params.companyId, entityType, req.params.entityId);
-      const body = asRecord(req.body, 'body');
-      const sizeBytes = optionalNumber(body.sizeBytes);
-      if (sizeBytes !== undefined && sizeBytes < 0) {
-        throw new HttpError(400, 'sizeBytes must not be negative.');
-      }
-
-      // Accept the file bytes as base64 (optionally a full data: URL). The bytes
-      // are stored so the attachment can actually be viewed and downloaded later.
-      let content: Buffer | undefined;
-      const rawContent = optionalString(body.contentBase64);
-      if (rawContent) {
-        const base64 = rawContent.includes(',') ? rawContent.slice(rawContent.indexOf(',') + 1) : rawContent;
-        try {
-          content = Buffer.from(base64, 'base64');
-        } catch {
-          throw new HttpError(400, 'contentBase64 is not valid base64 data.');
-        }
-        if (content.length === 0) {
-          throw new HttpError(400, 'contentBase64 decoded to an empty file.');
-        }
-        if (content.length > MAX_ATTACHMENT_BYTES) {
-          throw new HttpError(413, `Attachment exceeds the ${Math.round(MAX_ATTACHMENT_BYTES / (1024 * 1024))} MB limit.`);
-        }
-      }
-
-      const sent = parsePaper(body);
-      assertPaper(entityType, sent);
-      // Company papers are a register's papers: the umbrella group has none.
-      if (sent.paperType && store.isUmbrellaCompany(req.params.companyId)) throw new HttpError(400, UMBRELLA_REFUSAL);
-      const paper = withoutType(sent);
-      const attachment = withActor(req, () =>
-        store.createRecordAttachment({
-          companyId: req.params.companyId,
-          entityType,
-          entityId: req.params.entityId,
-          paperType: paper.paperType ?? undefined,
-          paperNumber: paper.paperNumber ?? undefined,
-          issuedOn: paper.issuedOn ?? undefined,
-          expiresOn: paper.expiresOn ?? undefined,
-          fileName: requiredString(body.fileName, 'fileName', { min: 1 }),
-          url: optionalString(body.url),
-          mimeType: optionalString(body.mimeType),
-          sizeBytes,
-          note: optionalString(body.note),
-          folder: libraryFolder(body.folder) ?? undefined,
-          content,
-        }),
-      );
+      const input = uploadedFile(asRecord(req.body, 'body'), req.params.companyId, entityType, req.params.entityId);
+      // A company file lands in a section: one with its own list takes files only from people who may add there.
+      if (entityType === 'company') library.requireSection(req, req.params.companyId, autoSection(entityType, input.paperType));
+      const attachment = withActor(req, () => store.createRecordAttachment(input));
       // Its text is read in the background, for library search and the assistant.
       void documentText.enqueue('attachment', attachment.id);
       res.status(201).json(attachment);
@@ -6717,7 +6735,10 @@ export function createServer(options: CreateServerOptions = {}) {
     handler(async (req, res) => {
       const attachment = store.getRecordAttachmentById(req.params.id);
       if (!attachment) throw new HttpError(404, 'Attachment not found.');
-      requireRecordSupportAccess(req, attachment.companyId, attachment.entityType, attachment.entityId);
+      if (!library.open(req, attachmentRef(attachment), 'view', 'read')) {
+        requirePermission(req, attachment.companyId, 'documents.view');
+        requireRecordSupportAccess(req, attachment.companyId, attachment.entityType, attachment.entityId, 'documents.view');
+      }
       const stored = documentText.get('attachment', attachment.id) ?? await documentText.indexAttachment(attachment.id);
       res.json(textPage(attachment.id, attachment.fileName, stored, req.query));
     }),
@@ -6730,7 +6751,9 @@ export function createServer(options: CreateServerOptions = {}) {
       const attachment = store.getRecordAttachmentById(req.params.id);
       if (!attachment) throw new HttpError(404, 'Attachment not found.');
       // Whoever can see a task or project opens its files (as the library lists them); any other record's files need documents.view.
-      requireRecordSupportAccess(req, attachment.companyId, attachment.entityType, attachment.entityId, 'documents.view', { guest: true });
+      if (!library.open(req, attachmentRef(attachment), 'view', req.query.download !== undefined ? 'download' : 'open')) {
+        requireRecordSupportAccess(req, attachment.companyId, attachment.entityType, attachment.entityId, 'documents.view', { guest: true });
+      }
       const file = store.getRecordAttachmentContent(req.params.id);
       if (!file) throw new HttpError(404, 'This attachment has no stored file to download.');
       const disposition = req.query.download !== undefined ? 'attachment' : 'inline';
@@ -6756,7 +6779,8 @@ export function createServer(options: CreateServerOptions = {}) {
       if (!Number.isFinite(limit) || limit <= 0) {
         throw new HttpError(400, 'limit must be a positive number.');
       }
-      res.json(store.getRecordTimeline(req.params.companyId, entityType, req.params.entityId, limit));
+      res.json(store.getRecordTimeline(req.params.companyId, entityType, req.params.entityId, limit)
+        .filter((item) => !item.attachment || !library.hidden(req, attachmentRef(item.attachment))));
     }),
   );
 
@@ -6767,13 +6791,19 @@ export function createServer(options: CreateServerOptions = {}) {
     handler((req, res) => {
       const attachment = store.getRecordAttachmentById(req.params.id);
       if (!attachment) throw new HttpError(404, 'Attachment not found.');
-      requireRecordSupportAccess(req, attachment.companyId, attachment.entityType, attachment.entityId);
-      requireCompanyRoles(req, attachment.companyId, companyManagementRoles);
+      if (!library.open(req, attachmentRef(attachment), 'edit', 'edit')) {
+        requireRecordSupportAccess(req, attachment.companyId, attachment.entityType, attachment.entityId, 'documents.edit');
+        requireCompanyRoles(req, attachment.companyId, companyManagementRoles, 'documents.edit');
+      }
       const body = asRecord(req.body, 'body');
       const paper = parsePaper(body);
       const whole = { paperType: attachment.paperType, paperNumber: attachment.paperNumber, issuedOn: attachment.issuedOn, expiresOn: attachment.expiresOn, ...paper } as PaperDetails;
       assertPaper(attachment.entityType, whole);
       const updates: { fileName?: string; folder?: string | null } & PaperDetails = whole.paperType ? { ...paper } : withoutType(whole);
+      // Becoming a company paper (or no longer being one) moves the file to another section.
+      const before = autoSection(attachment.entityType, attachment.paperType);
+      const after = autoSection(attachment.entityType, whole.paperType ?? undefined);
+      if (!attachment.sectionId && !attachment.isPrivate && after !== before) library.requireSection(req, attachment.companyId, after);
       if (body.fileName !== undefined) updates.fileName = requiredString(body.fileName, 'fileName', { min: 1 }).slice(0, 200);
       if (body.folder !== undefined) updates.folder = libraryFolder(body.folder);
       res.json(withActor(req, () => store.updateRecordAttachment(req.params.id, updates)));
@@ -6786,7 +6816,7 @@ export function createServer(options: CreateServerOptions = {}) {
     handler((req, res) => {
       const attachment = store.getRecordAttachmentById(req.params.id);
       if (!attachment) throw new HttpError(404, 'Attachment not found.');
-      requireCompanyRoles(req, attachment.companyId, companyManagementRoles);
+      if (!library.open(req, attachmentRef(attachment), 'manage', 'delete')) requireCompanyRoles(req, attachment.companyId, companyManagementRoles, 'documents.delete');
       store.deleteRecordAttachment(req.params.id);
       documentText.remove('attachment', req.params.id);
       res.status(204).end();
@@ -7950,7 +7980,8 @@ export function createServer(options: CreateServerOptions = {}) {
   }, (id) => store.getPayrollRunById(id));
   approvalDocs.document = followsRequest((id) => {
     const d = store.getDocumentById(id);
-    return d ? { companyId: d.companyId, number: d.title, amount: 0, party: null, date: new Date(d.createdAt) } : undefined;
+    // Approvers are not all among a private document's people: its name stays out.
+    return d ? { companyId: d.companyId, number: store.library.isPrivate(documentRef(d)) ? 'Private document' : d.title, amount: 0, party: null, date: new Date(d.createdAt) } : undefined;
   }, (id) => store.getDocumentById(id));
   // Wave 2: the store moves these documents when their approval ends (leave, requisitions, held credit notes and payments).
   approvalDocs.leave_request = followsRequest((id) => {

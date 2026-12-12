@@ -1,4 +1,5 @@
 import type { DocumentTextIndex } from '../documents/text-index';
+import type { LibraryGuard } from '../documents/library-guard';
 import type { NextFunction, Response } from 'express';
 import type { DataStore } from '../data/store';
 import type { PermissionsEngine } from '../authz/engine';
@@ -6,7 +7,7 @@ import type { Effective } from '../authz/evaluate';
 import type { VisibleArea, VisibleOptions } from '../authz/visible';
 import type { MaskEntity, SensitiveField } from '../authz/mask';
 import type { RecordRuleName } from '../permissions/record-rules';
-import type { InvoiceLineItem, Project, SalesOrderLineItem, SanitizedUser, Task, UserRole } from '../types';
+import type { InvoiceLineItem, Project, RecordEntityType, SalesOrderLineItem, SanitizedUser, Task, UserRole } from '../types';
 import type { AuthedRequest } from './shared';
 
 /**
@@ -21,6 +22,10 @@ import type { AuthedRequest } from './shared';
 export interface FieldOpts { self?: boolean; moduleLock?: boolean }
 
 export interface RouteContext {
+  /** Who may open a library file (documents/library-guard.ts). */
+  library: LibraryGuard;
+  /** The file in an upload body, checked; set once its parser exists. */
+  uploadedFile?: (body: Record<string, unknown>, companyId: string, entityType: RecordEntityType, entityId: string) => Parameters<DataStore['createRecordAttachment']>[0];
   /** Text of files and generated documents (library search, the assistant). */
   documentText: DocumentTextIndex;
   store: DataStore;

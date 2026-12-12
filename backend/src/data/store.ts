@@ -7,6 +7,7 @@ import { kindFromGreenType } from '../services/whatsappKinds';
 import { slaOf } from '../conversations/sla';
 import { currentPapers, newestFirst, reminderStep, type PaperDetails } from '../documents/papers';
 import { DocumentTextStore } from '../documents/text-store';
+import { LibraryStore } from '../documents/library-store';
 import { childIds, sharedSubtreeIds, subtreeIds, topOf, wouldCycle } from '../companies/tree';
 import { workHomeOf as workHomeIn } from '../companies/work-home';
 import { BOOK_SHARED, bookMemberIds, bookOwnerOf, type BookNode } from '../companies/book';
@@ -772,6 +773,7 @@ export class DataStore {
   readonly reviews: DeliverableReviewsStore;
   /** Text of attachments and generated documents, and its word index (documents hub stage 4). */
   readonly documentTexts: DocumentTextStore;
+  readonly library: LibraryStore;
   /** The shared message thread and files between staff and a portal contact. */
   readonly thread: PortalThreadStore;
   /** Conversations, threads and messages for every channel. */
@@ -838,6 +840,11 @@ export class DataStore {
     this.requests = new PortalRequestsStore(this.db);
     this.reviews = new DeliverableReviewsStore(this.db);
     this.documentTexts = new DocumentTextStore(this.db);
+    this.library = new LibraryStore(this.db, {
+      groupsAbove: (companyId) => this.ancestorsOf(companyId),
+      roleIn: (userId, companyId) => this.approvals.people?.roleOf(userId, companyId),
+      teamMembers: (teamId) => this.approvals.team(teamId)?.members ?? [],
+    });
     this.thread = new PortalThreadStore(this.db);
     this.conversations = new ConversationsStore(this.db);
     this.referrals = new PortalReferralsStore(this.db);
@@ -6419,6 +6426,11 @@ export class DataStore {
           }
         },
       },
+      {
+        // Library sections, who may use them, and private files (owner 2026-12-12).
+        id: '195_library_sections',
+        run: () => LibraryStore.migrate(this.db),
+      },
     ];
 
     migrations.forEach((migration) => {
@@ -6717,6 +6729,9 @@ export class DataStore {
         DELETE FROM push_held;
         DELETE FROM portal_files;
         DELETE FROM record_attachments;
+        DELETE FROM library_section_grants;
+        DELETE FROM library_sections;
+        DELETE FROM library_owners;
         DELETE FROM company_numbering_settings;
         DELETE FROM company_finance_settings;
         DELETE FROM invoice_templates;
@@ -6976,13 +6991,19 @@ export class DataStore {
   }
 
   // Token helpers
-  issueToken(userId: string) {
+  /** `impersonatorId`: the administrator who opened this session in the person's name (it never opens private files). */
+  issueToken(userId: string, impersonatorId?: string) {
     const token = uuid();
     const now = new Date().toISOString();
     this.db
-      .prepare('INSERT INTO tokens (token, userId, createdAt, lastUsedAt) VALUES (?, ?, ?, ?)')
-      .run(token, userId, now, now);
+      .prepare('INSERT INTO tokens (token, userId, createdAt, lastUsedAt, impersonatorId) VALUES (?, ?, ?, ?, ?)')
+      .run(token, userId, now, now, impersonatorId ?? null);
     return token;
+  }
+
+  /** Whether a session was opened by an administrator in someone else's name. */
+  isImpersonation(token: string): boolean {
+    return Boolean((this.db.prepare('SELECT impersonatorId FROM tokens WHERE token = ?').get(token) as { impersonatorId?: string | null } | undefined)?.impersonatorId);
   }
 
   /** Signs a person out everywhere, or everywhere but `keepToken` (the device they are on). */
@@ -8840,6 +8861,9 @@ export class DataStore {
     const privateTasks = (this.db.prepare('SELECT COUNT(*) AS n FROM tasks WHERE ownerId = ? AND isPrivate = 1').get(userId) as { n: number }).n;
     if (privateTasks > 0) {
       throw new Error(`This user owns ${privateTasks} private task(s). Reassign them or make them visible before deleting the user.`);
+    }
+    if (this.library.soleOwnerIn(userId).length) {
+      throw new Error('This user is the only owner of a document library. Name another library owner before deleting the user.');
     }
     const trx = this.db.transaction(() => {
       this.authz.recordUserRemoval(userId, this.currentActor?.userId ?? null);
@@ -12325,6 +12349,8 @@ export class DataStore {
       docSnapshot: row.docSnapshot ? this.parseJson(row.docSnapshot) : undefined,
       letterheadSnapshot: row.letterheadSnapshot ? this.parseJson(row.letterheadSnapshot) : undefined,
       status: row.status as DocumentStatus,
+      sectionId: row.sectionId ?? undefined,
+      isPrivate: Boolean(row.isPrivate),
       createdAt: new Date(row.createdAt),
       updatedAt: new Date(row.updatedAt),
     };
@@ -24394,7 +24420,7 @@ export class DataStore {
   // (potentially large) file bytes on every list. Instead expose a boolean via
   // `length(content)` and serve the bytes only through getRecordAttachmentContent.
   private static readonly recordAttachmentColumns =
-    'id, companyId, entityType, entityId, fileName, url, mimeType, sizeBytes, note, folder, paperType, paperNumber, issuedOn, expiresOn, uploadedByUserId, uploadedByName, createdAt, (content IS NOT NULL) AS hasContent';
+    'id, companyId, entityType, entityId, fileName, url, mimeType, sizeBytes, note, folder, paperType, paperNumber, issuedOn, expiresOn, uploadedByUserId, uploadedByName, createdAt, sectionId, isPrivate, (content IS NOT NULL) AS hasContent';
 
   listRecordAttachments(
     companyId: string,
@@ -24452,7 +24478,7 @@ export class DataStore {
 
     this.db
       .prepare(
-        'INSERT INTO record_attachments (id, companyId, entityType, entityId, fileName, url, mimeType, sizeBytes, note, folder, paperType, paperNumber, issuedOn, expiresOn, uploadedByUserId, uploadedByName, content, createdAt) VALUES (@id, @companyId, @entityType, @entityId, @fileName, @url, @mimeType, @sizeBytes, @note, @folder, @paperType, @paperNumber, @issuedOn, @expiresOn, @uploadedByUserId, @uploadedByName, @content, @createdAt)',
+        'INSERT INTO record_attachments (id, companyId, entityType, entityId, fileName, url, mimeType, sizeBytes, note, folder, paperType, paperNumber, issuedOn, expiresOn, uploadedByUserId, uploadedByName, content, createdAt, sectionId, isPrivate) VALUES (@id, @companyId, @entityType, @entityId, @fileName, @url, @mimeType, @sizeBytes, @note, @folder, @paperType, @paperNumber, @issuedOn, @expiresOn, @uploadedByUserId, @uploadedByName, @content, @createdAt, @sectionId, @isPrivate)',
       )
       .run({
         id: attachment.id,
@@ -24473,16 +24499,20 @@ export class DataStore {
         uploadedByName: attachment.uploadedByName ?? null,
         content,
         createdAt: attachment.createdAt.toISOString(),
+        sectionId: attachment.sectionId ?? null,
+        isPrivate: attachment.isPrivate ? 1 : 0,
       });
 
+    const hidden = this.library.isPrivate({ kind: 'attachment', ...attachment });
     if (activityEntityTypes.includes(attachment.entityType as ActivityEvent['entityType'])) {
       this.createActivityEvent({
         companyId: attachment.companyId,
         entityType: attachment.entityType as ActivityEvent['entityType'],
         entityId: attachment.entityId,
         action: 'attachment_added',
-        summary: `Attachment ${attachment.fileName} added.`,
-        metadata: {
+        // A private file's name is only for its own people.
+        summary: hidden ? 'Private file.' : `Attachment ${attachment.fileName} added.`,
+        metadata: hidden ? { attachmentId: attachment.id } : {
           attachmentId: attachment.id,
           fileName: attachment.fileName,
           mimeType: attachment.mimeType,
@@ -24524,19 +24554,32 @@ export class DataStore {
       for (const paper of currentPapers(this.listAttachmentPapers(companyId))) {
         const due = paper.expiresOn ? reminderStep(paper.expiresOn, now) : null;
         if (!due) continue;
+        const readers = recipients.filter((userId) => this.hearsOfPaper(userId, paper));
+        if (!readers.length) continue;
         const expired = due.step === 'expired';
+        // Reminders reach phones, emails and sessions opened in someone's name: a private file stays unnamed.
+        const name = this.library.isPrivate({ kind: 'attachment', ...paper }) ? 'ملف خاص · Private file' : paper.fileName;
         // Once per step for this exact expiry date: entityId carries both.
         count += this.notify({
-          companyId, userIds: recipients, type: 'paper_expiry',
-          title: `${expired ? 'Expired' : 'Expiring'}: ${paper.fileName} (${companyName})`,
+          companyId, userIds: readers, type: 'paper_expiry',
+          title: `${expired ? 'Expired' : 'Expiring'}: ${name} (${companyName})`,
           body: `${expired ? 'Expired on' : 'Expires on'} ${paper.expiresOn}.`,
-          data: { tKey: expired ? 'notif.paperExpired.t' : 'notif.paperExpiring.t', bKey: 'notif.paperExpiry.b', name: paper.fileName, company: companyName, date: paper.expiresOn! },
+          data: { tKey: expired ? 'notif.paperExpired.t' : 'notif.paperExpiring.t', bKey: 'notif.paperExpiry.b', name, company: companyName, date: paper.expiresOn! },
           link: '/documents?tab=papers', entityType: 'company_paper', entityId: `${paper.id}:${paper.expiresOn}:${due.step}`,
           dedupeWithinMs: 10 * 365 * 864e5,
         }).length;
       }
     }
     return count;
+  }
+
+  /** A paper that is private, or in a section with its own list, is only mentioned to people who may open it. */
+  private hearsOfPaper(userId: string, paper: RecordAttachment): boolean {
+    const file = { kind: 'attachment' as const, ...paper };
+    if (this.library.isPrivate(file)) return this.library.privateLevel(userId, file) !== null;
+    return this.library.grantLevel(userId, paper.companyId, this.library.sectionOf(file)) !== null
+      || this.library.isOwner(userId, paper.companyId)
+      || this.approvals.people?.roleOf(userId, paper.companyId) === 'Admin';
   }
 
   /** Rename an attachment, move it to a folder, or change its paper details (null clears one). */
@@ -24553,6 +24596,7 @@ export class DataStore {
   deleteRecordAttachment(id: string): boolean {
     const attachment = this.getRecordAttachmentById(id);
     if (!attachment) return false;
+    const hidden = this.library.isPrivate({ kind: 'attachment', ...attachment });
     const result = this.db.prepare('DELETE FROM record_attachments WHERE id = ?').run(id);
     if (result.changes > 0 && activityEntityTypes.includes(attachment.entityType as ActivityEvent['entityType'])) {
       this.createActivityEvent({
@@ -24560,8 +24604,8 @@ export class DataStore {
         entityType: attachment.entityType as ActivityEvent['entityType'],
         entityId: attachment.entityId,
         action: 'attachment_deleted',
-        summary: `Attachment ${attachment.fileName} removed.`,
-        metadata: { attachmentId: attachment.id, fileName: attachment.fileName },
+        summary: hidden ? 'Private file.' : `Attachment ${attachment.fileName} removed.`,
+        metadata: hidden ? { attachmentId: attachment.id } : { attachmentId: attachment.id, fileName: attachment.fileName },
       });
     }
     return result.changes > 0;
@@ -27159,6 +27203,8 @@ export class DataStore {
       expiresOn: row.expiresOn ?? undefined,
       uploadedByUserId: row.uploadedByUserId ?? undefined,
       uploadedByName: row.uploadedByName ?? undefined,
+      sectionId: row.sectionId ?? undefined,
+      isPrivate: Boolean(row.isPrivate),
       hasContent:
         row.hasContent !== undefined
           ? Boolean(row.hasContent)
