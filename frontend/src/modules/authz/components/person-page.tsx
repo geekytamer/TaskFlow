@@ -7,7 +7,7 @@
  */
 import * as React from 'react';
 import Link from 'next/link';
-import { ArrowLeft, ArrowRight, Loader2 } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Loader2, UserCog } from 'lucide-react';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -19,6 +19,7 @@ import { usePermissions } from '@/context/permissions-context';
 import { useToast } from '@/hooks/use-toast';
 import { isApiError } from '@/lib/api-client';
 import {
+  NO_ROLE_KEY,
   getPerson,
   listRoles,
   setPersonRoles,
@@ -51,6 +52,8 @@ function sourceText(s: GrantSource, tr: Tr, lang: 'en' | 'ar', roles: readonly R
   const name = role ? roleLabel(role, lang) : s.roleName;
   const until = s.until ? ` ${tr('until', 'حتى')} ${shortDate(s.until, lang)}` : '';
   switch (s.kind) {
+    case 'personal': return tr(`personal permissions${until}`, `صلاحيات خاصة به${until}`);
+    case 'platform': return tr('super admin', 'سوبر أدمن');
     case 'main': return tr(`${name} (main role)`, `${name} (الدور الأساسي)`);
     case 'addon': return tr(`${name} (add-on)`, `${name} (إضافة)`);
     case 'temporary': return tr(`${name} (temporary${until})`, `${name} (مؤقت${until})`);
@@ -58,11 +61,14 @@ function sourceText(s: GrantSource, tr: Tr, lang: 'en' | 'ar', roles: readonly R
   }
 }
 
+/** The main role picked in the form: 'none' for someone with only their own permissions. */
+const mainChoice = (p: PersonDetail) => (p.mainRole?.key === NO_ROLE_KEY ? 'none' : p.mainRole?.id ?? '');
+
 export function PersonPage({ userId }: { userId: string }) {
   const { tr, lang } = useTr();
   const { isRtl } = useI18n();
   const { toast } = useToast();
-  const { selectedCompany } = useCompany();
+  const { selectedCompany, currentUser } = useCompany();
   const companyId = selectedCompany?.id ?? null;
   const canManage = usePermissions().canAdmin('people.manage_roles');
   const legacy = useLegacyDecides();
@@ -80,7 +86,7 @@ export function PersonPage({ userId }: { userId: string }) {
   const [saveError, setSaveError] = React.useState<string | null>(null);
 
   const resetPickers = React.useCallback((p: PersonDetail) => {
-    setMainRoleId(p.mainRole?.id ?? '');
+    setMainRoleId(mainChoice(p));
     setAddOnIds(p.addOns.map((a) => a.id));
   }, []);
 
@@ -107,7 +113,7 @@ export function PersonPage({ userId }: { userId: string }) {
 
   const assignable = roles.filter((r) => r.kind !== 'group');
   const dirty = Boolean(person) && (
-    mainRoleId !== (person?.mainRole?.id ?? '')
+    mainRoleId !== mainChoice(person!)
     || [...addOnIds].sort().join() !== person!.addOns.map((a) => a.id).sort().join()
   );
   // Nobody changes the roles of someone holding more than them (server: HIGHER_THAN_YOU).
@@ -193,7 +199,7 @@ export function PersonPage({ userId }: { userId: string }) {
               )}
               {lines.length === 0 ? (
                 <p className="rounded-lg border px-4 py-6 text-center text-sm text-muted-foreground">
-                  {tr('Nothing yet: give them a main role.', 'لا شيء بعد: امنحه دورًا أساسيًا.')}
+                  {tr('Nothing yet: give them a role or personal permissions.', 'لا شيء بعد: أعطه دورًا أو صلاحيات خاصة.')}
                 </p>
               ) : (
                 <ul className="divide-y rounded-lg border">
@@ -235,6 +241,7 @@ export function PersonPage({ userId }: { userId: string }) {
                         <SelectValue placeholder={tr('Choose a role', 'اختر دورًا')} />
                       </SelectTrigger>
                       <SelectContent>
+                        <SelectItem value="none">{tr('No role: only personal permissions', 'بدون دور: صلاحيات خاصة فقط')}</SelectItem>
                         {assignable.map((r) => {
                           const above = r.id !== mainRoleId && roleAboveMe(r);
                           return (
@@ -279,6 +286,8 @@ export function PersonPage({ userId }: { userId: string }) {
                     </div>
                   </fieldset>
 
+                  <PersonalSummary person={person} editable={editable && (person.userId !== currentUser?.id || Boolean(currentUser?.isSuperAdmin))} tr={tr} lang={lang} />
+
                   {person.temporary.length > 0 && (
                     <div className="space-y-1">
                       <p className="text-sm font-medium">{tr('Temporary access', 'وصول مؤقت')}</p>
@@ -321,6 +330,34 @@ export function PersonPage({ userId }: { userId: string }) {
             </section>
           </div>
         </>
+      )}
+    </div>
+  );
+}
+
+/** What they hold outside any role, and the way to change it. */
+function PersonalSummary({ person, editable, tr, lang }: { person: PersonDetail; editable: boolean; tr: Tr; lang: 'en' | 'ar' }) {
+  const own = person.personal;
+  if (!own && !editable) return null;
+  return (
+    <div className="space-y-1.5">
+      <p className="text-sm font-medium">{tr('Personal permissions', 'صلاحيات خاصة')}</p>
+      <p className="text-xs text-muted-foreground">
+        {!own
+          ? tr('Give this person something specific without changing their role.', 'أعطِ هذا الشخص شيئًا محددًا دون تغيير دوره.')
+          : own.ended
+            ? tr(`Ended on ${shortDate(own.endsAt, lang)}: they give nothing now.`, `انتهت في ${shortDate(own.endsAt, lang)} ولا تمنح شيئًا الآن.`)
+            : own.endsAt
+              ? tr(`Until ${shortDate(own.endsAt, lang)}.`, `حتى ${shortDate(own.endsAt, lang)}.`)
+              : tr('With no end date.', 'بلا تاريخ انتهاء.')}
+      </p>
+      {editable && (
+        <Button asChild size="sm" variant="outline" className="gap-1.5">
+          <Link href={`/settings/people/${encodeURIComponent(person.userId)}/personal`}>
+            <UserCog className="h-3.5 w-3.5" aria-hidden="true" />
+            {own ? tr('Change', 'تعديل') : tr('Give personal permissions', 'إعطاء صلاحيات خاصة')}
+          </Link>
+        </Button>
       )}
     </div>
   );

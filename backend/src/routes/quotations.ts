@@ -100,7 +100,7 @@ export function registerQuotationRoutes(app: Express, ctx: RouteContext): void {
   const ensureOwner = (ownerUserId: string | null | undefined, companyId: string) => {
     if (!ownerUserId) return;
     const user = store.getUserById(ownerUserId);
-    if (!user || !(user.companyIds ?? []).includes(companyId)) throw new HttpError(400, 'The salesperson must be a member of this company.');
+    if (!user || !((user.companyIds ?? []).includes(companyId) || store.platformReach(ownerUserId).includes(companyId))) throw new HttpError(400, 'The salesperson must be a member of this company.');
   };
   const withContent = (quote: Quotation) => ({ ...quote, content: store.getDocumentContent('quote', quote.id) });
 

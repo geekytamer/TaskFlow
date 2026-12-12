@@ -13,7 +13,6 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Combobox } from '@/components/ui/combobox';
 import { useToast } from '@/hooks/use-toast';
 import { useCompany } from '@/context/company-context';
-import { isCompanyMember } from '@/lib/company-membership';
 import { useCompanyCurrency } from '@/lib/currency';
 import { useI18n } from '@/context/i18n-context';
 import { displayName } from '@/lib/display-name';
@@ -28,7 +27,7 @@ import {
 } from '@/services/adminService';
 import { getStoredToken } from '@/lib/api-client';
 import { createCompany, deleteCompany, getCompanyById } from '@/services/companyService';
-import { getUserById, deleteUser, sendPasswordReset } from '@/services/userService';
+import { getUserById, deleteUser, sendPasswordReset, updateUser } from '@/services/userService';
 import { PasswordLinkDialogHost, showPasswordLink } from '@/modules/users/components/password-link-dialog';
 import type { User } from '@/lib/types';
 import { useConfirm } from '@/components/ui/confirm-dialog';
@@ -65,6 +64,8 @@ import {
   PlayCircle,
   RefreshCw,
   Server,
+  ShieldCheck,
+  ShieldOff,
   Trash2,
   Users as UsersIcon,
 } from 'lucide-react';
@@ -169,20 +170,32 @@ export function AdminPage() {
   React.useEffect(() => { if (!loading) reloadActivity(); }, [reloadActivity, loading]);
 
   const handleHopIntoCompany = (companyId: string) => {
-    // The server only lets members in; outside their own companies a super
-    // admin logs in as one of the company's users instead (Users tab).
-    if (!isCompanyMember(currentUser, companyId)) {
-      toast({
-        variant: 'destructive',
-        title: tr('You are not a member of this company', 'لست عضوًا في هذه الشركة'),
-        description: tr('Add yourself to it, or log in as one of its users from the Users tab.', 'أضف نفسك إليها، أو ادخل باسم أحد مستخدميها من تبويب المستخدمين.'),
-      });
-      return;
-    }
     const target = companies.find((c) => c.id === companyId);
-    if (target) {
-      setSelectedCompany(target);
-      window.location.href = '/';
+    if (target) setSelectedCompany(target);
+    // A company just created is not in the list yet: the app picks it up from here.
+    else { try { localStorage.setItem('selectedCompanyId', companyId); } catch {} }
+    window.location.href = '/';
+  };
+
+  /** The platform owner gives or takes the super admin option (the server decides who may). */
+  const toggleSuperAdmin = async (u: AdminUserRow) => {
+    const give = !u.isSuperAdmin;
+    const name = displayName(u, language);
+    if (!(await confirm({
+      title: give ? tr(`Make ${name} a super admin?`, `جعل ${name} سوبر أدمن؟`) : tr(`Take super admin from ${name}?`, `سحب السوبر أدمن من ${name}؟`),
+      description: give
+        ? tr('They will be able to see and change everything in every company. Only you can take it back.', 'سيرى ويغيّر كل شيء في كل الشركات. أنت وحدك تستطيع سحبه.')
+        : tr('They keep their roles in their own companies.', 'تبقى له أدواره في شركاته.'),
+      confirmText: give ? tr('Make super admin', 'اجعله سوبر أدمن') : tr('Take it', 'سحب'),
+      cancelText: tr('Cancel', 'إلغاء'),
+      destructive: true,
+    }))) return;
+    try {
+      await updateUser(u.id, { isSuperAdmin: give });
+      toast({ title: give ? tr(`${name} is now a super admin`, `${name} أصبح سوبر أدمن`) : tr(`${name} is no longer a super admin`, `${name} لم يعد سوبر أدمن`) });
+      await load();
+    } catch (e: any) {
+      toast({ variant: 'destructive', title: t('common.error'), description: e?.message });
     }
   };
 
@@ -452,9 +465,20 @@ export function AdminPage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {users.map((u) => (
+                {[...users].sort((a, b) => Number(b.isPlatformOwner ?? false) - Number(a.isPlatformOwner ?? false) || Number(b.isSuperAdmin ?? false) - Number(a.isSuperAdmin ?? false)).map((u) => {
+                  // The platform owner's account is theirs alone.
+                  const untouchable = Boolean(u.isPlatformOwner) && u.id !== currentUser?.id;
+                  const superLabel = u.isSuperAdmin ? tr('Take super admin', 'سحب السوبر أدمن') : tr('Make super admin', 'اجعله سوبر أدمن');
+                  return (
                   <TableRow key={u.id}>
-                    <TableCell className="font-medium">{displayName(u, language)}</TableCell>
+                    <TableCell className="font-medium">
+                      <span className="flex flex-wrap items-center gap-1.5">
+                        {displayName(u, language)}
+                        {u.isPlatformOwner
+                          ? <Badge className="whitespace-nowrap">{tr('Platform owner', 'المالك الأعلى')}</Badge>
+                          : u.isSuperAdmin && <Badge variant="secondary" className="whitespace-nowrap">{tr('Super admin', 'سوبر أدمن')}</Badge>}
+                      </span>
+                    </TableCell>
                     <TableCell className="text-sm text-muted-foreground">{u.email}</TableCell>
                     <TableCell><Badge variant="outline">{u.role}</Badge></TableCell>
                     <TableCell className="text-end">{u.companyIds.length}</TableCell>
@@ -465,6 +489,13 @@ export function AdminPage() {
                     <TableCell className="text-xs text-muted-foreground">{formatRelative(u.lastActivityAt)}</TableCell>
                     <TableCell className="text-end">
                       <div className="flex justify-end gap-1">
+                        {currentUser?.controlsPlatform && u.id !== currentUser.id && !u.isPlatformOwner && (
+                          <Button size="sm" variant="ghost" className="h-8 w-8 p-0" title={superLabel} aria-label={`${superLabel}: ${displayName(u, language)}`} onClick={() => void toggleSuperAdmin(u)}>
+                            {u.isSuperAdmin ? <ShieldOff className="h-3.5 w-3.5" /> : <ShieldCheck className="h-3.5 w-3.5" />}
+                          </Button>
+                        )}
+                        {untouchable && <span className="self-center text-xs text-muted-foreground">{tr('Only they can change it', 'لا يغيّره غيره')}</span>}
+                        {!untouchable && <>
                         <Button
                           size="sm"
                           variant="outline"
@@ -529,7 +560,7 @@ export function AdminPage() {
                         >
                           <KeyRound className="h-3.5 w-3.5" />
                         </Button>
-                        <Button
+                        {!u.isPlatformOwner && <Button
                           size="sm"
                           variant="ghost"
                           className="h-8 w-8 p-0 text-muted-foreground hover:text-destructive"
@@ -552,11 +583,13 @@ export function AdminPage() {
                           }}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
+                        </Button>}
+                        </>}
                       </div>
                     </TableCell>
                   </TableRow>
-                ))}
+                  );
+                })}
               </TableBody>
             </Table>
           </div>

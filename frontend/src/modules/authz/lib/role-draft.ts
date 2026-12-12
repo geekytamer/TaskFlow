@@ -211,6 +211,8 @@ export type EditorAction =
   | { type: 'load'; draft: RoleDraft }
   | { type: 'saved'; draft: RoleDraft }
   | { type: 'reset' }
+  /** Puts other permissions in the form without saving them (back to the original). */
+  | { type: 'fill'; grants: RoleDraft['grants']; fields: RoleDraft['fields'] }
   | { type: 'text'; field: 'name' | 'nameAr' | 'description'; value: string }
   | { type: 'level'; area: CatalogueArea; level: LevelChoice }
   | { type: 'collapse'; area: CatalogueArea }
@@ -231,6 +233,8 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
       return { ...state, draft: action.draft, saved: action.draft };
     case 'reset':
       return { ...state, draft: state.saved, customOpen: [] };
+    case 'fill':
+      return { ...state, draft: { ...state.draft, grants: action.grants, fields: action.fields }, customOpen: [] };
     case 'text':
       return { ...state, draft: { ...state.draft, [action.field]: action.value } };
     case 'level': {

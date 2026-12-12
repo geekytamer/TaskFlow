@@ -22,6 +22,10 @@ export interface User {
   avatar?: string;
   // Platform super-admin flag
   isSuperAdmin?: boolean;
+  /** The one person who decides who is a super admin. */
+  isPlatformOwner?: boolean;
+  /** On the signed-in person only: decides who is a super admin and what the standard roles hold. */
+  controlsPlatform?: boolean;
   /** Where the person works, set by the super admin; null = not set yet. */
   workScope?: import('@/lib/work-scope').WorkScope;
   // Commission profile

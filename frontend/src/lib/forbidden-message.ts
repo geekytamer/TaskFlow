@@ -210,6 +210,24 @@ export function refusalSentence(body: ForbiddenBody & { code?: string; missing?:
       return ar
         ? 'هذا الحساب يديره مسؤول المنصة فقط.'
         : 'Only the platform administrator can change this account.';
+    case 'PLATFORM_OWNER':
+      return ar
+        ? 'هذا حساب المالك الأعلى، ولا يغيّره أحد غيره.'
+        : "This is the platform owner's account; only they can change it.";
+    case 'PLATFORM_OWNER_ONLY':
+      return ar ? 'هذا القرار للمالك الأعلى فقط.' : 'Only the platform owner can do this.';
+    case 'OWN_SUPER_ADMIN':
+      return ar ? 'لا يمكنك سحب هذا الخيار من نفسك.' : "You can't take this from yourself.";
+    case 'ADMIN_KEEPS_ROLES':
+      return ar
+        ? 'مدير النظام يدير دائمًا أشخاص شركته وأدوارهم — أبقِ هذه الصلاحيات له.'
+        : 'An Admin always manages the people and roles of their company — keep those permissions.';
+    case 'SELF_PERSONAL':
+      return ar ? 'لا يمكنك تغيير صلاحياتك الخاصة بنفسك — اطلبها من مسؤول آخر.' : "You can't change your own personal permissions — ask another administrator.";
+    case 'ACCESS_ENDS':
+      return ar ? 'صلاحياتك أنت مؤقتة، فلا يمكنك إعطاؤها لمدة أطول منها.' : "Your own access ends sooner, so you can't give it for longer.";
+    case 'ENDED':
+      return ar ? 'آخر يوم قد مضى — اختر تاريخًا قادمًا.' : 'The last day has already passed — choose a later one.';
     default:
       return null;
   }

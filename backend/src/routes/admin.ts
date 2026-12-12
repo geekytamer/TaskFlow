@@ -95,6 +95,8 @@ export function registerAdminRoutes(app: Express, ctx: RouteContext, deps: Admin
 
   app.get('/admin/tools/backup', authMiddleware, handler((req, res) => {
     requireSuperAdmin(req);
+    // The file holds everyone's sign-ins, the platform owner's included.
+    if (!store.controlsPlatform(req.user!)) throw new HttpError(403, 'Only the platform owner can do this.', { code: 'PLATFORM_OWNER_ONLY' });
     const bytes = store.readDatabaseFile();
     if (!bytes) throw new HttpError(500, 'Could not read database file.');
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
@@ -110,6 +112,9 @@ export function registerAdminRoutes(app: Express, ctx: RouteContext, deps: Admin
     requireSuperAdmin(req);
     const target = store.getUserById(req.params.userId);
     if (!target) throw new HttpError(404, 'User not found.');
+    if (target.isPlatformOwner && target.id !== req.user!.id) {
+      throw new HttpError(403, 'Nobody can step into the platform owner\'s account.', { code: 'PLATFORM_OWNER' });
+    }
     const token = store.issueToken(target.id, req.user!.id);
     // Audit
     store.createActivityEvent({
@@ -120,7 +125,7 @@ export function registerAdminRoutes(app: Express, ctx: RouteContext, deps: Admin
       summary: `Admin ${req.user!.name} started impersonating ${target.name}.`,
       metadata: { adminUserId: req.user!.id, targetUserId: target.id },
     });
-    res.json({ token, user: target });
+    res.json({ token, user: store.actingUser(target) });
   }));
 
   /** Validates a list of modules to switch off; undefined when absent. */

@@ -81,7 +81,7 @@ export function registerStaffReferralRoutes(
     const referrer = store.getContactById(referral.referrerContactId);
     const ownerId = (typeof body.ownerUserId === 'string' && body.ownerUserId) || referrer?.ownerUserId || req.user!.id;
     const owner = store.getUserById(ownerId);
-    if (!owner || !owner.companyIds?.includes(companyId)) throw new HttpError(400, 'Choose an owner from this company.');
+    if (!owner || !(owner.companyIds?.includes(companyId) || store.platformReach(ownerId).includes(companyId))) throw new HttpError(400, 'Choose an owner from this company.');
     const title = optionalText(body.title, 160) ?? `${referral.prospectName} (referral)`;
     const userId = req.user!.id;
 

@@ -45,6 +45,24 @@ export function roleGuards(store: DataStore, engine: PermissionsEngine) {
     if (excess.length) throw higherThanYou(excess, where);
   };
 
+  /**
+   * What someone holds only for a while, they cannot give for longer: their
+   * access is checked again as it will be on `lastDay` (null: for good).
+   */
+  const requireLasting = (
+    actorId: string,
+    companyId: string,
+    grants: readonly TemplateGrant[],
+    fields: readonly TemplateField[],
+    lastDay: string | null,
+  ) => {
+    if (engine !== 'v2') return;
+    const then = effective(store, actorId, { now: new Date(lastDay ? `${lastDay}T12:00:00Z` : '9999-01-01T00:00:00Z') });
+    if (beyondDetail(then.byCompany.get(companyId), grants, fields).length) {
+      throw new HttpError(403, 'Your own access ends sooner, so you can\'t give it for longer.', { code: 'ACCESS_ENDS' });
+    }
+  };
+
   /** Who keeps the company manageable: people.manage_roles holders (v2), else its Admins (legacy decides). */
   const holdersOf = (companyId: string) => {
     const members = store.listUsersByCompany(companyId);
@@ -52,7 +70,8 @@ export function roleGuards(store: DataStore, engine: PermissionsEngine) {
     // v2: people reaching the company through a group assignment count too.
     const ids = [...new Set([...members.map((u) => u.id), ...store.authz.holdingUserIds(companyId)])];
     return ids.filter((id) => !store.getUserById(id)?.isSuperAdmin
-      && Boolean(effectiveOf(id).byCompany.get(companyId)?.grants.has('people.manage_roles')));
+      // Someone whose only way to it ends on a date does not keep the company manageable.
+      && Boolean(effectiveOf(id).byCompany.get(companyId)?.grants.get('people.manage_roles')?.sources.some((s) => !s.until)));
   };
 
   /**
@@ -84,5 +103,5 @@ export function roleGuards(store: DataStore, engine: PermissionsEngine) {
     }
   };
 
-  return { effectiveOf, requireWithin, holdersOf, guarded };
+  return { effectiveOf, requireWithin, requireLasting, holdersOf, guarded };
 }

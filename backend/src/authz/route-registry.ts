@@ -880,6 +880,7 @@ export const ROUTES: readonly RouteDecl[] = [
   { method: 'POST', path: '/companies/:companyId/roles/:id/activate', permission: 'people.manage_roles', legacyRoles: A, note: 'ADMINISTRATION (super admin bypasses); review of a converted role (Ruling E/G); no higher than me' },
   { method: 'GET', path: '/companies/:companyId/people', permission: 'people.view_roles', legacyRoles: MGMT, note: 'GROUPS_READ; v2: group-wide people listed read-only (Ruling P)' },
   { method: 'GET', path: '/companies/:companyId/people/:userId', permission: 'people.view_roles', legacyRoles: MGMT, note: 'GROUPS_READ (super admin bypasses)' },
+  { method: 'PUT', path: '/companies/:companyId/people/:userId/personal', permission: 'people.manage_roles', legacyRoles: A, note: 'ADMINISTRATION (super admin bypasses); no higher than me, as for roles' },
   { method: 'PUT', path: '/companies/:companyId/people/:userId/roles', permission: 'people.manage_roles', legacyRoles: A, note: 'ADMINISTRATION (super admin bypasses); no higher than me (roles given and the person\'s current access); refuses leaving nobody with people.manage_roles' },
 
   // ─── Self: your own account, notifications, phones and training ────────────
@@ -961,6 +962,8 @@ export const ROUTES: readonly RouteDecl[] = [
   { method: 'PUT', path: '/companies/:id/keeps-separate', permission: 'super_admin' },
   { method: 'PUT', path: '/users/:id/work-scope', permission: 'super_admin', note: 'where a person works: one company or a whole group (memberships follow the group)' },
   { method: 'DELETE', path: '/companies/:id', permission: 'super_admin' },
+  { method: 'GET', path: '/companies/:companyId/standard-roles/:key', permission: 'super_admin', note: 'the platform owner only, once one is named' },
+  { method: 'PUT', path: '/companies/:companyId/standard-roles/:key', permission: 'super_admin', note: 'the platform owner only, once one is named' },
   { method: 'POST', path: '/positions', permission: 'super_admin' },
   { method: 'PUT', path: '/positions/:id', permission: 'super_admin' },
   { method: 'DELETE', path: '/positions/:id', permission: 'super_admin' },

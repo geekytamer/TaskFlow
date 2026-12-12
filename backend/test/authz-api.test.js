@@ -216,11 +216,11 @@ for (const engine of ['legacy', 'shadow', 'v2']) {
     const after = await as(charlie).get('/me/permissions?companyId=1');
     assert.equal(after.body.grants.some((g) => g.key === 'finance.view'), engine === 'v2');
 
-    // The super admin is told so (not a member of company 1).
+    // The super admin is told so, and works in company 1 without being added to it.
     const rootMe = await as(root).get('/me/permissions?companyId=1');
     assert.equal(rootMe.status, 200);
     assert.equal(rootMe.body.superAdmin, true);
-    assert.equal(rootMe.body.member, false);
+    assert.equal(rootMe.body.member, true);
 
     const cat = await as(charlie).get('/permissions/catalogue');
     assert.equal(cat.status, 200);

@@ -8,7 +8,7 @@
  */
 import * as React from 'react';
 import Link from 'next/link';
-import { AlertTriangle, ChevronLeft, ChevronRight, Clock, Plus, Search } from 'lucide-react';
+import { AlertTriangle, ChevronLeft, ChevronRight, Clock, Plus, Search, UserCog } from 'lucide-react';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Input } from '@/components/ui/input';
 import { useCompany } from '@/context/company-context';
@@ -54,9 +54,17 @@ export function SwitchOverChip({ tr }: { tr: Tr }) {
  * above the list says it once).
  */
 export function PersonFlags({ person, tr, quietHr = false }: { person: Person; tr: Tr; quietHr?: boolean }) {
+  const { lang } = useTr();
   const needsReview = [person.mainRole, ...person.addOns].some((r) => r?.needsReview);
   return (
     <>
+      {person.personal && !person.personal.ended && (
+        <Chip tone="info">
+          <UserCog className="h-3 w-3" aria-hidden="true" />
+          {tr('Personal permissions', 'صلاحيات خاصة')}
+          {person.personal.endsAt ? ` · ${tr('until', 'حتى')} ${shortDate(person.personal.endsAt, lang)}` : ''}
+        </Chip>
+      )}
       {!person.linkedToHr && !person.readOnly && (
         <Chip tone={quietHr ? 'neutral' : 'warn'}>
           <AlertTriangle className="h-3 w-3" aria-hidden="true" />

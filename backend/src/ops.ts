@@ -27,6 +27,11 @@ Commands:
                                (default 7): by route, key and company, newest first (read-only)
   authz:roles-review           List converted roles still waiting for review: company, grants, holders
   authz:activate-role <id>     Activate a reviewed converted role (requires --force; dry run without)
+  platform:owner [email] [--revoke-others]
+                               Show who the platform owner and the super admins are. With an email: make
+                               that person the one who decides who is a super admin (also how the owner
+                               gets the option back; a lost password is reset by email). --revoke-others takes the option from everyone
+                               else; they keep their company roles (requires --force; dry run without)
   group:create --name N --companies "A|B|C"
                                Make a group company over existing companies, named exactly
                                (requires --force; dry run without)
@@ -303,7 +308,31 @@ function groupCreate() {
   console.log(`Created group company ${group.id}. Admins: ${store.listUsersByCompany(group.id).map((u) => u.name).join(', ') || '(none)'}`);
 }
 
+/** Names the one person who decides who is a super admin; with no email, only shows who is. */
+function platformOwner() {
+  const email = args.find((a) => !a.startsWith('--'))?.toLowerCase();
+  const store = new DataStore({ dbPath, seedOnEmpty: false });
+  const people = store.listUsers();
+  const line = (u: { name: string; email: string }) => `${u.name} <${u.email}>`;
+  const owner = people.find((u) => u.isPlatformOwner);
+  console.log(`Platform owner: ${owner ? line(owner) : '(none: every super admin decides)'}`);
+  console.log(`Super admins:\n${people.filter((u) => u.isSuperAdmin).map((u) => `  ${line(u)}`).join('\n') || '  (none)'}`);
+  if (!email) return;
+  const target = people.find((u) => u.email.toLowerCase() === email);
+  if (!target) { console.error(`No user ${email}.`); process.exitCode = 1; return; }
+  const others = args.includes('--revoke-others') ? people.filter((u) => u.isSuperAdmin && u.id !== target.id) : [];
+  console.log(`\nNew platform owner: ${line(target)}`);
+  others.forEach((u) => console.log(`No longer a super admin: ${line(u)}`));
+  if (!force) { console.log('Dry run. Add --force to do it.'); return; }
+  store.setPlatformOwner(target.id);
+  others.forEach((u) => store.updateUser(u.id, { isSuperAdmin: false }));
+  console.log('Done.');
+}
+
 switch (command) {
+  case 'platform:owner':
+    platformOwner();
+    break;
   case 'authz:repair':
     authzRepair();
     break;

@@ -1,12 +1,13 @@
 import type { User } from '@/modules/users/types';
 
 /**
- * Mirrors backend/src/http.ts getAccessibleCompanyIds: the companies a person
- * belongs to. A super admin can open the company app only for these, because
- * every company route on the server checks membership, super admin or not.
+ * Whether a person works in a company: the companies they belong to, and every
+ * company for a super admin (the server treats them as its Admin without
+ * adding them to it; backend store.actingUser).
  */
-export function isCompanyMember(user: Pick<User, 'companyRoles' | 'companyIds'> | null | undefined, companyId: string | null | undefined): boolean {
+export function isCompanyMember(user: Pick<User, 'companyRoles' | 'companyIds' | 'isSuperAdmin'> | null | undefined, companyId: string | null | undefined): boolean {
   if (!user || !companyId) return false;
+  if (user.isSuperAdmin) return true;
   if (user.companyRoles && user.companyRoles.length > 0) {
     return user.companyRoles.some((role) => role.companyId === companyId);
   }

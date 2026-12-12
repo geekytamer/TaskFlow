@@ -58,10 +58,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   // We also explicitly check if currentUser exists before showing the app.
   const isLoading = authLoading || companyLoading || !currentUser;
 
-  // A super-admin uses the company-scoped app only inside a company they are
-  // a member of (the admin panel's Open button); for any other company they
-  // must impersonate a user, since the server refuses non-members. Detect the
-  // other case so we can both
+  // A super admin works in every company, but with none to open (a fresh
+  // platform) the company-scoped app has nothing to show. Detect that so we can both
   // (a) redirect, and (b) AVOID mounting any company-scoped components,
   // which would otherwise fire 403s and re-render in a loop while the
   // browser navigates away.

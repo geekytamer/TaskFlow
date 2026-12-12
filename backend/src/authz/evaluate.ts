@@ -45,7 +45,8 @@ import { teamOf } from './team';
 import { boundaryOf } from './dates';
 
 export interface Source {
-  kind: 'main' | 'addon' | 'holding' | 'temporary';
+  /** personal: given to the person outside any role; platform: the platform administrator reaches every company. */
+  kind: 'main' | 'addon' | 'holding' | 'temporary' | 'personal' | 'platform';
   roleId: string;
   roleName: string;
   until?: string;
@@ -205,13 +206,25 @@ class Builder {
   }
 }
 
+/** Companies a platform administrator works in without being added to them, with every permission. */
+function addPlatformReach(builder: Builder, companyIds: readonly string[]): void {
+  for (const companyId of companyIds) {
+    builder.add(companyId, TEMPLATES.owner.grants, TEMPLATES.owner.fields, {
+      kind: 'platform', roleId: 'platform', roleName: 'Platform administrator',
+    });
+  }
+}
+
 /** The v2 answer: every assignment that counts now, unioned, then locked. */
 export function effective(store: DataStore, userId: string, options: { now?: Date } = {}): Effective {
   const now = (options.now ?? new Date()).getTime();
   const version = store.getAuthzVersion();
   const cache = cacheFor(store).v2;
   const hit = cache.get(userId);
-  if (hit && hit.generation === generation && hit.version === version && hit.validFrom <= now && now < hit.validUntil) {
+  // Neither the flag nor a new company moves authz_version: part of the signature.
+  const platform = store.platformReach(userId);
+  const signature = platform.join('|');
+  if (hit && hit.generation === generation && hit.version === version && hit.signature === signature && hit.validFrom <= now && now < hit.validUntil) {
     remember(cache, userId, hit);
     return hit.eff;
   }
@@ -238,6 +251,19 @@ export function effective(store: DataStore, userId: string, options: { now?: Dat
     builder.add(a.companyId, grants, fields, source);
   }
 
+  const personal = store.authz.personal.forUser(userId);
+  if (personal.length) {
+    const member = new Set(store.authz.legacyRolesFor(userId).map((r) => r.companyId));
+    for (const p of personal) {
+      if (!member.has(p.companyId) || !inWindow(null, p.endsAt, p.companyId)) continue;
+      builder.add(p.companyId, p.grants, p.fields, {
+        kind: 'personal', roleId: 'personal', roleName: 'Personal permissions', ...(p.endsAt ? { until: p.endsAt } : {}),
+      });
+    }
+  }
+
+  addPlatformReach(builder, platform);
+
   for (const h of store.authz.holdingAssignmentsFor(userId)) {
     for (const companyId of h.companyIds) {
       if (!inWindow(h.startsAt, h.endsAt, companyId)) continue;
@@ -251,9 +277,8 @@ export function effective(store: DataStore, userId: string, options: { now?: Dat
         content = store.authz.roleContent(role.id);
         source = { kind: 'holding', roleId: role.id, roleName: role.name };
       } else if ((TEMPLATE_KEYS as readonly string[]).includes(h.roleKey)) {
-        const template = TEMPLATES[h.roleKey as TemplateKey];
-        content = template;
-        source = { kind: 'holding', roleId: `template:${h.roleKey}`, roleName: template.label.en };
+        content = store.authz.standard.content(null, h.roleKey as TemplateKey);
+        source = { kind: 'holding', roleId: `template:${h.roleKey}`, roleName: TEMPLATES[h.roleKey as TemplateKey].label.en };
       } else {
         continue;
       }
@@ -263,14 +288,15 @@ export function effective(store: DataStore, userId: string, options: { now?: Dat
   }
 
   const eff = builder.done(store, userId);
-  remember(cache, userId, { version, generation, validFrom: now, validUntil, eff });
+  remember(cache, userId, { version, generation, validFrom: now, validUntil, signature, eff });
   return eff;
 }
 
 /** Today's answer in the v2 shape: each company's legacy role as its template, no add-ons. */
 export function effectiveLegacy(store: DataStore, userId: string): Effective {
   const version = store.getAuthzVersion();
-  const signature = store.authz.legacySignature(userId);
+  const platform = store.platformReach(userId);
+  const signature = `${store.authz.legacySignature(userId)}|${platform.join('|')}`;
   const cache = cacheFor(store).legacy;
   const hit = cache.get(userId);
   if (hit && hit.generation === generation && hit.version === version && hit.signature === signature) {
@@ -285,6 +311,7 @@ export function effectiveLegacy(store: DataStore, userId: string): Effective {
       kind: 'main', roleId: row?.id ?? `template:${key}`, roleName: row?.name ?? template.label.en,
     });
   }
+  addPlatformReach(builder, platform);
   const eff = builder.done(store, userId);
   remember(cache, userId, { version, generation, validFrom: -Infinity, validUntil: Infinity, signature, eff });
   return eff;

@@ -102,11 +102,18 @@ export interface Person {
   viaGroup: { id: string; name: string } | null;
   readOnly: boolean;
   linkedToHr: boolean;
+  /** What they hold outside any role; `ended` once its last day has passed. */
+  personal: PersonalPermissions | null;
   summary: Label[];
 }
 
+export interface PersonalPermissions { grants: RoleGrant[]; fields: RoleField[]; endsAt: string | null; ended: boolean }
+
+/** The main role of someone who holds only their own permissions; 'none' asks for it. */
+export const NO_ROLE_KEY = '__no_role';
+
 export interface GrantSource {
-  kind: 'main' | 'addon' | 'holding' | 'temporary';
+  kind: 'main' | 'addon' | 'holding' | 'temporary' | 'personal' | 'platform';
   roleId: string;
   roleName: string;
   until?: string;
@@ -144,6 +151,35 @@ export const getPerson = (companyId: string, userId: string) =>
   apiFetch<PersonDetail>(`${company(companyId)}/people/${encodeURIComponent(userId)}`);
 export const setPersonRoles = (companyId: string, userId: string, body: { mainRoleId: string; addOnRoleIds: string[] }) =>
   apiFetch<Person>(`${company(companyId)}/people/${encodeURIComponent(userId)}/roles`, { method: 'PUT', body: JSON.stringify(body), ...INLINE });
+export const setPersonPersonal = (companyId: string, userId: string, body: { grants: RoleGrant[]; fields: RoleField[]; endsAt: string | null }) =>
+  apiFetch<Person>(`${company(companyId)}/people/${encodeURIComponent(userId)}/personal`, { method: 'PUT', body: JSON.stringify(body), ...INLINE });
+
+// ── Standard roles, changed by the platform owner ─────────────────────
+
+export interface StandardRoleContent { grants: RoleGrant[]; fields: RoleField[] }
+export interface StandardRoleReach extends StandardRoleContent {
+  /** Where this version comes from: TaskFlow's original, the version for every company, or this company's own. */
+  source: 'original' | 'all' | 'company';
+  people: number;
+  companies: number;
+}
+export interface StandardRole {
+  key: string;
+  name: string;
+  nameAr: string;
+  company: StandardRoleReach;
+  /** `keepOwn`: other companies with a version of their own, which a change for every company leaves alone. */
+  all: StandardRoleReach & { keepOwn: number };
+  original: StandardRoleContent;
+  /** Permissions the role can't lose. */
+  keeps: string[];
+}
+
+export const EDITABLE_STANDARD_ROLES: readonly string[] = ['admin', 'manager', 'accountant', 'employee'];
+const standardRole = (companyId: string, key: string) => `${company(companyId)}/standard-roles/${encodeURIComponent(key)}`;
+export const getStandardRole = (companyId: string, key: string) => apiFetch<StandardRole>(standardRole(companyId, key));
+export const saveStandardRole = (companyId: string, key: string, body: StandardRoleContent & { everywhere: boolean }) =>
+  apiFetch<StandardRole>(standardRole(companyId, key), { method: 'PUT', body: JSON.stringify(body), ...INLINE });
 
 // ── Holding groups ────────────────────────────────────────────────────
 

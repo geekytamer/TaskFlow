@@ -42,6 +42,8 @@ export interface AdminUserRow {
   role: string;
   companyIds: string[];
   commissionEligible?: boolean;
+  isSuperAdmin?: boolean;
+  isPlatformOwner?: boolean;
   lastActivityAt: string | null;
 }
 
