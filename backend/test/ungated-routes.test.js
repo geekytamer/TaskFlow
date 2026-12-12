@@ -90,6 +90,12 @@ const KNOWN_UNGATED = new Set([
     'GET /push/devices',
     'POST /push/devices/:id/test',
     'DELETE /push/devices/:id',
+    // Library files and sections: answered by documents/library-guard.ts per file or section (library-sections.test.js).
+    'GET /library-files/:kind/:id/access',
+    'PUT /library-files/:kind/:id/access',
+    'PUT /library-files/:kind/:id/section',
+    'PUT /library-sections/:id',
+    'DELETE /library-sections/:id',
     // My leave: a person's own requests on the HR record linked to their login (always Pending).
     'GET /me/leave',
     'POST /me/leave-requests',
