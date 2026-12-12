@@ -187,6 +187,7 @@ import { DocumentTextIndex } from './documents/text-index';
 import { registerApprovalRoutes } from './routes/approvals';
 import { registerIntercompanyRoutes } from './routes/intercompany';
 import { followLinks, registerGroupLinkRoutes } from './routes/group-links';
+import { registerReadPaperRoutes, type ReadPaperOptions } from './routes/read-paper';
 import { registerAssistantRoutes, type AssistantOptions } from './routes/assistant';
 import { registerNameSuggestionRoutes } from './routes/name-suggestion';
 import { registerShipmentRoutes } from './routes/shipments';
@@ -298,6 +299,7 @@ export interface CreateServerOptions extends DataStoreOptions {
   documentTextBackfill?: boolean;
   /** The in-app assistant's model; tests pass a scripted one. */
   assistant?: AssistantOptions;
+  readPaper?: ReadPaperOptions;
   allowSeedReset?: boolean;
   logger?: Pick<Console, 'info' | 'warn' | 'error'>;
   /**
@@ -959,6 +961,8 @@ export function createServer(options: CreateServerOptions = {}) {
     req.method === 'POST' && (/^\/portal-api\/(?:client|influencer)\/files$/.test(req.path)
       || /^\/companies\/[^/]+\/contacts\/[^/]+\/files$/.test(req.path)
       || /^\/portal-api\/influencer\/workspace\/deals\/[^/]+\/files$/.test(req.path)
+      // A supplier bill or receipt to read (10 MB at most).
+      || /^\/companies\/[^/]+\/(?:finance\/vendor-bills|expenses)\/read-paper$/.test(req.path)
       // A fingerprint device's month report (.xls).
       || /^\/companies\/[^/]+\/attendance\/import$/.test(req.path)
       // A person's file on their employee record (10 MB at most).
@@ -8113,6 +8117,7 @@ export function createServer(options: CreateServerOptions = {}) {
   registerIntercompanyRoutes(app, routeContext);
   registerGroupLinkRoutes(app, routeContext);
   registerAssistantRoutes(app, routeContext, options.assistant);
+  registerReadPaperRoutes(app, routeContext, options.readPaper);
   registerNameSuggestionRoutes(app, routeContext, { chat: options.assistant?.chat });
   registerShipmentRoutes(app, routeContext);
   registerColdChainRoutes(app, routeContext);

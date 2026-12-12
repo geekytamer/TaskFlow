@@ -1,4 +1,5 @@
 import { canAccessCompany, HttpError } from '../http';
+import { currencyDecimals } from '../finance/currency-decimals';
 import { parseWorkScope, type WorkScope } from '../companies/work-scope';
 import { UMBRELLA_REFUSAL } from '../companies/umbrella';
 import { SHARED_CONTACT_FIELDS, type LinkKind } from '../groups/links';
@@ -20473,6 +20474,11 @@ export class DataStore {
     return this.getApprovalHold(id)!;
   }
 
+  /** An expense to the smallest coin of the company's currency: the rial has 3 decimals. */
+  private expenseAmount(companyId: string, amount: number): number {
+    return Number(amount.toFixed(currencyDecimals(this.getCompanyFinanceSettings(companyId).currencyCode)));
+  }
+
   createExpense(input: CreateExpenseInput): Expense {
     const category = (input.category || '').trim();
     if (!category) throw new Error('Expense category is required.');
@@ -20491,7 +20497,7 @@ export class DataStore {
       expenseDate: input.expenseDate ? new Date(input.expenseDate) : new Date(),
       category,
       vendor: input.vendor?.trim() || undefined,
-      amount: Number(amount.toFixed(2)),
+      amount: this.expenseAmount(input.companyId, amount),
       description: input.description?.trim() || undefined,
       paymentMethod: input.paymentMethod?.trim() || undefined,
       reference: input.reference?.trim() || undefined,
@@ -20593,7 +20599,7 @@ export class DataStore {
     const next: Expense = {
       ...existing,
       category,
-      amount: Number(amount.toFixed(2)),
+      amount: this.expenseAmount(existing.companyId, amount),
       expenseDate,
       vendor: text(input.vendor, existing.vendor),
       description: text(input.description, existing.description),

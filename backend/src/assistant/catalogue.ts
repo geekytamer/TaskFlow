@@ -32,6 +32,8 @@ let cached: AssistantOp[] | undefined;
 export function assistantOps(): AssistantOp[] {
   cached ??= ROUTES
     .filter((r) => !EXCLUDED_KINDS.has(r.permission))
+    // Takes a file from the bill and expense windows; a chat script has none to give.
+    .filter((r) => !r.path.endsWith('/read-paper'))
     .filter((r) => !EXCLUDED_PREFIXES.some((p) => r.path === p || r.path.startsWith(`${p}/`)))
     // The assistant's own company routes (learned examples) too: it never manages itself.
     .filter((r) => !r.path.split('/').includes('assistant'))
