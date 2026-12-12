@@ -6441,6 +6441,23 @@ export class DataStore {
         id: '196_library_details',
         run: () => LibraryDetails.migrate(this.db),
       },
+      {
+        // What the assistant's paid model cost each month (UTC), for its spend limit. Cost in billionths of a dollar.
+        id: '197_assistant_spend',
+        run: () => {
+          this.db.exec(`
+            CREATE TABLE IF NOT EXISTS assistant_spend (
+              month TEXT PRIMARY KEY,
+              calls INTEGER NOT NULL DEFAULT 0,
+              inputTokens INTEGER NOT NULL DEFAULT 0,
+              cacheWriteTokens INTEGER NOT NULL DEFAULT 0,
+              cacheReadTokens INTEGER NOT NULL DEFAULT 0,
+              outputTokens INTEGER NOT NULL DEFAULT 0,
+              costNano INTEGER NOT NULL DEFAULT 0
+            );
+          `);
+        },
+      },
     ];
 
     migrations.forEach((migration) => {
@@ -7339,6 +7356,19 @@ export class DataStore {
     args.push(Math.min(Math.max(filter.limit ?? 100, 1), 500));
     return (this.db.prepare(`SELECT * FROM assistant_actions WHERE ${where.join(' AND ')} ORDER BY createdAt DESC LIMIT ?`).all(...args) as Array<Record<string, unknown>>)
       .map((r) => this.decodeAssistantAction(r));
+  }
+
+  /** What the assistant's paid model cost in a month ("2026-12"), in billionths of a dollar. */
+  assistantSpendNano(month: string): number {
+    const row = this.db.prepare('SELECT costNano FROM assistant_spend WHERE month = ?').get(month) as { costNano: number } | undefined;
+    return row?.costNano ?? 0;
+  }
+
+  addAssistantSpend(month: string, usage: { input: number; cacheWrite: number; cacheRead: number; output: number }, nano: number): void {
+    this.db.prepare(`INSERT INTO assistant_spend (month, calls, inputTokens, cacheWriteTokens, cacheReadTokens, outputTokens, costNano) VALUES (?, 1, ?, ?, ?, ?, ?)
+      ON CONFLICT(month) DO UPDATE SET calls = calls + 1, inputTokens = inputTokens + excluded.inputTokens, cacheWriteTokens = cacheWriteTokens + excluded.cacheWriteTokens,
+        cacheReadTokens = cacheReadTokens + excluded.cacheReadTokens, outputTokens = outputTokens + excluded.outputTokens, costNano = costNano + excluded.costNano`)
+      .run(month, usage.input, usage.cacheWrite, usage.cacheRead, usage.output, nano);
   }
 
   getAssistantSettingsRaw(companyId: string): unknown {

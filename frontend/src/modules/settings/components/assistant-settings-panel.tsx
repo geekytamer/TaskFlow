@@ -50,6 +50,7 @@ export function AssistantSettingsPanel({ canEdit }: { canEdit: boolean }) {
   const [form, setForm] = React.useState<AssistantSettings | null>(null);
   const [areas, setAreas] = React.useState<string[]>([]);
   const [roles, setRoles] = React.useState<string[]>([]);
+  const [spend, setSpend] = React.useState<{ usedUsd: number; limitUsd: number } | undefined>();
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [log, setLog] = React.useState<AssistantLogRow[] | null>(null);
@@ -61,7 +62,7 @@ export function AssistantSettingsPanel({ canEdit }: { canEdit: boolean }) {
     if (!companyId || !serverHasModel) return;
     let live = true;
     getAssistantSettings(companyId)
-      .then((v) => { if (live) { setForm(v.settings); setAreas(v.areas); setRoles(v.roles); } })
+      .then((v) => { if (live) { setForm(v.settings); setAreas(v.areas); setRoles(v.roles); setSpend(v.spend); } })
       .catch(() => { if (live) setForm(null); });
     return () => { live = false; };
   }, [companyId, serverHasModel]);
@@ -116,6 +117,16 @@ export function AssistantSettingsPanel({ canEdit }: { canEdit: boolean }) {
           </Label>
           <Switch id="assistant-enabled" checked={form.enabled} disabled={!canEdit} onCheckedChange={(v) => set({ enabled: v })} />
         </div>
+
+        {spend ? (
+          <div className="flex flex-col gap-0.5 text-sm">
+            <span className="font-medium">{tr('Paid model cost this month', 'تكلفة النموذج المدفوع هذا الشهر')}</span>
+            <span>
+              <bdi dir="ltr" className="tabular-nums">${spend.usedUsd.toFixed(2)}</bdi> {tr('of', 'من')} <bdi dir="ltr" className="tabular-nums">${spend.limitUsd.toFixed(2)}</bdi>
+            </span>
+            <span className="text-xs text-muted-foreground">{tr('All companies together. At the limit, the assistant switches to the local model until next month.', 'لكل الشركات معًا. عند بلوغ الحد ينتقل المساعد إلى النموذج المحلي حتى الشهر القادم.')}</span>
+          </div>
+        ) : null}
 
         <fieldset className="flex flex-col gap-2" disabled={!canEdit || !form.enabled}>
           <legend className="text-sm font-medium">{tr('Who may use it', 'من يمكنه استخدامه')}</legend>

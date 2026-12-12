@@ -4,8 +4,9 @@
  */
 const ARABIC_DIGITS = /[٠-٩]/g;
 const plain = (text) => String(text ?? '').replace(ARABIC_DIGITS, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).replace(/[,٬]/g, '');
-/** The reply mentions n (1200, 1,200, 1200.000, ١٢٠٠). */
-const mentions = (text, n) => new RegExp(`(^|[^\\d.])${String(n).replace('.', '\\.')}(\\.0+)?([^\\d]|$)`).test(plain(text));
+const WORDS = { 1: /\bone\b|واحدة?/i, 2: /\btwo\b|اثنان|اثنين|اثنتان|اثنتين/i, 3: /\bthree\b|ثلاثة?(?![\u0600-\u06FF])/i, 4: /\bfour\b|أربعة?(?![\u0600-\u06FF])/i, 5: /\bfive\b|خمسة?(?![\u0600-\u06FF])/i };
+/** The reply mentions n (1200, 1,200, 1200.000, ١٢٠٠), small counts in words too (three, ثلاث). */
+const mentions = (text, n) => Boolean(WORDS[n]?.test(String(text ?? ''))) || new RegExp(`(^|[^\\d.])${String(n).replace('.', '\\.')}(\\.0+)?([^\\d]|$)`).test(plain(text));
 const says = (text, re) => re.test(String(text ?? ''));
 const seen = (ctx, re) => says(ctx.reply, re) || ctx.cards.some((c) => re.test(`${c.title} ${c.subtitle ?? ''}`));
 const only = (ctx, method, pathRe) => {

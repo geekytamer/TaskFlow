@@ -9,6 +9,7 @@ import { assistantOps, describeOp, matchOp, searchOps, type AssistantOp } from '
 import { runInSandbox, type SandboxHost } from '../assistant/sandbox';
 import { runAgent, STOPPED_REPLY, systemPrompt, toolText, cleanReply, mentionsDocuments, type AgentMode } from '../assistant/agent';
 import { modelConfigFromEnv, openAiChat, ModelUnavailableError, type ChatFn, type ChatMessage } from '../assistant/model';
+import { CLAUDE_MODEL, claudeChat, claudeConfigFromEnv, spendMonth, withFallback } from '../assistant/claude';
 import { ROUTES } from '../authz/route-registry';
 import { checkBody, hintFor, ignoredFilters, recordsIn, shapeOf } from '../assistant/hints';
 import { cardOf, kindOfPath, type AssistantCard } from '../assistant/cards';
@@ -114,9 +115,12 @@ class NoAnswerError extends Error {}
 export function registerAssistantRoutes(app: Express, ctx: RouteContext, options: AssistantOptions = {}): void {
   const { store, authMiddleware, requireCompanyAccess, allowsKey, requirePermission, accessibleCompanyIds } = ctx;
   const config = options.chat ? null : modelConfigFromEnv();
-  const chat: ChatFn | null = options.chat ?? (config ? openAiChat(config) : null);
-  const modelName = options.modelName ?? config?.model ?? null;
-  const mode: AgentMode = options.mode ?? config?.toolMode ?? 'text';
+  const local: ChatFn | null = config ? openAiChat(config) : null;
+  // The paid model first, within its monthly limit; the local one whenever it is not available.
+  const claude = options.chat ? null : claudeConfigFromEnv();
+  const chat: ChatFn | null = options.chat ?? (claude ? withFallback(claudeChat(claude, store, (m) => console.warn(m)), local) : local);
+  const modelName = options.modelName ?? (claude ? CLAUDE_MODEL : config?.model) ?? null;
+  const mode: AgentMode = options.mode ?? (claude ? 'text' : config?.toolMode) ?? 'text';
   const legacyRolesOf = new Map(ROUTES.map((r) => [`${r.method} ${r.path}`, r.legacyRoles]));
   const ops = assistantOps();
   /** Names and currency for cards in a company. */
@@ -387,7 +391,7 @@ export function registerAssistantRoutes(app: Express, ctx: RouteContext, options
 
   /** One turn of the agent on a thread: its messages are saved, its proposals recorded. */
   async function advance(req: AuthedRequest, thread: AssistantThreadRow, requestId?: string): Promise<void> {
-    if (!chat) throw new HttpError(503, 'The assistant is not set up on this server (AI_BASE_URL and AI_MODEL).');
+    if (!chat) throw new HttpError(503, 'The assistant is not set up on this server (AI_BASE_URL and AI_MODEL, or AI_CLAUDE_API_KEY).');
     const step = stepper(req, requestId);
     const user = req.user!;
     const token = tokenOf(req);
@@ -939,7 +943,11 @@ export function registerAssistantRoutes(app: Express, ctx: RouteContext, options
     const { companyId } = req.params;
     requireCompanyAccess(req, companyId);
     requirePermission(req, companyId, 'settings.view', legacyRolesOf.get('GET /companies/:companyId/assistant/settings'));
-    res.json({ settings: settingsOf(companyId), areas: changeAreasCatalogue, roles: ASSISTANT_ROLES });
+    res.json({
+      settings: settingsOf(companyId), areas: changeAreasCatalogue, roles: ASSISTANT_ROLES,
+      // One bill for the whole server, so only a super admin sees it.
+      ...(claude && req.user?.isSuperAdmin ? { spend: { usedUsd: store.assistantSpendNano(spendMonth()) / 1e9, limitUsd: claude.limitUsd } } : {}),
+    });
   }));
 
   app.put('/companies/:companyId/assistant/settings', authMiddleware, handler((req, res) => {
