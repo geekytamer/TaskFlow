@@ -27,7 +27,7 @@ import { RichNodeView } from './rich-text';
 import { BODY_KEY, withWrittenBody } from '@/modules/documents/written-body';
 import { docStrings, isRtlLocale, localizeLabel, type DocStrings } from './strings';
 import { discountTotals } from '@/lib/discount';
-import { countedLines, itemNumbers, optionalTotal } from './quote-lines';
+import { countedLines, isOneLine, isPriceList, itemNumbers, optionalTotal } from './quote-lines';
 
 const DEFAULT_COLUMNS: InvoiceColumn[] = [
   { id: 'description', key: 'description', label: 'Description', visible: true, width: 55, align: 'left' },
@@ -150,7 +150,12 @@ function isVisible(block: Block, ctx: DocDataContext, template?: InvoiceTemplate
     case 'hasStamp': return Boolean(template?.stampUrl);
     case 'hasSignature': return Boolean(template?.signatureUrl);
     case 'hasDiscount': return countedLines(ctx.invoice.lineItems).some((l) => Number(l.discount) > 0 || l.lineType === 'discount');
-    case 'hasOptionalLines': return ctx.invoice.lineItems.some((l) => l.optional && l.lineType !== 'section');
+    case 'hasOptionalLines': return !isPriceList(ctx.invoice.lineItems) && ctx.invoice.lineItems.some((l) => l.optional && l.lineType !== 'section');
+    case 'oneLine': return isOneLine(ctx.invoice.lineItems);
+    case 'manyLines': return !isOneLine(ctx.invoice.lineItems);
+    case 'noStamp': return !template?.stampUrl;
+    // A letterhead already carries the company's name and logo.
+    case 'noLetterhead': return !template?.letterheadImageUrl && !template?.headerImageUrl;
     case 'lang:ar': return (ctx.locale ?? getCurrentLocale()).toLowerCase().startsWith('ar');
     case 'lang:en': return !(ctx.locale ?? getCurrentLocale()).toLowerCase().startsWith('ar');
     default: return true;
@@ -756,7 +761,12 @@ function LineItemsView({ block, ctx, theme, money, template, style, lineItems, r
   lineItems?: Invoice['lineItems']; rowOffset?: number;
 }) {
   const rows = lineItems ?? ctx.invoice.lineItems;
-  const columns = (block.columns?.length ? block.columns : (template?.columns?.length ? template!.columns : DEFAULT_COLUMNS)).filter((c) => c.visible);
+  const priceList = isPriceList(ctx.invoice.lineItems);
+  const allOnes = ctx.invoice.lineItems.every((l) => l.lineType === 'section' || Number(l.quantity) === 1);
+  const columns = (block.columns?.length ? block.columns : (template?.columns?.length ? template!.columns : DEFAULT_COLUMNS)).filter((c) => c.visible)
+    // A price list adds nothing up: no amounts, and no quantity column when every price is for one.
+    .filter((c) => !priceList || (c.key !== 'amount' && c.key !== 'discount' && (c.key !== 'quantity' || !allOnes)));
+  const unitShown = columns.some((c) => c.key === 'unit');
   const numbers = itemNumbers(ctx.invoice.lineItems);
   const cell = (col: InvoiceColumn, line: typeof ctx.invoice.lineItems[number], rowIndex: number) => {
     switch (col.key) {
@@ -771,11 +781,16 @@ function LineItemsView({ block, ctx, theme, money, template, style, lineItems, r
         const arabic = (ctx.locale ?? getCurrentLocale()).toLowerCase().startsWith('ar');
         const text = (arabic ? line.descriptionAr : line.descriptionEn) || line.description;
         const body = note ? <>{text} <span style={{ color: '#64748b', fontSize: 12 }}>({note})</span></> : text;
-        const optionalTag = line.optional ? <span style={{ marginInlineStart: 6, fontSize: 11, color: '#64748b' }}>({s?.optional ?? 'Optional'})</span> : null;
+        const optionalTag = line.optional && !priceList ? <span style={{ marginInlineStart: 6, fontSize: 11, color: '#64748b' }}>({s?.optional ?? 'Optional'})</span> : null;
         return <>{body}{optionalTag}{line.details && <div style={{ color: '#64748b', fontSize: 12, whiteSpace: 'pre-wrap', marginTop: 2 }}>{line.details}</div>}</>;
       }
-      case 'quantity': return line.quantity;
-      case 'unitPrice': return money(line.unitPrice);
+      case 'quantity': return block.trade ? Number(line.quantity || 0).toLocaleString('en-US', { maximumFractionDigits: 4 }) : line.quantity;
+      case 'unitPrice': {
+        if (!priceList) return money(line.unitPrice);
+        // The price the client pays for one, with its unit beside it: "350.00 / MT".
+        const off = Number(line.discount) > 0 && Number(line.quantity) > 0;
+        return <>{money(off ? line.amount / line.quantity : line.unitPrice)}{line.unit && !unitShown ? <> / <bdi>{line.unit}</bdi></> : null}</>;
+      }
       case 'amount': {
         // A discounted line says what came off, so the amount squares with qty × unit.
         const off = Number(line.discount) > 0 ? line.discount! : 0;
@@ -793,7 +808,8 @@ function LineItemsView({ block, ctx, theme, money, template, style, lineItems, r
       default: return '';
     }
   };
-  const defaultAlign = (col: InvoiceColumn) => col.align || (col.key === 'description' || col.key === 'sku' || col.key === 'unit' ? 'left' : 'right');
+  const mirrored = (priceList || block.trade) && (ctx.locale ?? getCurrentLocale()).toLowerCase().startsWith('ar');
+  const defaultAlign = (col: InvoiceColumn) => swapAlign(col.align || (col.key === 'description' || col.key === 'sku' || col.key === 'unit' ? 'left' : 'right'), mirrored)!;
   return (
     <table className="doc-line-items" style={{ width: '100%', borderCollapse: 'collapse', fontSize: 14, ...style }}>
       <colgroup>{columns.map((c) => <col key={c.id} style={c.width ? { width: `${c.width}%` } : undefined} />)}</colgroup>
@@ -810,7 +826,7 @@ function LineItemsView({ block, ctx, theme, money, template, style, lineItems, r
             </td>
           </tr>
         ) : (
-          <tr key={rowOffset + i} style={{ background: (rowOffset + i) % 2 ? '#f8fafc' : '#fff', fontStyle: line.optional ? 'italic' : undefined }}>
+          <tr key={rowOffset + i} style={{ background: (rowOffset + i) % 2 ? '#f8fafc' : '#fff', fontStyle: line.optional && !priceList ? 'italic' : undefined }}>
             {columns.map((c) => <td key={c.id} style={{ padding: '12px 16px', borderBottom: '1px solid #e5e7eb', textAlign: alignClass[defaultAlign(c)] }}>{cell(c, line, i)}</td>)}
           </tr>
         ))}
@@ -826,6 +842,10 @@ function TotalsView({ block, ctx, theme, money, style, s }: { block: TotalsBlock
   const showTotal = block.showTotal !== false;
   const disc = discountTotals(countedLines(ctx.invoice.lineItems));
   const row = { display: 'flex', justifyContent: 'space-between', padding: '4px 0' } as const;
+  // Prices to choose from: no total, only whether VAT comes on top.
+  if (isPriceList(ctx.invoice.lineItems)) {
+    return taxRate > 0 ? <div style={{ fontSize: 13, color: '#64748b', ...style }}>{s.pricesBeforeVat} ({Number(taxRate.toFixed(2))}%)</div> : null;
+  }
   return (
     <div style={{ display: 'flex', justifyContent: 'flex-end', ...style }}>
       <div style={{ width: '100%', maxWidth: 280, fontSize: 14 }}>

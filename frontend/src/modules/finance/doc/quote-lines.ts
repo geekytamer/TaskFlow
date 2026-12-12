@@ -5,6 +5,18 @@ const value = (line: QuoteLine) => Number(line.amount ?? line.lineTotal ?? 0) ||
 
 export const countedLines = <T extends QuoteLine>(lines: T[]): T[] => lines.filter((l) => l.lineType !== 'section' && !l.optional);
 
+/** A quote of prices to choose from: every priced line is optional, so nothing is added up. Same rule as the server. */
+export const isPriceList = (lines: QuoteLine[]): boolean => {
+  const priced = lines.filter((l) => l.lineType !== 'section');
+  return priced.length > 0 && priced.every((l) => l.optional);
+};
+
+/** Exactly one product with a total: what the one-commodity rows of a trade quotation describe. */
+export const isOneLine = (lines: QuoteLine[]): boolean => {
+  const priced = lines.filter((l) => l.lineType !== 'section' && l.lineType !== 'discount');
+  return priced.length === 1 && !priced[0].optional;
+};
+
 export const optionalTotal = (lines: QuoteLine[]): number =>
   Number(lines.filter((l) => l.lineType !== 'section' && l.optional).reduce((sum, l) => sum + value(l), 0).toFixed(2));
 

@@ -82,12 +82,12 @@ export async function copyQuotationTo(id: string, companyId: string, exchangeRat
   return { quote: mapQuotation(raw), linesKeptAsText: Number(raw?.linesKeptAsText ?? 0) };
 }
 
-/** `includeOptional` = indexes into the quote's items of the optional lines the client took. */
-export async function convertQuotationToSalesOrder(id: string, data: { includeOptional?: number[] } = {}): Promise<SalesOrder> {
+/** `includeOptional` = indexes into the quote's items of the optional lines the client took; `quantities` = how much of each, on a price list. */
+export async function convertQuotationToSalesOrder(id: string, data: { includeOptional?: number[]; quantities?: Record<number, number> } = {}): Promise<SalesOrder> {
   return apiFetch<SalesOrder>(`/quotations/${id}/sales-order`, { method: 'POST', body: JSON.stringify(data) });
 }
 
-export async function convertQuotationToInvoice(id: string, data: { templateId?: string; includeOptional?: number[] } = {}): Promise<Invoice> {
+export async function convertQuotationToInvoice(id: string, data: { templateId?: string; includeOptional?: number[]; quantities?: Record<number, number> } = {}): Promise<Invoice> {
   return apiFetch<Invoice>(`/quotations/${id}/invoice`, { method: 'POST', body: JSON.stringify(data) });
 }
 

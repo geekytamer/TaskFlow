@@ -1,5 +1,6 @@
 'use client';
 
+import { isPriceList } from '@/modules/finance/doc/quote-lines';
 import { AskAboutThis } from '@/modules/assistant/components/ask-about-this';
 import * as React from 'react';
 import Link from 'next/link';
@@ -562,7 +563,7 @@ export function ContactDetailPage({ contactId }: { contactId: string }) {
             title={tr('Quotations', 'عروض الأسعار')}
             href="/sales"
             columns={[t('contact360.colNumber'), t('contact360.colStatus'), t('contact360.colTotal'), tr('Valid until', 'صالح حتى')]}
-            rows={quotations.slice(0, 15).map((q) => [q.quoteNumber, status(q.status), amountIn(q.totalAmount || 0, q.currency), day(q.validUntil)])}
+            rows={quotations.slice(0, 15).map((q) => [q.quoteNumber, status(q.status), isPriceList(q.items) ? tr('Prices only', 'أسعار فقط') : amountIn(q.totalAmount || 0, q.currency), day(q.validUntil)])}
             total={quotations.length}
           />
           <RecordTable

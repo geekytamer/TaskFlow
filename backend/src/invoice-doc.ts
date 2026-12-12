@@ -24,6 +24,10 @@ const visibleWhenValues = new Set([
   'hasSignature',
   'hasDiscount',
   'hasOptionalLines',
+  'oneLine',
+  'manyLines',
+  'noStamp',
+  'noLetterhead',
   'lang:ar',
   'lang:en',
 ]);
@@ -211,6 +215,7 @@ function block(
       break;
     case 'lineItems':
       columns(value.columns, `${path}.columns`, errors);
+      if (value.trade !== undefined && typeof value.trade !== 'boolean') errors.push(`${path}.trade must be a boolean.`);
       break;
     case 'totals':
       for (const key of ['showSubtotal', 'showTax', 'showTotal']) {

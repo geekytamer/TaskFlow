@@ -53,11 +53,11 @@ test('section and optional lines are kept but only counted lines make the total'
   assert.equal(quote.totalAmount, 1470);
 });
 
-test('a quotation needs at least one counted line', async () => {
+test('a quotation needs at least one priced line', async () => {
   const { app, as } = setup();
   const res = await as(request(app).post('/companies/1/quotations')).send({
     clientId: 'client-1', validUntil: tomorrow(),
-    items: [{ lineType: 'section', description: 'Only a heading' }, { description: 'Maybe', quantity: 1, unitPrice: 5, optional: true }],
+    items: [{ lineType: 'section', description: 'Only a heading' }],
   });
   assert.equal(res.status, 400);
 });

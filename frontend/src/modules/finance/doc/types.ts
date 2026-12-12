@@ -46,7 +46,7 @@ export interface BlockStyle {
 
 /** Condition that controls whether a block renders for a given invoice. */
 export type VisibleWhen = 'always' | 'hasNotes' | 'hasBankAccounts' | 'hasLogo' | 'hasStamp' | 'hasSignature'
-  | 'hasDiscount' | 'hasOptionalLines' | 'lang:ar' | 'lang:en';
+  | 'hasDiscount' | 'hasOptionalLines' | 'oneLine' | 'manyLines' | 'noStamp' | 'noLetterhead' | 'lang:ar' | 'lang:en';
 
 export interface BaseBlock {
   id: string;
@@ -101,6 +101,8 @@ export interface ShapeBlock extends BaseBlock {
 export interface LineItemsBlock extends BaseBlock {
   type: 'lineItems';
   columns?: InvoiceColumn[];
+  /** A trade sheet's table: columns mirror in Arabic and quantities are grouped (12,000). */
+  trade?: boolean;
 }
 
 export interface TotalsBlock extends BaseBlock {

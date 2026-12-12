@@ -26,6 +26,10 @@ const VISIBLE_WHEN = new Set([
   'hasSignature',
   'hasDiscount',
   'hasOptionalLines',
+  'oneLine',
+  'manyLines',
+  'noStamp',
+  'noLetterhead',
   'lang:ar',
   'lang:en',
 ]);

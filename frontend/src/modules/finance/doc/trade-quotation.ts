@@ -10,11 +10,15 @@ import type { Block, InvoiceDoc } from './types';
  * language (lang:en / lang:ar), so no shared label translation changes.
  * Per-quote values come from fill-in fields ({{field.destination}}…),
  * the first priced line ({{line1.*}}) and the quote's data tokens.
+ * One product prints as rows; several products, or prices to choose from,
+ * print as a table (2026-12-12). An uploaded stamp and signature are printed;
+ * without a stamp its circle is left for the hand stamp.
  */
 const BODY: Block[] = [
   {
     "id": "trade-c-1",
     "type": "container",
+    "visibleWhen": "noLetterhead",
     "layout": "row",
     "gap": 16,
     "style": {
@@ -290,104 +294,261 @@ const BODY: Block[] = [
     "visibleWhen": "lang:ar"
   },
   {
-    "id": "trade-d-16",
-    "type": "details",
-    "layout": "rows",
-    "visibleWhen": "lang:en",
-    "style": {
-      "padding": {
-        "left": 12,
-        "right": 12
-      },
-      "fontSize": 12
-    },
-    "fields": [
+    "id": "trade-c-42",
+    "type": "container",
+    "layout": "stack",
+    "visibleWhen": "oneLine",
+    "children": [
       {
-        "label": "Commodity",
-        "value": "{{line1.description}}"
+        "id": "trade-d-16",
+        "type": "details",
+        "layout": "rows",
+        "visibleWhen": "lang:en",
+        "style": {
+          "padding": {
+            "left": 12,
+            "right": 12
+          },
+          "fontSize": 12
+        },
+        "fields": [
+          {
+            "label": "Commodity",
+            "value": "{{line1.description}}"
+          },
+          {
+            "label": "Origin",
+            "value": "{{field.origin}}"
+          },
+          {
+            "label": "Quantity",
+            "value": "{{line1.quantity}} {{line1.unit}}"
+          },
+          {
+            "label": "Price per unit",
+            "value": "{{line1.unitPrice}} / {{line1.unit}}"
+          },
+          {
+            "label": "Total value",
+            "value": "{{line1.amount}}"
+          },
+          {
+            "label": "Delivery terms",
+            "value": "{{field.delivery_terms}}"
+          },
+          {
+            "label": "Packaging",
+            "value": "{{field.packaging}}"
+          },
+          {
+            "label": "Inspection",
+            "value": "{{field.inspection}}"
+          },
+          {
+            "label": "Certificate of origin",
+            "value": "{{field.certificate_of_origin}}"
+          }
+        ]
       },
       {
-        "label": "Origin",
-        "value": "{{field.origin}}"
-      },
-      {
-        "label": "Quantity",
-        "value": "{{line1.quantity}} {{line1.unit}}"
-      },
-      {
-        "label": "Price per unit",
-        "value": "{{line1.unitPrice}} / {{line1.unit}}"
-      },
-      {
-        "label": "Total value",
-        "value": "{{line1.amount}}"
-      },
-      {
-        "label": "Delivery terms",
-        "value": "{{field.delivery_terms}}"
-      },
-      {
-        "label": "Packaging",
-        "value": "{{field.packaging}}"
-      },
-      {
-        "label": "Inspection",
-        "value": "{{field.inspection}}"
-      },
-      {
-        "label": "Certificate of origin",
-        "value": "{{field.certificate_of_origin}}"
+        "id": "trade-d-17",
+        "type": "details",
+        "layout": "rows",
+        "visibleWhen": "lang:ar",
+        "style": {
+          "padding": {
+            "left": 12,
+            "right": 12
+          },
+          "fontSize": 12
+        },
+        "fields": [
+          {
+            "label": "السلعة",
+            "value": "{{line1.description}}"
+          },
+          {
+            "label": "المنشأ",
+            "value": "{{field.origin}}"
+          },
+          {
+            "label": "الكمية",
+            "value": "{{line1.quantity}} {{line1.unit}}"
+          },
+          {
+            "label": "سعر الوحدة",
+            "value": "{{line1.unitPrice}} / {{line1.unit}}"
+          },
+          {
+            "label": "المبلغ الإجمالي",
+            "value": "{{line1.amount}}"
+          },
+          {
+            "label": "شروط التسليم",
+            "value": "{{field.delivery_terms}}"
+          },
+          {
+            "label": "التعبئة",
+            "value": "{{field.packaging}}"
+          },
+          {
+            "label": "الفحص",
+            "value": "{{field.inspection}}"
+          },
+          {
+            "label": "شهادة المنشأ",
+            "value": "{{field.certificate_of_origin}}"
+          }
+        ]
       }
     ]
   },
   {
-    "id": "trade-d-17",
-    "type": "details",
-    "layout": "rows",
-    "visibleWhen": "lang:ar",
-    "style": {
-      "padding": {
-        "left": 12,
-        "right": 12
-      },
-      "fontSize": 12
-    },
-    "fields": [
+    "id": "trade-c-45",
+    "type": "container",
+    "layout": "stack",
+    "gap": 8,
+    "visibleWhen": "manyLines",
+    "children": [
       {
-        "label": "السلعة",
-        "value": "{{line1.description}}"
+        "id": "trade-l-46",
+        "type": "lineItems",
+        "columns": [
+          {
+            "id": "description",
+            "key": "description",
+            "label": "Description",
+            "visible": true,
+            "width": 38,
+            "align": "left"
+          },
+          {
+            "id": "quantity",
+            "key": "quantity",
+            "label": "Quantity",
+            "visible": true,
+            "width": 14,
+            "align": "right"
+          },
+          {
+            "id": "unit",
+            "key": "unit",
+            "label": "Unit of measure",
+            "visible": true,
+            "width": 12,
+            "align": "left"
+          },
+          {
+            "id": "unitPrice",
+            "key": "unitPrice",
+            "label": "Price per unit",
+            "visible": true,
+            "width": 18,
+            "align": "right"
+          },
+          {
+            "id": "amount",
+            "key": "amount",
+            "label": "Amount",
+            "visible": true,
+            "width": 18,
+            "align": "right"
+          }
+        ],
+        "style": {
+          "fontSize": 12
+        },
+        "trade": true
       },
       {
-        "label": "المنشأ",
-        "value": "{{field.origin}}"
+        "id": "trade-tt-47",
+        "type": "totals",
+        "style": {
+          "fontSize": 12,
+          "padding": {
+            "left": 12,
+            "right": 12
+          },
+          "margin": {
+            "top": 8
+          }
+        }
       },
       {
-        "label": "الكمية",
-        "value": "{{line1.quantity}} {{line1.unit}}"
+        "id": "trade-d-43",
+        "type": "details",
+        "layout": "rows",
+        "visibleWhen": "lang:en",
+        "style": {
+          "padding": {
+            "left": 12,
+            "right": 12
+          },
+          "fontSize": 12,
+          "margin": {
+            "top": 8
+          }
+        },
+        "fields": [
+          {
+            "label": "Origin",
+            "value": "{{field.origin}}"
+          },
+          {
+            "label": "Delivery terms",
+            "value": "{{field.delivery_terms}}"
+          },
+          {
+            "label": "Packaging",
+            "value": "{{field.packaging}}"
+          },
+          {
+            "label": "Inspection",
+            "value": "{{field.inspection}}"
+          },
+          {
+            "label": "Certificate of origin",
+            "value": "{{field.certificate_of_origin}}"
+          }
+        ]
       },
       {
-        "label": "سعر الوحدة",
-        "value": "{{line1.unitPrice}} / {{line1.unit}}"
-      },
-      {
-        "label": "المبلغ الإجمالي",
-        "value": "{{line1.amount}}"
-      },
-      {
-        "label": "شروط التسليم",
-        "value": "{{field.delivery_terms}}"
-      },
-      {
-        "label": "التعبئة",
-        "value": "{{field.packaging}}"
-      },
-      {
-        "label": "الفحص",
-        "value": "{{field.inspection}}"
-      },
-      {
-        "label": "شهادة المنشأ",
-        "value": "{{field.certificate_of_origin}}"
+        "id": "trade-d-44",
+        "type": "details",
+        "layout": "rows",
+        "visibleWhen": "lang:ar",
+        "style": {
+          "padding": {
+            "left": 12,
+            "right": 12
+          },
+          "fontSize": 12,
+          "margin": {
+            "top": 8
+          }
+        },
+        "fields": [
+          {
+            "label": "المنشأ",
+            "value": "{{field.origin}}"
+          },
+          {
+            "label": "شروط التسليم",
+            "value": "{{field.delivery_terms}}"
+          },
+          {
+            "label": "التعبئة",
+            "value": "{{field.packaging}}"
+          },
+          {
+            "label": "الفحص",
+            "value": "{{field.inspection}}"
+          },
+          {
+            "label": "شهادة المنشأ",
+            "value": "{{field.certificate_of_origin}}"
+          }
+        ]
       }
     ]
   },
@@ -622,6 +783,14 @@ const BODY: Block[] = [
             "style": {}
           },
           {
+            "id": "trade-img-48",
+            "type": "image",
+            "binding": "signature",
+            "height": 44,
+            "fit": "contain",
+            "visibleWhen": "hasSignature"
+          },
+          {
             "id": "trade-t-31",
             "type": "text",
             "content": "Authorized signature",
@@ -674,6 +843,14 @@ const BODY: Block[] = [
             "type": "text",
             "content": "{{owner.title}}",
             "style": {}
+          },
+          {
+            "id": "trade-img-49",
+            "type": "image",
+            "binding": "signature",
+            "height": 44,
+            "fit": "contain",
+            "visibleWhen": "hasSignature"
           },
           {
             "id": "trade-t-36",
@@ -747,7 +924,19 @@ const BODY: Block[] = [
             },
             "visibleWhen": "lang:ar"
           }
-        ]
+        ],
+        "visibleWhen": "noStamp"
+      },
+      {
+        "id": "trade-img-50",
+        "type": "image",
+        "binding": "stamp",
+        "height": 110,
+        "fit": "contain",
+        "visibleWhen": "hasStamp",
+        "style": {
+          "align": "right"
+        }
       }
     ]
   }

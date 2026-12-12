@@ -4,7 +4,7 @@ import { getCurrentLocale } from '@/lib/locale';
 import { localizeStatus } from './strings';
 import { displayName } from '@/lib/display-name';
 import type { RichNode } from './types';
-import { countedLines, optionalTotal } from './quote-lines';
+import { countedLines, isPriceList, optionalTotal } from './quote-lines';
 import { discountTotals } from '@/lib/discount';
 
 /** Record data beyond the invoice shape, keyed by final token name (spec 2026-11-19 §4.3). */
@@ -218,8 +218,12 @@ function firstLineToken(key: string, ctx: DocDataContext): string {
   }
 }
 
+/** Sums a price list does not have; a printed 0 would read as a free offer. */
+const SUM_TOKENS = new Set(['invoice.subtotal', 'invoice.tax', 'invoice.total', 'doc.total', 'doc.discount', 'doc.optionalTotal']);
+
 export function resolveToken(token: string, ctx: DocDataContext): string {
   const { invoice, client, company } = ctx;
+  if (SUM_TOKENS.has(token.trim()) && isPriceList(invoice.lineItems || [])) return '';
   switch (token.trim()) {
     case 'document.number':
     case 'invoice.number': return invoice.invoiceNumber || '';

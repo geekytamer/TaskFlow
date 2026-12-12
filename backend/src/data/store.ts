@@ -436,6 +436,11 @@ type CreatePurchaseRequisitionInput = {
 const NOT_ARCHIVED = "(projectId IS NULL OR projectId = '' OR projectId NOT IN (SELECT id FROM projects WHERE status = 'Archived'))";
 /** A quotation line that counts toward the price: not a section heading, not optional. */
 const isCountedLine = (item: { lineType?: string; optional?: boolean }) => item.lineType !== 'section' && !item.optional;
+/** A quote of prices to choose from (owner 2026-12-12): every priced line is optional, so it has no total. */
+export const isPriceList = (items: Array<{ lineType?: string; optional?: boolean }>) => {
+  const priced = items.filter((item) => item.lineType !== 'section');
+  return priced.length > 0 && priced.every((item) => item.optional);
+};
 type CreateExpenseInput = {
   companyId: string;
   expenseDate?: Date | string;
@@ -17434,7 +17439,7 @@ export class DataStore {
     language?: DocumentLanguage | null; ownerUserId?: string;
   }): Quotation {
     const items = this.normalizeQuotationItems(input.items);
-    if (!items.some(isCountedLine)) throw new Error('A quotation needs at least one priced line.');
+    if (!items.some((item) => item.lineType !== 'section')) throw new Error('A quotation needs at least one priced line.');
     const issueDate = new Date(input.issueDate);
     const validUntil = new Date(input.validUntil);
     this.assertQuotationDates(issueDate, validUntil);
@@ -17521,7 +17526,7 @@ export class DataStore {
     }
     if (!touchesOffer) return this.getQuotationById(id);
     const items = updates.items !== undefined ? this.normalizeQuotationItems(updates.items) : existing.items;
-    if (!items.some(isCountedLine)) throw new Error('A quotation needs at least one priced line.');
+    if (!items.some((item) => item.lineType !== 'section')) throw new Error('A quotation needs at least one priced line.');
     const issueDate = updates.issueDate !== undefined ? new Date(updates.issueDate) : existing.issueDate;
     const validUntil = updates.validUntil !== undefined ? new Date(updates.validUntil) : existing.validUntil;
     this.assertQuotationDates(issueDate, validUntil);
@@ -17608,13 +17613,28 @@ export class DataStore {
     ).run({ id, salesOrderId: link.salesOrderId ?? null, invoiceId: link.invoiceId ?? null, now: new Date().toISOString() });
   }
 
-  /** The lines a quote sells: no section rows; optional lines only when ticked (by index), then as normal lines. */
-  quoteSaleLines(quote: Quotation, includeOptional: number[] = []) {
+  /**
+   * The lines a quote sells: no section rows; optional lines only when ticked
+   * (by index), then as normal lines. A price list also takes how much of each
+   * line the client wants; its fixed discounts grow with the quantity, so the
+   * price per unit stays the one quoted.
+   */
+  quoteSaleLines(quote: Quotation, includeOptional: number[] = [], quantities: Record<number, number> = {}) {
     const ticked = new Set(includeOptional);
+    const priceList = isPriceList(quote.items);
+    if (Object.keys(quantities).length && !priceList) throw new Error('Quantities can only be chosen on a price list quote.');
+    if (priceList && !ticked.size) throw new Error('Choose at least one line the client took.');
     for (const index of ticked) {
       if (!quote.items[index]?.optional) throw new Error(`Line ${index + 1} is not an optional line.`);
     }
     const items = quote.items
+      .map((item, index) => {
+        const quantity = quantities[index];
+        if (quantity === undefined || quantity === item.quantity) return item;
+        const discount = item.discountType === 'amount' && item.discount ? item.discount * (quantity / item.quantity) : item.discount;
+        const [line] = this.normalizeSalesOrderItems([{ ...item, quantity, discount, lineTotal: undefined }]);
+        return { ...item, ...line };
+      })
       .filter((item, index) => item.lineType !== 'section' && (!item.optional || ticked.has(index)))
       .map(({ lineType: _l, optional: _o, details: _d, ...line }) => line);
     return { items, totals: this.quotationTotals(items, quote.taxRate) };
