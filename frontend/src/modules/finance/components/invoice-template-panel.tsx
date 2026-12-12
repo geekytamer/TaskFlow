@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { Check, Copy, Eye, Pencil, PlusCircle, Trash2 } from 'lucide-react';
+import { Check, Copy, Pencil, PlusCircle, Trash2 } from 'lucide-react';
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog';
@@ -36,16 +36,15 @@ import {
 } from '@/services/financeService';
 import type { InvoiceTemplateInput, LibraryTemplate, TemplateLibrary } from '@/services/financeService';
 import { issuerChoices, pickTemplate } from '@/lib/template-library';
-import type { InvoiceTemplate, InvoiceTemplateLayout, InvoiceColumn, InvoiceColumnAlign, InvoiceBankAccount, InvoiceSectionKey, Invoice, Client, TemplateDocumentType } from '../types';
+import type { InvoiceTemplate, InvoiceTemplateLayout, InvoiceColumn, InvoiceColumnAlign, InvoiceBankAccount, InvoiceSectionKey, TemplateDocumentType } from '../types';
 import { invoiceSections } from '../types';
-import type { Company } from '@/modules/companies/types';
-import { InvoiceDocument } from './invoice-document';
 import { InvoiceDesigner } from './invoice-designer';
 import { letterheadRoom, readTemplateAsset, type TemplateAsset } from './template-assets';
 import { TemplateEditor, type TemplateDraft } from './template-editor';
 import { TemplateSheetPreview } from './template-sheet-preview';
-import { easyChoicesOf, isEasyType, refreshEasyDoc } from '../doc/easy-doc';
+import { easyChoicesOf, refreshEasyDoc } from '../doc/easy-doc';
 import { isSheetDoc, openDoc, starterDoc } from '../doc/edit-doc';
+import { sheetStarters } from '../doc/sheet-starters';
 import { useCompanyCurrency } from '@/lib/currency';
 import { ArrowUp, ArrowDown } from 'lucide-react';
 
@@ -220,39 +219,6 @@ function AssetUploadField({
   );
 }
 
-const samplePreviewLines = [
-  { itemType: 'Manual' as const, sku: 'SKU-001', description: 'Project implementation', quantity: 1, unitPrice: 1200, amount: 1200 },
-  { itemType: 'Manual' as const, sku: 'SKU-002', description: 'Support retainer', quantity: 2, unitPrice: 250, amount: 500 },
-  { itemType: 'Manual' as const, sku: 'SKU-003', description: 'On-site consultation', quantity: 3, unitPrice: 150, amount: 450 },
-];
-
-function InvoiceTemplatePreview({ template }: { template: InvoiceTemplateInput }) {
-  const { language } = useI18n();
-  const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
-  const now = new Date();
-  const previewInvoice = {
-    id: 'preview', invoiceNumber: 'INV-0042', companyId: 'preview', clientId: 'preview',
-    issueDate: now, dueDate: new Date(now.getTime() + 30 * 86400000),
-    lineItems: samplePreviewLines, total: 2257.5, status: 'Draft' as const, currency: 'USD', taxRate: 5,
-  } as unknown as Invoice;
-  const previewClient = { id: 'preview', name: 'Acme Trading LLC', address: 'Muscat Business District\nSultanate of Oman', email: 'accounts@acme.example' } as unknown as Client;
-  const previewCompany = { id: 'preview', name: 'Your Company', address: 'Company address line\nCity, Country' } as unknown as Company;
-  const previewTemplate = { ...template, id: 'preview', companyId: 'preview', createdAt: now, updatedAt: now } as unknown as InvoiceTemplate;
-  return (
-    <div className="space-y-3">
-      <div className="flex items-center gap-2">
-        <Eye className="h-4 w-4 text-muted-foreground" />
-        <h3 className="font-semibold">{tr('Preview', 'معاينة')}</h3>
-      </div>
-      <div className="overflow-x-auto rounded-lg border bg-muted/30 p-4">
-        <div className="mx-auto w-[760px] max-w-full origin-top">
-          <InvoiceDocument invoice={previewInvoice} client={previewClient} company={previewCompany} template={previewTemplate} />
-        </div>
-      </div>
-    </div>
-  );
-}
-
 export function InvoiceTemplatePanel({
   docType = 'invoice',
   onChanged,
@@ -320,7 +286,9 @@ export function InvoiceTemplatePanel({
   const [designing, setDesigning] = React.useState(false);
   /** The template open on the sheet editor. */
   const [editing, setEditing] = React.useState<{ start: TemplateDraft; isNew: boolean } | null>(null);
-  const easyType = isEasyType(docType);
+  /** Choosing what a new template starts from, when there is more than one ready sheet. */
+  const [choosing, setChoosing] = React.useState(false);
+  const starters = sheetStarters(docType);
   const { currencyCode } = useCompanyCurrency();
   const [saving, setSaving] = React.useState(false);
 
@@ -395,21 +363,25 @@ export function InvoiceTemplatePanel({
     setForm(toForm(template));
   };
 
-  const startNewTemplate = async () => {
+  const newTemplate = () => { if (starters.length > 1) setChoosing(true); else void startNewTemplate(); };
+  const startNewTemplate = async (starter = starters[0]) => {
+    setChoosing(false);
     const issuer = defaultIssuer();
     setSelectedTemplateId(undefined);
     setIssuerId(issuer);
-    if (!easyType) {
-      setForm({ ...newTemplateForm, name: `Template ${templates.length + 1}` });
-      return;
-    }
     // The company's papers are the same on every template: start from the ones it already uploaded.
-    const own = templates.filter((t) => t.companyId === issuer);
+    let own = templates.filter((t) => t.companyId === issuer);
+    if (!own.length && docType !== 'invoice' && selectedCompany) {
+      // The first of its kind: the papers are with the company's invoices. A certificate lies sideways, off the letterhead.
+      const invoices = await getTemplateLibrary(selectedCompany.id, 'invoice').catch(() => undefined);
+      own = (invoices?.templates ?? []).filter((t) => t.companyId === issuer)
+        .map((t) => (docType === 'certificate' && t.letterheadImageUrl ? { ...t, letterheadImageUrl: '', doc: undefined } : t));
+    }
     const last = own.find((t) => t.letterheadImageUrl) ?? own.find((t) => t.isDefault) ?? own[0];
     const from = last ? toForm(last) : undefined;
     const start: InvoiceTemplateInput = {
       ...newTemplateForm,
-      name: `${documentTypeLabel} ${templates.length + 1}`,
+      name: starters.length > 1 ? tr(starter.name.en, starter.name.ar) : `${documentTypeLabel} ${templates.length + 1}`,
       isDefault: templates.length === 0,
       primaryColor: brandColour ?? newTemplateForm.primaryColor,
       accentColor: brandColour ?? newTemplateForm.primaryColor,
@@ -419,7 +391,7 @@ export function InvoiceTemplatePanel({
         primaryColor: from.primaryColor, accentColor: from.primaryColor,
       } : {}),
     };
-    const doc = starterDoc(docType, start);
+    const doc = starterDoc(docType, start, language === 'ar' ? 'ar' : 'en', starter?.key);
     // The text keeps where the last template had it, or inside the empty part of the letterhead.
     const margin = last && (isSheetDoc(last.doc) || easyChoicesOf(last.doc))
       ? openDoc(toForm(last)).page.margin
@@ -966,7 +938,7 @@ export function InvoiceTemplatePanel({
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-[280px_minmax(0,1fr)]">
       <div className="space-y-3">
-        <Button type="button" className="w-full justify-start" onClick={() => void startNewTemplate()} disabled={issuers.length === 0}>
+        <Button type="button" className="w-full justify-start" onClick={newTemplate} disabled={issuers.length === 0}>
           <PlusCircle className="me-2 h-4 w-4" />
           {tr('New Template', 'قالب جديد')}
         </Button>
@@ -995,7 +967,6 @@ export function InvoiceTemplatePanel({
                 </div>
               )}
               <div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
-                {!easyType && <span>{layoutLabel(template.layout)}</span>}
                 <span
                   className="h-3 w-3 rounded-full border"
                   style={{ backgroundColor: template.primaryColor }}
@@ -1023,15 +994,10 @@ export function InvoiceTemplatePanel({
               : tr(`New ${documentTypeLabel} Template`, `قالب ${documentTypeLabel} جديد`)}
           </CardTitle>
           <div className="flex gap-2">
-            {easyType && selectedTemplateId && !readOnly && (
+            {selectedTemplateId && !readOnly && (
               <Button type="button" size="sm" onClick={() => setEditing({ start: { form, doc: openDoc({ ...form, docType } as never) }, isNew: false })}>
                 <Pencil className="me-2 h-4 w-4" />
                 {tr('Edit', 'تعديل')}
-              </Button>
-            )}
-            {!easyType && selectedTemplateId && !readOnly && (
-              <Button type="button" variant="secondary" size="sm" onClick={() => setDesigning(true)}>
-                {tr('Design visually', 'تصميم مرئي')}
               </Button>
             )}
             {selectedTemplateId && (
@@ -1058,17 +1024,11 @@ export function InvoiceTemplatePanel({
                 {tr('Delete', 'حذف')}
               </Button>
             )}
-            {!easyType && (
-            <Button type="button" size="sm" onClick={() => void handleSave()} disabled={saving || readOnly}>
-              <Check className="me-2 h-4 w-4" />
-              {tr('Save', 'حفظ')}
-            </Button>
-            )}
           </div>
         </CardHeader>
         <CardContent className="space-y-5">
           {issuerPicker}
-          {easyType ? (selectedTemplate ? (
+          {selectedTemplate ? (
             <>
               <TemplateSheetPreview template={{ ...refreshEasyDoc({ ...form, docType } as unknown as InvoiceTemplate), id: selectedTemplate.id }} company={issuingCompany} currency={currencyCode} />
               {!readOnly && (
@@ -1088,16 +1048,28 @@ export function InvoiceTemplatePanel({
           ) : !loading && (
             <div className="flex flex-col items-center gap-3 py-10 text-center text-sm text-muted-foreground">
               {tr('No template yet. Start from a ready sheet and write on it.', 'ما فيه قالب بعد. ابدأ بنموذج جاهز واكتب عليه مباشرة.')}
-              <Button type="button" onClick={() => void startNewTemplate()} disabled={issuers.length === 0}><PlusCircle className="me-2 h-4 w-4" />{tr('New template', 'قالب جديد')}</Button>
+              <Button type="button" onClick={newTemplate} disabled={issuers.length === 0}><PlusCircle className="me-2 h-4 w-4" />{tr('New template', 'قالب جديد')}</Button>
             </div>
-          )) : (
-            <>
-              {settings}
-              <InvoiceTemplatePreview template={form} />
-            </>
           )}
         </CardContent>
       </Card>
+
+      <Dialog open={choosing} onOpenChange={setChoosing}>
+        <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>{tr('What do you start from?', 'من أي نموذج تبدأ؟')}</DialogTitle>
+            <DialogDescription>{tr('Each one opens on the sheet, where you change any word or piece.', 'كل نموذج ينفتح على الورقة، وتغيّر فيه أي كلمة أو جزء.')}</DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {starters.map((starter) => (
+              <button key={starter.key} type="button" onClick={() => void startNewTemplate(starter)} className="rounded-lg border p-3 text-start transition-transform duration-150 ease-out hover:bg-muted active:scale-[.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                <span className="block font-medium">{tr(starter.name.en, starter.name.ar)}</span>
+                <span className="block text-sm text-muted-foreground">{tr(starter.description.en, starter.description.ar)}</span>
+              </button>
+            ))}
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={copying !== null} onOpenChange={(open) => { if (!open) setCopying(null); }}>
         <DialogContent>

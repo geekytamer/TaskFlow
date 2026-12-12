@@ -22,7 +22,8 @@ import { sampleDocument } from '../doc/sample-document';
 import { docStrings, localizeLabel } from '../doc/strings';
 import { templateFields, tokenName } from '../doc/tokens';
 import type { Block, DocLanguage, InvoiceDoc } from '../doc/types';
-import { A4_WIDTH_PX, useSheetZoom } from '../doc/use-sheet-zoom';
+import { sheetWidthPx, useSheetZoom } from '../doc/use-sheet-zoom';
+import { isWrittenKind } from '../doc/written-kinds';
 import { applyWords, getText, hasWord, textPaths, writeText } from '../doc/words';
 import { letterheadRoom, readSheetPicture, readTemplateAsset, type TemplateAsset } from './template-assets';
 import { AddPanel, LookPanel, PaperPanel } from './template-editor-panel';
@@ -114,7 +115,10 @@ export function TemplateEditor({ start, docType, company, currency, saving, isNe
   }, tag), [change]);
   const changeForm = (patch: Partial<InvoiceTemplateInput>, tag?: string) => change((d) => ({ ...d, form: { ...d.form, ...patch } }), tag);
 
-  const [sheet, setSheet] = React.useState<DocLanguage>(ar ? 'ar' : 'en');
+  const byHand = isWrittenKind(docType);
+  const [chosen, setChosen] = React.useState<DocLanguage>(ar ? 'ar' : 'en');
+  // A document written by hand is in one language, kept with the template.
+  const sheet: DocLanguage = byHand && doc.direction ? (doc.direction === 'rtl' ? 'ar' : 'en') : chosen;
   const [tab, setTab] = React.useState<Tab>('look');
   /** On a phone the options cover half the screen, so they open on demand. */
   const [open, setOpen] = React.useState(false);
@@ -134,7 +138,8 @@ export function TemplateEditor({ start, docType, company, currency, saving, isNe
   const tools = React.useRef<HTMLDivElement>(null);
   const picture = React.useRef<HTMLInputElement>(null);
   const pictureFor = React.useRef<string | null>(null);
-  const { frame, zoom: fit } = useSheetZoom();
+  const width = sheetWidthPx(doc.page);
+  const { frame, zoom: fit } = useSheetZoom(width);
   const zoom = near ? Math.max(fit, 0.95) : fit;
 
   const block = findBlock(doc.body, selected);
@@ -163,7 +168,13 @@ export function TemplateEditor({ start, docType, company, currency, saving, isNe
   }
 
   const step = (go: () => void) => { go(); caret.current = {}; setReread((n) => n + 1); };
-  const switchSheet = (next: DocLanguage) => { setSheet(next); caret.current = {}; };
+  const switchSheet = (next: DocLanguage) => {
+    setChosen(next);
+    if (byHand && next !== sheet) changeDoc((d) => ({ ...d, direction: next === 'ar' ? 'rtl' : 'ltr' }));
+    caret.current = {};
+  };
+  /** An older design without a language takes the one it was written in. */
+  const ready = (): TemplateDraft => (byHand && !doc.direction ? { ...draft, doc: { ...doc, direction: sheet === 'ar' ? 'rtl' : 'ltr' } } : draft);
 
   // A piece taken away (or undone) is no longer selected.
   React.useEffect(() => {
@@ -485,7 +496,7 @@ export function TemplateEditor({ start, docType, company, currency, saving, isNe
       change={changeDoc}
       onSelect={pick}
       onToken={insertToken}
-      onNewField={docType === 'quote' ? newField : undefined}
+      onNewField={docType === 'quote' || byHand ? newField : undefined}
       onUpload={choosePicture}
       onPaper={() => { setTab('paper'); setOpen(true); }}
       onWrite={(id, path) => write(id, path)}
@@ -510,12 +521,12 @@ export function TemplateEditor({ start, docType, company, currency, saving, isNe
           <Button type="button" variant="ghost" size="icon" className="h-10 w-10" disabled={!canRedo} onClick={() => step(redo)} aria-label={tr('Redo', 'إعادة')} title={tr('Redo', 'إعادة')}><Redo2 className="h-5 w-5 rtl:-scale-x-100" /></Button>
         </div>
         <span className="hidden flex-1 md:block" />
-        {!preview && <div role="group" aria-label={tr('Language of the sheet', 'لغة الورقة')} className="flex h-10 items-center rounded-lg bg-muted p-1">{langButton('ar', 'عربي')}{langButton('en', 'English')}</div>}
+        {!preview && <div role="group" aria-label={byHand ? tr('Language of the document', 'لغة المستند') : tr('Language of the sheet', 'لغة الورقة')} className="flex h-10 items-center rounded-lg bg-muted p-1">{langButton('ar', 'عربي')}{langButton('en', 'English')}</div>}
         <Button type="button" variant={preview ? 'default' : 'outline'} className="h-10" aria-pressed={preview} onClick={() => { pick(null); setPreview((v) => !v); }}>
           {preview ? <Pencil className="h-4 w-4 md:me-2" /> : <Eye className="h-4 w-4 md:me-2" />}
           <span className="sr-only md:not-sr-only">{preview ? tr('Back to editing', 'رجوع للتعديل') : tr('See it with client data', 'شوفها ببيانات عميل')}</span>
         </Button>
-        <Button type="button" className="ms-auto h-10 md:ms-0" onClick={() => onSave(draft)} disabled={saving || !form.name.trim() || !dirty}><Check className="me-2 h-4 w-4" />{saving ? tr('Saving…', 'جارٍ الحفظ…') : tr('Save', 'حفظ')}</Button>
+        <Button type="button" className="ms-auto h-10 md:ms-0" onClick={() => onSave(ready())} disabled={saving || !form.name.trim() || !dirty}><Check className="me-2 h-4 w-4" />{saving ? tr('Saving…', 'جارٍ الحفظ…') : tr('Save', 'حفظ')}</Button>
       </header>
       {phone && toolbar && <div className="overflow-x-auto bg-slate-900 px-1.5 py-1">{toolbar}</div>}
 
@@ -562,6 +573,7 @@ export function TemplateEditor({ start, docType, company, currency, saving, isNe
                     form: { ...d.form, letterheadImageUrl: '', letterheadPdfUrl: '' },
                     doc: { ...d.doc, page: { ...d.doc.page, margin: { top: 15, right: 15, bottom: 15, left: 15 } } },
                   }))}
+                  onTurn={byHand ? (orientation) => changeDoc((d) => ({ ...d, page: { ...d.page, orientation } })) : undefined}
                   onSpace={(margin) => changeDoc((d) => ({ ...d, page: { ...d.page, margin: { ...d.page.margin, ...margin } } }), 'space')}
                   onUpload={(field, file) => void upload(field, file)}
                 />
@@ -575,7 +587,7 @@ export function TemplateEditor({ start, docType, company, currency, saving, isNe
                 {phone && <button type="button" className="inline-flex h-8 items-center gap-1 rounded-md border bg-background px-2 text-xs" onClick={(event) => { event.stopPropagation(); setNear((v) => !v); }}>{near ? <ZoomOut className="h-3.5 w-3.5" /> : <ZoomIn className="h-3.5 w-3.5" />}{near ? tr('Whole sheet', 'الورقة كاملة') : tr('Closer', 'أقرب')}</button>}
               </div>
               <SheetNames.Provider value={nameOf}>
-                <div dir={sheet === 'ar' ? 'rtl' : 'ltr'} style={{ zoom, width: A4_WIDTH_PX, marginInline: 'auto' }} data-sheet>
+                <div dir={sheet === 'ar' ? 'rtl' : 'ltr'} style={{ zoom, width, marginInline: 'auto' }} data-sheet>
                   <DocRenderer
                     doc={doc}
                     editor={sheetEditor}

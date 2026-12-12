@@ -16,7 +16,7 @@ import { applyWords, getText, textPaths, writeText } from './words';
 import type { Block, DetailsBlock, DocLanguage, InvoiceDoc, LineItemsBlock } from './types';
 
 const server = createRequire(import.meta.url)('../../../../../backend/src/invoice-doc.ts') as { validateInvoiceDoc: (doc: unknown) => string[] };
-const KINDS = ['quote', 'invoice', 'delivery'] as const;
+const KINDS = ['quote', 'invoice', 'delivery', 'bill'] as const;
 
 async function print(doc: unknown, docType: string, language: DocLanguage = 'en', template: object = {}) {
   (globalThis as { React?: typeof React }).React = React;

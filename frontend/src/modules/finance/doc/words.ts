@@ -1,5 +1,5 @@
 import type { Block, DocLanguage, InvoiceDoc } from './types';
-import { docStrings, localizeLabel } from './strings';
+import { docStrings, localizeLabel, type DocStrings } from './strings';
 
 /**
  * The wording of a design, one language at a time.
@@ -148,4 +148,43 @@ export function writeText(doc: InvoiceDoc, id: string, path: string, language: D
   const words = Object.keys(mine).length ? { ...others, [language]: mine } : others;
   const { words: _words, ...rest } = doc;
   return Object.keys(words).length ? { ...rest, body, words } : { ...rest, body };
+}
+
+/**
+ * Standard labels typed into a design ("Bill To", "Due date", "QUOTATION") read
+ * in the document's language, with quote wording on a quotation. Text a person
+ * wrote themselves, and every {{token}}, is left alone.
+ */
+export function localizeDocLabels(blocks: Block[], s: DocStrings, quote: boolean): Block[] {
+  const L = (text: string) => localizeLabel(text, s, { quote });
+  return blocks.map((block): Block => {
+    switch (block.type) {
+      case 'container':
+        return { ...block, children: localizeDocLabels(block.children, s, quote) };
+      case 'heading':
+      case 'text':
+        return { ...block, content: L(block.content) };
+      case 'details':
+        return { ...block, title: block.title ? L(block.title) : block.title, fields: block.fields.map((f) => ({ ...f, label: f.label ? L(f.label) : f.label })) };
+      case 'lineItems':
+        return block.columns ? { ...block, columns: block.columns.map((c) => ({ ...c, label: L(c.label) })) } : block;
+      case 'payment':
+        return block.title ? { ...block, title: L(block.title) } : block;
+      default:
+        return block;
+    }
+  });
+}
+
+/** Was this design made on the sheet (it has a look, or wording of its own for a language)? */
+export const madeOnSheet = (doc: unknown): boolean => {
+  const d = doc as Partial<InvoiceDoc> | undefined;
+  return Boolean(d && typeof d === 'object' && !d.easy && (d.look || d.words));
+};
+
+/** A design made on the sheet with the wording of one language in its pieces; any other design as it is. */
+export function inLanguage(doc: InvoiceDoc, language: DocLanguage, quote = false): InvoiceDoc {
+  if (!madeOnSheet(doc)) return doc;
+  const { words, ...rest } = doc;
+  return { ...rest, body: applyWords(localizeDocLabels(doc.body, docStrings(language), quote), words, language) };
 }

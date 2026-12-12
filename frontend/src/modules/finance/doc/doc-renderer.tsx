@@ -27,7 +27,7 @@ import { resolveToken, resolveTokens, type DocDataContext, type DocExtras } from
 import { RichNodeView } from './rich-text';
 import { BODY_KEY, withWrittenBody } from '@/modules/documents/written-body';
 import { applyLook, hasEdge } from './looks';
-import { applyWords, hasWord } from './words';
+import { applyWords, hasWord, localizeDocLabels } from './words';
 import { docStrings, isRtlLocale, localizeLabel, type DocStrings } from './strings';
 import { discountTotals } from '@/lib/discount';
 import { countedLines, isOneLine, isPriceList, itemNumbers, optionalTotal } from './quote-lines';
@@ -83,31 +83,7 @@ interface DocRendererProps {
   content?: Record<string, RichNode | string>;
 }
 
-/**
- * Standard labels typed into a design ("Bill To", "Due date", "QUOTATION") read
- * in the document's language, with quote wording on a quotation. Text a person
- * wrote themselves, and every {{token}}, is left alone.
- */
-export function localizeDocLabels(blocks: Block[], s: DocStrings, quote: boolean): Block[] {
-  const L = (text: string) => localizeLabel(text, s, { quote });
-  return blocks.map((block): Block => {
-    switch (block.type) {
-      case 'container':
-        return { ...block, children: localizeDocLabels(block.children, s, quote) };
-      case 'heading':
-      case 'text':
-        return { ...block, content: L(block.content) };
-      case 'details':
-        return { ...block, title: block.title ? L(block.title) : block.title, fields: block.fields.map((f) => ({ ...f, label: f.label ? L(f.label) : f.label })) };
-      case 'lineItems':
-        return block.columns ? { ...block, columns: block.columns.map((c) => ({ ...c, label: L(c.label) })) } : block;
-      case 'payment':
-        return block.title ? { ...block, title: L(block.title) } : block;
-      default:
-        return block;
-    }
-  });
-}
+export { localizeDocLabels };
 
 function px(n?: number) { return n === undefined ? undefined : `${n}px`; }
 
@@ -1011,8 +987,12 @@ function PaymentView({ block, theme, template, style, s, words }: { block: Payme
 
 /** A name over a line for each person who signs; the company's own signature and stamp go on the first. */
 function SignersView({ block, template, style, words }: { block: SignatureBlock; template?: InvoiceTemplate; style: React.CSSProperties; words: (path: string, value: string) => React.ReactNode }) {
+  // One signer may take part of the line, at its start, middle or end; with more they share all of it.
+  const { width, ...rest } = style;
+  const place: React.CSSProperties = block.who!.length > 1 || !width ? {}
+    : { width, ...(rest.textAlign === 'center' ? { marginLeft: 'auto', marginRight: 'auto' } : rest.textAlign === 'right' ? { marginLeft: 'auto' } : rest.textAlign === 'left' ? { marginRight: 'auto' } : {}) };
   return (
-    <div style={{ display: 'flex', gap: 48, breakInside: 'avoid', ...style }}>
+    <div style={{ display: 'flex', gap: 48, breakInside: 'avoid', ...rest, ...place }}>
       {block.who!.map((who, i) => (
         <div key={i} style={{ flex: 1, minWidth: 0, fontSize: 13 }}>
           <div style={{ color: '#475569' }}>{words(`who.${i}`, who)}</div>

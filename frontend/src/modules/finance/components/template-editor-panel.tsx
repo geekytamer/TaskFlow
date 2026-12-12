@@ -19,6 +19,7 @@ import { pieceKinds, type PieceKind } from '../doc/edit-doc';
 import { DOC_LOOKS } from '../doc/looks';
 import type { DocLook, InvoiceDoc } from '../doc/types';
 import type { InvoiceBankAccount, TemplateDocumentType } from '../types';
+import { isWrittenKind } from '../doc/written-kinds';
 import type { TemplateAsset } from './template-assets';
 
 const useTr = () => {
@@ -114,7 +115,7 @@ export function AddPanel({ doc, docType, onAdd }: { doc: InvoiceDoc; docType: Te
         const [Icon, en, ar] = PIECES[kind];
         return (
           <button key={kind} type="button" onClick={() => onAdd(kind)} className="flex min-h-11 items-center gap-2 rounded-lg border px-2.5 py-1.5 text-start text-[13px] transition-transform duration-150 ease-out hover:bg-muted active:scale-[.97]">
-            <Icon className="h-4 w-4 shrink-0 text-primary" />{tr(en, ar)}
+            <Icon className="h-4 w-4 shrink-0 text-primary" />{kind === 'notes' && isWrittenKind(docType) ? tr('The text', 'نص المستند') : tr(en, ar)}
           </button>
         );
       })}
@@ -164,7 +165,7 @@ export function FilePick({ label, value, accept, busy, onPick, onClear, big }: {
   );
 }
 
-export function PaperPanel({ form, doc, docType, reading, header, onForm, onNoLetterhead, onSpace, onUpload }: {
+export function PaperPanel({ form, doc, docType, reading, header, onForm, onNoLetterhead, onSpace, onTurn, onUpload }: {
   form: InvoiceTemplateInput;
   doc: InvoiceDoc;
   docType: TemplateDocumentType;
@@ -176,6 +177,8 @@ export function PaperPanel({ form, doc, docType, reading, header, onForm, onNoLe
   /** Take the letterhead away, with the room left for it. */
   onNoLetterhead: () => void;
   onSpace: (patch: Partial<InvoiceDoc['page']['margin']>) => void;
+  /** Turn the paper, where the document allows it. */
+  onTurn?: (orientation: InvoiceDoc['page']['orientation']) => void;
   onUpload: (field: TemplateAsset, file: File) => void;
 }) {
   const tr = useTr();
@@ -200,6 +203,15 @@ export function PaperPanel({ form, doc, docType, reading, header, onForm, onNoLe
             <FilePick label={tr('Upload the logo', 'ارفع الشعار')} value={form.logoUrl} accept="image/*" busy={reading === 'logoUrl'} onPick={(f) => onUpload('logoUrl', f)} onClear={() => onForm({ logoUrl: '' })} />
           </>
         )}
+        {onTurn && (
+          <div role="group" aria-label={tr('Paper', 'اتجاه الورقة')} className="grid grid-cols-2 gap-2">
+            {([['portrait', tr('Upright', 'طولية')], ['landscape', tr('Sideways', 'عرضية')]] as const).map(([value, label]) => (
+              <button key={value} type="button" aria-pressed={doc.page.orientation === value} onClick={() => onTurn(value)} className={cn('flex min-h-11 items-center justify-center gap-2 rounded-lg border text-[13px] transition-transform duration-150 ease-out active:scale-[.97]', doc.page.orientation === value ? 'border-primary bg-primary/10 font-semibold ring-1 ring-primary' : 'hover:bg-muted')}>
+                <span aria-hidden="true" className={cn('rounded-sm border-2 border-current', value === 'portrait' ? 'h-5 w-3.5' : 'h-3.5 w-5')} />{label}
+              </button>
+            ))}
+          </div>
+        )}
         {spaces.map(([key, label, value, max]) => (
           <div key={key} className="space-y-2">
             <div className="flex justify-between text-xs"><span>{label}</span><span dir="ltr">{value} mm</span></div>
@@ -214,7 +226,7 @@ export function PaperPanel({ form, doc, docType, reading, header, onForm, onNoLe
           <FilePick label={tr('Upload the signature', 'ارفع التوقيع')} value={form.signatureUrl} accept="image/*" busy={reading === 'signatureUrl'} onPick={(f) => onUpload('signatureUrl', f)} onClear={() => onForm({ signatureUrl: '' })} />
         </div>
       </section>
-      {docType === 'invoice' && (
+      {(docType === 'invoice' || docType === 'statement') && (
         <section className="space-y-3">
           <Title>{tr('How the client pays', 'كيف يدفع العميل')}</Title>
           <Textarea dir="auto" rows={2} aria-label={tr('Payment instructions', 'تعليمات الدفع')} placeholder={tr('Payment instructions', 'تعليمات الدفع')} value={form.paymentInstructions || ''} onChange={(e) => onForm({ paymentInstructions: e.target.value }, 'pay')} />

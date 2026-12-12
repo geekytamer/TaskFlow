@@ -60,6 +60,9 @@ function swapHeadings(doc: unknown, from: TemplateDocumentType, to: TemplateDocu
     }
   };
   walk((doc as { body?: unknown }).body);
+  // The title may have wording of its own for a language.
+  const { words } = doc as Partial<InvoiceDoc>;
+  if (words) (doc as InvoiceDoc).words = Object.fromEntries(Object.entries(words).map(([language, texts]) => [language, Object.fromEntries(Object.entries(texts ?? {}).map(([key, text]) => [key, swap(text)]))]));
   return doc;
 }
 

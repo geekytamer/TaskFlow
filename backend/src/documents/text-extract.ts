@@ -172,12 +172,12 @@ function writtenBody(raw: string | undefined): WrittenNode | null {
   }
 }
 
-/** The longest run of top-level heading/text blocks: what the written body replaces. */
+/** The longest run of top-level heading/text blocks: what the written body replaces. A marked title stays. */
 function wordingRange(blocks: Array<Record<string, unknown>>): { start: number; end: number } | null {
   let best: { start: number; end: number } | null = null;
   let start = -1;
   blocks.forEach((block, index) => {
-    if (block?.type === 'heading' || block?.type === 'text') {
+    if ((block?.type === 'heading' && block.role !== 'title') || block?.type === 'text') {
       if (start < 0) start = index;
       if (!best || index + 1 - start > best.end - best.start) best = { start, end: index + 1 };
     } else {
@@ -199,6 +199,24 @@ function writtenText(body: WrittenNode, fill: (token: string) => string): string
   return walk(body).replace(/\n{3,}/g, '\n\n').trim();
 }
 
+/** The blocks with the wording their language was given on the sheet ("pieceId:path" → text; see the frontend's words.ts). */
+function inItsLanguage(design: { body?: unknown; words?: unknown; direction?: unknown } | undefined): unknown {
+  const all = design?.words as Record<string, Record<string, string>> | undefined;
+  if (!all || typeof all !== 'object' || !Array.isArray(design?.body)) return design?.body;
+  const language = design.direction === 'ltr' ? 'en' : design.direction === 'rtl' ? 'ar' : undefined;
+  const own = (language && all[language]) || {};
+  const other = language ? all[language === 'ar' ? 'en' : 'ar'] || {} : { ...all.en, ...all.ar };
+  const say = (id: unknown, path: string, base: unknown) => own[`${id}:${path}`] ?? (base ? base : other[`${id}:${path}`] ?? base);
+  const walk = (blocks: Array<Record<string, any>>): Array<Record<string, any>> => blocks.map((b) => ({
+    ...b,
+    ...(b?.type === 'text' || b?.type === 'heading' ? { content: say(b.id, 'content', b.content) } : {}),
+    ...(b?.type === 'details' || b?.type === 'payment' ? { title: say(b.id, 'title', b.title) } : {}),
+    ...(Array.isArray(b?.fields) ? { fields: b.fields.map((f: any, i: number) => ({ label: say(b.id, `fields.${i}.label`, f?.label), value: say(b.id, `fields.${i}.value`, f?.value) })) } : {}),
+    ...(Array.isArray(b?.children) ? { children: walk(b.children) } : {}),
+  }));
+  return walk(design.body as Array<Record<string, any>>);
+}
+
 /** Text of a document made in the app: its blocks with the fields filled in. */
 export function documentText(doc: { title: string; docSnapshot?: unknown; templateSnapshot?: { doc?: unknown } }, tokens: Record<string, string>): Extracted {
   const out: string[] = [doc.title];
@@ -217,11 +235,12 @@ export function documentText(doc: { title: string; docSnapshot?: unknown; templa
     }
   };
   // Older templates freeze their design in docSnapshot; typed ones inside the template snapshot.
-  const design = (doc.docSnapshot ?? doc.templateSnapshot?.doc) as { body?: unknown } | undefined;
+  const design = (doc.docSnapshot ?? doc.templateSnapshot?.doc) as { body?: unknown; words?: unknown; direction?: unknown } | undefined;
+  const body = inItsLanguage(design);
   const written = writtenBody(tokens['document.body']);
-  if (written && Array.isArray(design?.body)) {
+  if (written && Array.isArray(body)) {
     // Written like in Word: the page's own text replaces the template's run of wording.
-    const blocks = design.body as Array<Record<string, unknown>>;
+    const blocks = body as Array<Record<string, unknown>>;
     const range = wordingRange(blocks);
     walk(range ? blocks.slice(0, range.start) : blocks);
     out.push(writtenText(written, (token) => fill(`{{${token}}}`)));
@@ -229,7 +248,7 @@ export function documentText(doc: { title: string; docSnapshot?: unknown; templa
   } else if (written) {
     out.push(writtenText(written, (token) => fill(`{{${token}}}`)));
   } else {
-    walk(design?.body);
+    walk(body);
   }
   // A document with no design yet still carries what was typed into it.
   if (out.length === 1) for (const [k, v] of Object.entries(tokens)) if (k.startsWith('field.') || k === 'document.notes') out.push(v);
