@@ -262,11 +262,13 @@ export function LeavePage() {
       <MyLeaveCard refreshKey={myLeaveKey} onChanged={() => { void load(); }} />
 
       <div className="grid gap-6 lg:grid-cols-3">
-        <Card className="lg:col-span-2">
+        {/* Leave and permissions, one above the other at the top, each scrolling inside (owner 2026-12-12). */}
+        <div className="space-y-6 lg:col-span-2">
+        <Card>
           <CardHeader className="pb-3">
             <CardTitle className="text-base">{tr('Requests', 'الطلبات')}</CardTitle>
           </CardHeader>
-          <CardContent className="p-0">
+          <CardContent className="max-h-[28rem] overflow-y-auto p-0">
             <Table>
               <TableHeader>
                 <TableRow>
@@ -318,6 +320,18 @@ export function LeavePage() {
             </Table>
           </CardContent>
         </Card>
+
+        {own.can('hr.view_attendance') && (
+          <Card>
+            <CardHeader className="pb-3">
+              <CardTitle className="text-base">{tr('Permissions', 'الاستئذانات')}</CardTitle>
+            </CardHeader>
+            <CardContent className="max-h-[28rem] overflow-y-auto">
+              <AttendancePermissions />
+            </CardContent>
+          </Card>
+        )}
+        </div>
 
         <div className="space-y-6">
           {canManage && (
@@ -465,14 +479,6 @@ export function LeavePage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-
-      {/* Permissions to arrive late or leave early: decided here too, next to leave (owner 2026-12-12). */}
-      {own.can('hr.view_attendance') && (
-        <section className="space-y-3">
-          <h2 className="text-xl font-semibold">{tr('Permissions', 'الاستئذانات')}</h2>
-          <AttendancePermissions />
-        </section>
-      )}
     </div>
   );
 }
