@@ -63,12 +63,24 @@ export const NAV_PERMISSIONS: Readonly<Record<string, string>> = {
   // /settings/group is for group administrators (GET /holding-groups), not a company key.
 };
 
+/**
+ * Destinations that need more than the key: the least scope it must be held
+ * at. Employees and everyone's leave are for those who see more than their own
+ * record (owner 2026-12-12); a person's own HR is under My HR (/hr/me).
+ */
+export const NAV_SCOPES: Readonly<Record<string, 'team' | 'company'>> = {
+  '/hr/employees': 'team',
+  '/hr/leave': 'team',
+};
+
 export function navPermission(href: string): string | undefined {
   return NAV_PERMISSIONS[href];
 }
 
 /** Whether a destination is open, given `can` from the permissions context. */
-export function navAllowed(href: string, can: (key: string) => boolean): boolean {
+export function navAllowed(href: string, can: (key: string, opts?: { scope?: 'own' | 'team' | 'company' | 'group' }) => boolean): boolean {
   const permission = NAV_PERMISSIONS[href];
-  return permission ? can(permission) : true;
+  if (!permission) return true;
+  const scope = NAV_SCOPES[href];
+  return scope ? can(permission, { scope }) : can(permission);
 }

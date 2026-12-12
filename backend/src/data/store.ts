@@ -6390,6 +6390,20 @@ export class DataStore {
           if (!cols.includes('summarySentAt')) this.db.exec('ALTER TABLE users ADD COLUMN summarySentAt TEXT;');
         },
       },
+      {
+        // Owner 2026-12-12: an ordinary employee sees only their own HR record and
+        // leave (My HR), not the staff list or everyone's leave. The system
+        // Employee roles follow their template (hr.view at own); custom roles stay.
+        id: '193_hr_view_own',
+        run: () => {
+          const changed = this.db.prepare(`UPDATE role_permissions SET scope = 'own'
+            WHERE key = 'hr.view' AND (scope IS NULL OR scope != 'own')
+              AND groupId IN (SELECT id FROM permission_groups WHERE isSystem = 1 AND templateKey = 'employee')`).run().changes
+            // hr.view is scoped now: every other role keeps what it saw (no scope meant the company), written out.
+            + this.db.prepare(`UPDATE role_permissions SET scope = 'company' WHERE key = 'hr.view' AND scope IS NULL`).run().changes;
+          if (changed) this.db.prepare('UPDATE authz_version SET version = version + 1 WHERE id = 1').run();
+        },
+      },
     ];
 
     migrations.forEach((migration) => {

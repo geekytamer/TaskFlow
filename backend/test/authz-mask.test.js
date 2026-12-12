@@ -152,7 +152,7 @@ const mainRole = (store, companyId, userId, name, grants, fields = []) => {
 };
 
 const CLERK_GRANTS = [
-  { key: 'hr.view' }, { key: 'hr.edit' }, { key: 'hr.view_attendance' },
+  { key: 'hr.view', scope: 'company' }, { key: 'hr.edit' }, { key: 'hr.view_attendance' },
   { key: 'payroll.view' }, { key: 'payroll.create' }, { key: 'payroll.export' },
   { key: 'contacts.view', scope: 'company' }, { key: 'contacts.view_details' }, { key: 'contacts.create' }, { key: 'contacts.manage' },
   { key: 'contacts.edit', scope: 'company' }, { key: 'contacts.export' },
@@ -223,9 +223,10 @@ for (const engine of ['legacy', 'shadow', 'v2']) {
     const own = (await w.get(w.u.emp, `/employees/${w.e.emp.id}`)).body;
     assert.equal(own.basicSalary, 1234);
     assert.equal(own.iban, 'IBAN-EMPSELF');
-    const other = (await w.get(w.u.emp, `/employees/${w.e.other.id}`)).body;
-    for (const p of Object.keys(FIELD_MAP.employee)) assert.ok(!(p in other), `${engine} employee detail of another: ${p}`);
-    assert.equal(other.name, 'Other');
+    // Owner 2026-12-12: another person's record is not theirs to open at all.
+    const other = await w.get(w.u.emp, `/employees/${w.e.other.id}`);
+    assert.equal(other.status, 403);
+    for (const p of Object.keys(FIELD_MAP.employee)) assert.ok(!(p in other.body), `${engine} employee detail of another: ${p}`);
     for (const url of ['/companies/:c/contacts', `/contacts/${w.influencer.id}/summary`, '/companies/:c/influencers/export', '/companies/:c/followups']) {
       const res = await w.get(w.u.emp, url);
       ok(res, `${engine} employee ${url}`);

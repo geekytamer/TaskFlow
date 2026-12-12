@@ -44,6 +44,7 @@ import { useCompanyAccess } from '@/modules/groups/hooks/use-company-access';
 import { mergeMissing, openCompanies } from '../lib/open-companies';
 import { companiesWithout, groupLeaveTypes, typeKey, type GroupLeaveType } from '../lib/group-leave';
 import { MyLeaveCard } from './my-leave-card';
+import { AttendancePermissions } from './attendance-permissions';
 import { useApprovalStatuses } from '@/modules/approvals/hooks/use-approval-statuses';
 
 const STATUS_STYLES: Record<LeaveRequestStatus, string> = {
@@ -285,7 +286,10 @@ export function LeavePage() {
                 ) : requests.map((r) => (
                   <TableRow key={r.id}>
                     <TableCell className="font-medium">{employeeName(r.employeeId)}<CompanyLabel companyId={r.companyId} /></TableCell>
-                    <TableCell>{typeName(r.leaveTypeId)}</TableCell>
+                    <TableCell>
+                      {typeName(r.leaveTypeId)}
+                      {r.reason && <div className="mt-0.5 max-w-[16rem] whitespace-pre-wrap break-words text-xs text-muted-foreground">{r.reason}</div>}
+                    </TableCell>
                     <TableCell className="text-sm">{fmt(r.startDate)} – {fmt(r.endDate)}</TableCell>
                     <TableCell className="text-end">{r.days}</TableCell>
                     <TableCell>
@@ -461,6 +465,14 @@ export function LeavePage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* Permissions to arrive late or leave early: decided here too, next to leave (owner 2026-12-12). */}
+      {own.can('hr.view_attendance') && (
+        <section className="space-y-3">
+          <h2 className="text-xl font-semibold">{tr('Permissions', 'الاستئذانات')}</h2>
+          <AttendancePermissions />
+        </section>
+      )}
     </div>
   );
 }

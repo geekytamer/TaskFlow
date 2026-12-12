@@ -68,7 +68,7 @@ export interface Access {
    * `can(key)`, or true for the platform super admin on the surfaces the
    * server opens to them (SUPER_ADMIN_KEYS). Use it only for those surfaces.
    */
-  canAdmin: (key: string) => boolean;
+  canAdmin: (key: string, opts?: { scope?: Scope }) => boolean;
   /** True when any of the keys is held. */
   canAny: (...keys: string[]) => boolean;
   /** The widest scope held for `key`; undefined when it is not held or not scoped. */
@@ -143,7 +143,7 @@ export function buildAccess(feed: MyPermissions | null, fallbackDisabledModules:
     ready: true,
     member: feed.member !== false,
     can,
-    canAdmin: (key) => can(key) || (superAdmin && SUPER_ADMIN_KEYS.has(key)),
+    canAdmin: (key, opts) => can(key, opts) || (superAdmin && SUPER_ADMIN_KEYS.has(key)),
     canAny: (...keys) => keys.some((k) => can(k)),
     scopeOf: (key) => grants.get(key)?.scope,
     limitOf: (key) => grants.get(key)?.limit,

@@ -223,8 +223,10 @@ export const CATALOGUE: readonly AreaDef[] = [
   // ─── HR ───────────────────────────────────────────────────────────────
   {
     key: 'hr', group: 'hr', label: l('Employees and HR', 'الموظفون والموارد البشرية'),
+    scopes: ALL_SCOPES,
+    ownership: l('Own: their own HR record and leave. Team: also the people who report to them.', 'الخاصة: سجله الوظيفي وإجازاته. الفريق: ومن يتبعون له كذلك.'),
     actions: [
-      { key: 'view', label: l('See employees, departments and leave', 'عرض الموظفين والأقسام والإجازات') },
+      { key: 'view', label: l('See employees, departments and leave', 'عرض الموظفين والأقسام والإجازات'), scoped: true },
       { key: 'create', label: l('Add employees, departments, leave and attendance', 'إضافة الموظفين والأقسام والإجازات والحضور') },
       { key: 'edit', label: l('Edit employees, departments and leave types', 'تعديل الموظفين والأقسام وأنواع الإجازات') },
       { key: 'delete', label: l('Delete employees, departments, leave and attendance records', 'حذف الموظفين والأقسام والإجازات وسجلات الحضور') },

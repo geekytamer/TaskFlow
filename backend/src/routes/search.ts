@@ -1,4 +1,5 @@
 import { type UserRole } from '../types';
+import { hrReach } from '../hr/reach';
 import { pickName } from '../names';
 import { matchesSearch, normalizeSearch } from '../search-normalize';
 import type { RouteContext } from './context';
@@ -72,7 +73,9 @@ export function registerSearchRoutes(app: Express, ctx: RouteContext): void {
           .map((t) => ({ id: t.id, title: t.title, subtitle: t.status, route: t.projectId ? `/projects/${t.projectId}` : '/tasks' })));
       }
       if (store.isModuleEnabled(companyId, 'hr')) {
-        add('employees', store.listEmployees(companyId).filter((e) => hit(e.name, e.nameAr, e.nameEn, e.jobTitle))
+        const staff = store.listEmployees(companyId);
+        const reach = hrReach(staff, viewerOf(req), req.user!.id, companyId, Boolean(req.user!.isSuperAdmin));
+        add('employees', staff.filter((e) => (!reach || reach.has(e.id)) && hit(e.name, e.nameAr, e.nameEn, e.jobTitle))
           .map((e) => ({ id: e.id, title: pickName(e, lang), subtitle: e.jobTitle, route: '/hr/employees' })));
       }
       res.json(groups);

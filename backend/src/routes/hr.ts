@@ -5,6 +5,7 @@ import { readDeviceReport } from '../hr/device-report';
 import { XlsError } from '../hr/xls';
 import { parseEmployeeFile } from '../hr/employee-files';
 import { subtreeIds, topOf } from '../companies/tree';
+import { hrReach } from '../hr/reach';
 import type { Employee, PayrollRun } from '../types';
 import { HttpError, canAccessCompany } from '../http';
 import { asRecord, enumValue, nameOf, optionalString, parseNameSides, requireNamesLeft, requiredNumber, requiredString } from '../validation';
@@ -14,7 +15,15 @@ import type { Express } from 'express';
 
 /** HR: departments, employees, leave, attendance and payroll. */
 export function registerHrRoutes(app: Express, ctx: RouteContext): void {
-  const { store, authMiddleware, requireCompanyAccess, requireCompanyRoles, withActor, maskFor, seesField, requireFieldEdit, requireFieldEdits, forbidden } = ctx;
+  const { store, authMiddleware, requireCompanyAccess, requireCompanyRoles, withActor, maskFor, seesField, requireFieldEdit, requireFieldEdits, forbidden, viewerOf } = ctx;
+  /** Whose HR records the person sees here (hr/reach.ts): null = everyone. */
+  const reachOf = (req: AuthedRequest, companyId: string) =>
+    hrReach(store.listEmployees(companyId), viewerOf(req), req.user!.id, companyId, Boolean(req.user!.isSuperAdmin));
+  /** One record outside the person's reach is refused as hr.view. */
+  const requireInReach = (req: AuthedRequest, employee: Employee) => {
+    const reach = reachOf(req, employee.companyId);
+    if (reach && !reach.has(employee.id)) throw forbidden(employee.companyId, 'hr.view');
+  };
 
   app.get('/companies/:companyId/departments', authMiddleware, handler((req, res) => {
     requireCompanyAccess(req, req.params.companyId);
@@ -112,8 +121,9 @@ export function registerHrRoutes(app: Express, ctx: RouteContext): void {
 
   app.get('/companies/:companyId/employees', authMiddleware, handler((req, res) => {
     requireCompanyAccess(req, req.params.companyId);
+    const reach = reachOf(req, req.params.companyId);
     // The old PAYROLL_PAY_READ was asked here: payroll off hides pay (moduleLock).
-    res.json(store.listEmployees(req.params.companyId).map((e) => employeeFor(req, e, true)));
+    res.json(store.listEmployees(req.params.companyId).filter((e) => !reach || reach.has(e.id)).map((e) => employeeFor(req, e, true)));
   }));
   app.post('/companies/:companyId/employees', authMiddleware, handler((req, res) => {
     requireCompanyRoles(req, req.params.companyId, companyManagementRoles);
@@ -131,6 +141,7 @@ export function registerHrRoutes(app: Express, ctx: RouteContext): void {
     const employee = store.getEmployeeById(req.params.id);
     if (!employee) throw new HttpError(404, 'Employee not found.');
     requireCompanyAccess(req, employee.companyId);
+    requireInReach(req, employee);
     res.json(employeeFor(req, employee, true));
   }));
   app.put('/employees/:id', authMiddleware, handler((req, res) => {
@@ -179,6 +190,7 @@ export function registerHrRoutes(app: Express, ctx: RouteContext): void {
     const employee = store.getEmployeeById(req.params.id);
     if (!employee) throw new HttpError(404, 'Employee not found.');
     requireCompanyAccess(req, employee.companyId);
+    requireInReach(req, employee);
     const year = req.query.year ? Number(req.query.year) : undefined;
     res.json(store.getLeaveBalance(req.params.id, year));
   }));
@@ -622,10 +634,11 @@ export function registerHrRoutes(app: Express, ctx: RouteContext): void {
 
   app.get('/companies/:companyId/leave-requests', authMiddleware, handler((req, res) => {
     requireCompanyAccess(req, req.params.companyId);
+    const reach = reachOf(req, req.params.companyId);
     res.json(store.listLeaveRequests(req.params.companyId, {
       status: req.query.status as string | undefined,
       employeeId: req.query.employeeId as string | undefined,
-    }));
+    }).filter((r) => !reach || reach.has(r.employeeId)));
   }));
   app.post('/companies/:companyId/leave-requests', authMiddleware, handler((req, res) => {
     requireCompanyRoles(req, req.params.companyId, companyManagementRoles);

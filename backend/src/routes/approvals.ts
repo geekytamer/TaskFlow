@@ -8,7 +8,7 @@ import type { Express } from 'express';
 
 /** Deciding a document stays in server.ts, where the purchase-order and expense routes use it too. */
 export interface ApprovalDecisions {
-  docSummary: (docType: ApprovalDocType, docId: string) => { companyId: string; number: string; amount: number; party: string | null; date: Date } | undefined;
+  docSummary: (docType: ApprovalDocType, docId: string) => { companyId: string; number: string; amount: number; party: string | null; date: Date; reason?: string | null } | undefined;
   decideDocument: (req: AuthedRequest, docType: ApprovalDocType, docId: string, companyId: string, decision: 'approve' | 'reject' | 'send_back', note?: string) => object;
 }
 
