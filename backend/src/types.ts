@@ -1077,9 +1077,22 @@ export interface DocumentRecord {
   updatedAt: Date;
 }
 
+/** What a company puts on its papers (finance/company-identity.ts). */
+export interface CompanyIdentity {
+  logoUrl?: string;
+  letterheadImageUrl?: string;
+  stampUrl?: string;
+  signatureUrl?: string;
+  primaryColor: string;
+  /** Room the letterhead leaves for the text, in mm. */
+  space: { top: number; right: number; bottom: number; left: number };
+}
+
 export interface InvoiceTemplate {
   id: string;
   companyId: string;
+  /** Drawn with its company's identity instead of papers of its own. */
+  followsIdentity?: boolean;
   name: string;
   /** Which document this template designs. Defaults to 'invoice'. */
   docType?: TemplateDocType;
