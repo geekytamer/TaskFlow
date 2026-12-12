@@ -164,7 +164,7 @@ export function FilePick({ label, value, accept, busy, onPick, onClear, big }: {
   );
 }
 
-export function PaperPanel({ form, doc, docType, reading, header, onForm, onSpace, onUpload }: {
+export function PaperPanel({ form, doc, docType, reading, header, onForm, onNoLetterhead, onSpace, onUpload }: {
   form: InvoiceTemplateInput;
   doc: InvoiceDoc;
   docType: TemplateDocumentType;
@@ -173,6 +173,8 @@ export function PaperPanel({ form, doc, docType, reading, header, onForm, onSpac
   /** The issuing company, for a group. */
   header?: React.ReactNode;
   onForm: (patch: Partial<InvoiceTemplateInput>, tag?: string) => void;
+  /** Take the letterhead away, with the room left for it. */
+  onNoLetterhead: () => void;
   onSpace: (patch: Partial<InvoiceDoc['page']['margin']>) => void;
   onUpload: (field: TemplateAsset, file: File) => void;
 }) {
@@ -191,7 +193,7 @@ export function PaperPanel({ form, doc, docType, reading, header, onForm, onSpac
       {header}
       <section className="space-y-3">
         <Title>{tr('Our letterhead', 'ورقتنا الرسمية')}</Title>
-        <FilePick big label={tr('Upload the letterhead (PDF or picture)', 'ارفع الورقة الرسمية (ملف أو صورة)')} value={form.letterheadImageUrl} accept="image/*,application/pdf" busy={reading === 'letterheadPdfUrl'} onPick={(f) => onUpload('letterheadPdfUrl', f)} onClear={() => onForm({ letterheadImageUrl: '', letterheadPdfUrl: '' })} />
+        <FilePick big label={tr('Upload the letterhead (PDF or picture)', 'ارفع الورقة الرسمية (ملف أو صورة)')} value={form.letterheadImageUrl} accept="image/*,application/pdf" busy={reading === 'letterheadPdfUrl'} onPick={(f) => onUpload('letterheadPdfUrl', f)} onClear={onNoLetterhead} />
         {!form.letterheadImageUrl && (
           <>
             <Hint>{tr('No letterhead? Upload the logo and it prints with the company name.', 'ما عندك ورقة رسمية؟ ارفع الشعار ويُطبع مع اسم الشركة.')}</Hint>

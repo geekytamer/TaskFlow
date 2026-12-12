@@ -295,3 +295,11 @@ test('data is called by its plain name, a box of one’s own by the name given t
   assert.equal(tokenName('field.f_1', 'quote', 'ar', { 'field.f_1': 'اسم المشروع' }), 'اسم المشروع');
   assert.ok(!tokenName('invoice.dueDate', 'quote', 'en').includes('.'));
 });
+
+test('a copied design titles the client for its new kind', async () => {
+  const copy = (from: 'invoice' | 'quote' | 'delivery', docType: 'invoice' | 'quote' | 'delivery') =>
+    copyTemplateInput({ id: 'a', companyId: 'c', name: 'T', docType: from, doc: starterDoc(from, {}) } as never, { name: 'N', docType }).doc;
+  assert.ok((await print(copy('delivery', 'invoice'), 'invoice', 'ar')).includes('فاتورة إلى'));
+  assert.ok((await print(copy('invoice', 'delivery'), 'delivery', 'en')).includes('Deliver to'));
+  assert.ok((await print(copy('delivery', 'quote'), 'quote', 'en')).includes('Prepared for'));
+});

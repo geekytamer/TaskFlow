@@ -178,7 +178,7 @@ export function SheetToolbar({ doc, block, path, docType, sheet, ar, change, onS
               );
             })}
             {columns.filter((c) => c.key === 'custom').map((c) => (
-              <DropdownMenuCheckboxItem key={c.id} className="min-h-9" checked={c.visible} onSelect={stay} onCheckedChange={() => setColumns((now) => now.filter((x) => x.id !== c.id))}>
+              <DropdownMenuCheckboxItem key={c.id} className="min-h-9" checked={c.visible} disabled={c.visible && columns.filter((x) => x.visible).length === 1} onSelect={stay} onCheckedChange={() => setColumns((now) => now.filter((x) => x.id !== c.id))}>
                 {localizeLabel(worded.find((x) => x.id === c.id)?.label ?? '', docStrings(sheet)) || tr('New column', 'عمود جديد')}
               </DropdownMenuCheckboxItem>
             ))}

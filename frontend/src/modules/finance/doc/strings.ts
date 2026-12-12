@@ -174,6 +174,7 @@ const DEFAULT_SENTENCES: Array<[string, string]> = [
   ['Payment due on receipt unless otherwise agreed.', 'يُستحق الدفع عند الاستلام ما لم يُتفق على غير ذلك.'],
   ['All amounts are shown in the invoice currency.', 'جميع المبالغ معروضة بعملة الفاتورة.'],
   ['Attention', 'عناية'],
+  ['Deliver to', 'التسليم إلى'],
   ['Prepared by', 'أعدّه'],
   ['Scope of work', 'نطاق العمل'],
   ['Number', 'الرقم'],

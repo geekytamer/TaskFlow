@@ -130,6 +130,7 @@ export function TemplateEditor({ start, docType, company, currency, saving, isNe
   const caret = React.useRef<Caret>({});
   const written = React.useRef<InvoiceDoc>(doc);
   const editor = React.useRef<Editor | null>(null);
+  const root = React.useRef<HTMLDivElement>(null);
   const tools = React.useRef<HTMLDivElement>(null);
   const picture = React.useRef<HTMLInputElement>(null);
   const pictureFor = React.useRef<string | null>(null);
@@ -260,6 +261,7 @@ export function TemplateEditor({ start, docType, company, currency, saving, isNe
   const placeholder = (b: Block, path: string) => {
     if (path.startsWith('who.')) return tr('Who signs', 'من يوقّع');
     if (path.startsWith('columns.')) return tr('Column name', 'اسم العمود');
+    if (path === 'title') return tr('Title', 'العنوان');
     if (path.endsWith('.label')) return tr('Name', 'الاسم');
     if (path.endsWith('.value')) return tr('Value', 'القيمة');
     if (b.type === 'slot' && path === 'fallback') return b.slot === 'intro' ? tr('Opening words (or written on each quotation)', 'المقدمة (أو تُكتب في كل عرض)') : tr('Write here (or on each quotation)', 'اكتب هنا (أو في كل عرض)');
@@ -284,7 +286,9 @@ export function TemplateEditor({ start, docType, company, currency, saving, isNe
   };
 
   const sheetEditor: SheetEditor = {
-    writing: (b, path) => writing?.id === b.id && writing.path === path,
+    writing: (b, path) => (writing?.id === b.id && writing.path === path)
+      // A piece without a title offers a place for one while it is picked.
+      || (path === 'title' && !writing && selected === b.id),
     text: (b, path, value, live) => {
       const label = `${tr('Write', 'اكتب')}: ${value.replace(/\{\{\s*([\w.]+)\s*\}\}/g, (_m, token) => nameOf(token)).slice(0, 80) || placeholder(b, path)}`;
       if (!live || writing?.id !== b.id || writing.path !== path) {
@@ -354,13 +358,19 @@ export function TemplateEditor({ start, docType, company, currency, saving, isNe
     pick(part);
   };
 
-  const keys = (event: React.KeyboardEvent) => {
+  const keys = (event: KeyboardEvent) => {
     const target = event.target as HTMLElement;
+    // Pressing the sheet leaves the focus on the page itself; menus and questions keep their own keys.
+    const loose = target === document.body;
+    if (preview || (!loose && !root.current?.contains(target))) return;
     const typing = target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName);
     const command = event.metaKey || event.ctrlKey;
-    if (command && (event.key.toLowerCase() === 'z' || event.key.toLowerCase() === 'y')) {
+    // By the key's place too: on an Arabic keyboard Z writes another letter.
+    const is = (letter: string) => event.key.toLowerCase() === letter || event.code === `Key${letter.toUpperCase()}`;
+    if (command && (is('z') || is('y'))) {
       event.preventDefault();
-      step(event.shiftKey || event.key.toLowerCase() === 'y' ? redo : undo);
+      event.stopPropagation();
+      step(event.shiftKey || is('y') ? redo : undo);
       return;
     }
     const grip = target.dataset.grip;
@@ -375,12 +385,21 @@ export function TemplateEditor({ start, docType, company, currency, saving, isNe
       write(id, path.join(':'));
       return;
     }
-    if (event.key === 'Escape' && frame.current?.contains(target)) pick(writing ? writing.id : null);
-    if ((event.key === 'Delete' || event.key === 'Backspace') && selected && !typing && !writing) {
+    const onSheet = loose || Boolean(frame.current?.contains(target));
+    if (event.key === 'Escape' && onSheet) pick(writing ? writing.id : null);
+    if ((event.key === 'Delete' || event.key === 'Backspace') && selected && onSheet && !typing && !writing) {
       event.preventDefault();
       changeDoc((d) => removeBlock(d, selected));
     }
   };
+
+  const onKeys = React.useRef(keys);
+  onKeys.current = keys;
+  React.useEffect(() => {
+    const listen = (event: KeyboardEvent) => onKeys.current(event);
+    window.addEventListener('keydown', listen, true);
+    return () => window.removeEventListener('keydown', listen, true);
+  }, []);
 
   // ─── Dragging a piece ─────────────────────────────────────────────────────
   const drag = (event: React.PointerEvent) => {
@@ -481,7 +500,7 @@ export function TemplateEditor({ start, docType, company, currency, saving, isNe
 
   if (typeof document === 'undefined') return null;
   return createPortal(
-    <div dir={ar ? 'rtl' : 'ltr'} className="fixed inset-0 z-40 flex flex-col bg-background text-foreground" data-template-editor onKeyDownCapture={keys}>
+    <div dir={ar ? 'rtl' : 'ltr'} className="fixed inset-0 z-40 flex flex-col bg-background text-foreground" data-template-editor ref={root}>
       <style>{SHEET_TEXT_CSS + SHEET_CSS}</style>
       <header className="flex flex-wrap items-center gap-2 border-b bg-card px-3 py-2">
         <Button type="button" variant="ghost" size="icon" className="h-10 w-10" onClick={() => void close()} aria-label={tr('Back to templates', 'رجوع للقوالب')}><Back className="h-5 w-5" /></Button>
@@ -539,6 +558,10 @@ export function TemplateEditor({ start, docType, company, currency, saving, isNe
                   reading={reading}
                   header={header}
                   onForm={changeForm}
+                  onNoLetterhead={() => change((d) => ({
+                    form: { ...d.form, letterheadImageUrl: '', letterheadPdfUrl: '' },
+                    doc: { ...d.doc, page: { ...d.doc.page, margin: { top: 15, right: 15, bottom: 15, left: 15 } } },
+                  }))}
                   onSpace={(margin) => changeDoc((d) => ({ ...d, page: { ...d.page, margin: { ...d.page.margin, ...margin } } }), 'space')}
                   onUpload={(field, file) => void upload(field, file)}
                 />

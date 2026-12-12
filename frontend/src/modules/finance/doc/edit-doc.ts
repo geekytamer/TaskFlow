@@ -84,7 +84,7 @@ export function starterDoc(docType: TemplateDocumentType, template: TemplateLike
   return {
     ...doc,
     body,
-    words: { ar: { ...words, ...(docType === 'delivery' ? { 'e-client:title': 'التسليم إلى', 'e-receipt:content': 'استلمت البضاعة أعلاه بحالة جيدة.' } : {}) } },
+    words: { ar: { ...words, ...(docType === 'delivery' ? { 'e-receipt:content': 'استلمت البضاعة أعلاه بحالة جيدة.' } : {}) } },
   };
 }
 
@@ -343,7 +343,9 @@ export const addOwnColumn = (columns: InvoiceColumn[]): InvoiceColumn[] => [...c
 /** A copied design made to suit its new kind: a delivery note has no prices, an invoice is due rather than valid. */
 export function suitKind(doc: InvoiceDoc, from: TemplateDocumentType, to: TemplateDocumentType): InvoiceDoc {
   if (from === to) return doc;
-  const swap: Record<string, string> = from === 'quote' ? { 'Valid until': 'Due date', 'Quotation no.': 'Number', 'Prepared for': 'Bill To' } : {};
+  const swap: Record<string, string> = from === 'quote' ? { 'Valid until': 'Due date', 'Quotation no.': 'Number' } : {};
+  // The client's block is titled for what the document is.
+  for (const title of ['Prepared for', 'Bill To', 'Deliver to']) swap[title] = to === 'delivery' ? 'Deliver to' : to === 'quote' ? 'Prepared for' : 'Bill To';
   const label = (text: string) => swap[text] ?? text;
   const suit = (blocks: Block[]): Block[] => blocks.flatMap((block): Block[] => {
     if (block.type === 'container') return [{ ...block, children: suit(block.children) }];
