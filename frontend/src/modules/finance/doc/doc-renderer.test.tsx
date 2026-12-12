@@ -432,3 +432,23 @@ test('money in line1 tokens prints with the document currency while old tokens s
   assert.match(html, /OMR/);
   assert.ok(html.includes('<span style="font-weight:500">20</span>'), 'doc.total still raw');
 });
+
+test('an edited block replaces the one on the sheet even when the page split stays the same', async () => {
+  const { keepOrReplacePages, paginatePreviewContent } = await import('./doc-renderer');
+  const sheet = (content: string, rows: number[] = [20, 20]) => paginatePreviewContent(
+    [{ id: 'a', type: 'text', content }, { id: 'items', type: 'lineItems' }] as never,
+    [{ height: 10 }, { height: 60, rowHeights: rows }],
+    1000,
+  );
+  const before = sheet('Old words');
+  const after = sheet('New words');
+  assert.equal((keepOrReplacePages(before, after)[0][0].block as { content?: string }).content, 'New words');
+
+  // Nothing changed: the same pages are kept, so measuring again never redraws in a loop.
+  const same = before.map((page) => page.map((entry) => ({ ...entry })));
+  assert.equal(keepOrReplacePages(before, same), before);
+  // Same blocks, another split.
+  const [text, items] = before[0];
+  const split = [[text], [items]];
+  assert.equal(keepOrReplacePages(before, split), split);
+});

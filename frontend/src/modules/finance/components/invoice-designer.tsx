@@ -15,6 +15,7 @@ import type { Company } from '@/modules/companies/types';
 import { DocRenderer } from '../doc/doc-renderer';
 import { templateToDoc } from '../doc/template-to-doc';
 import { invoicePresets } from '../doc/presets';
+import { useSheetZoom } from '../doc/use-sheet-zoom';
 import { GENERIC_TOKEN_GROUPS, TOKEN_GROUPS, quoteTokenGroups } from '../doc/tokens';
 import type {
   Block,
@@ -347,6 +348,10 @@ export function InvoiceDesigner({ template, company, onClose, onSaved }: Invoice
   const dirty = JSON.stringify(doc) !== savedSnapshot.current;
   const errors = React.useMemo(() => validateInvoiceDoc(doc), [doc]);
   const selected = findBlock(doc.body, selectedId);
+  // The whole sheet stays in view, whatever its size and the room left for it.
+  const [shortSide, longSide] = doc.page.size === 'A4' ? [210, 297] : [216, 279];
+  const sheetWidth = Math.round(((doc.page.orientation === 'portrait' ? shortSide : longSide) / 25.4) * 96);
+  const { frame, zoom } = useSheetZoom(sheetWidth, 36);
 
   React.useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => {
@@ -506,8 +511,10 @@ export function InvoiceDesigner({ template, company, onClose, onSaved }: Invoice
         </div>
       )}
 
-      <div className="grid flex-1 gap-3 overflow-hidden lg:grid-cols-[190px_300px_1fr]">
-        <div className="overflow-y-auto rounded-lg border p-2">
+      {/* Pieces and layout share one column until the window is wide enough for four. */}
+      <div className="grid min-h-0 flex-1 gap-3 overflow-hidden lg:grid-cols-[240px_minmax(0,1fr)] min-[1800px]:grid-cols-[190px_300px_minmax(0,1fr)]">
+        <div className="flex min-h-0 flex-col gap-3 min-[1800px]:contents">
+        <div className="min-h-0 flex-1 overflow-y-auto rounded-lg border p-2">
           {availablePresets.length > 0 && (
             <>
           <p className="px-1 pb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">{tr('Start from a preset', 'ابدأ من قالب جاهز')}</p>
@@ -554,7 +561,7 @@ export function InvoiceDesigner({ template, company, onClose, onSaved }: Invoice
           </p>
         </div>
 
-        <div className="overflow-y-auto rounded-lg border p-2">
+        <div className="min-h-0 flex-1 overflow-y-auto rounded-lg border p-2">
           <div className="flex items-center justify-between px-1 pb-2">
             <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{tr('Layout', 'التخطيط')}</p>
             <span className="text-[11px] text-muted-foreground">{countBlocks(doc.body)} {tr('blocks', 'عنصر')}</span>
@@ -578,10 +585,11 @@ export function InvoiceDesigner({ template, company, onClose, onSaved }: Invoice
           />
           {doc.body.length === 0 && <p className="px-1 text-xs text-muted-foreground">{tr('Add blocks from the left.', 'أضف عناصر من القائمة الجانبية.')}</p>}
         </div>
+        </div>
 
-        <div className="grid gap-3 overflow-hidden xl:grid-cols-[minmax(520px,1fr)_320px]">
-          <div className="overflow-auto rounded-lg border bg-muted/30 p-4">
-            <div className="mx-auto w-fit max-w-full bg-white shadow-sm">
+        <div className="grid min-h-0 min-w-0 gap-3 overflow-hidden xl:grid-cols-[minmax(0,1fr)_320px]">
+          <div ref={frame} className="overflow-auto rounded-lg border bg-muted/30 p-4">
+            <div className="mx-auto bg-white shadow-sm" style={{ zoom, width: sheetWidth }}>
               <DocRenderer
                 doc={doc}
                 invoice={sampleInvoice}
