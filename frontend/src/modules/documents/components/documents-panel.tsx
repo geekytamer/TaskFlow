@@ -8,7 +8,7 @@ import { useI18n } from '@/context/i18n-context';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import {
-  getDocuments, deleteDocument, downloadDocumentPdf,
+  getDocuments, deleteDocument, downloadDocumentPdf, openPrivateDocument,
 } from '@/services/documentService';
 import { getInvoiceTemplates } from '@/services/financeService';
 import type { DocumentInstance } from '@/modules/documents/types';
@@ -37,7 +37,7 @@ import {
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from '@/components/ui/select';
-import { Plus, Trash2, FileText, Download, LayoutTemplate, Pencil, ExternalLink } from 'lucide-react';
+import { Plus, Trash2, FileText, Download, LayoutTemplate, Pencil, ExternalLink, Lock } from 'lucide-react';
 import { ApprovalChip } from '@/modules/approvals/components/approval-chip';
 import { useApprovalStatuses } from '@/modules/approvals/hooks/use-approval-statuses';
 
@@ -150,6 +150,11 @@ export function DocumentsPanel({ part, onComposing }: {
   const downloadPdf = async (id: string, title: string) => {
     try { await downloadDocumentPdf(id, title); }
     catch (e: any) { toast({ variant: 'destructive', title: tr('PDF unavailable', 'PDF غير متاح'), description: e?.message }); }
+  };
+
+  const openPrivate = async (id: string) => {
+    try { await openPrivateDocument(id); }
+    catch (e: any) { toast({ variant: 'destructive', title: tr('Could not open the document', 'تعذّر فتح المستند'), description: e?.message }); }
   };
 
   if (view.mode === 'compose') {
@@ -275,9 +280,11 @@ export function DocumentsPanel({ part, onComposing }: {
                                 else toast({ variant: 'destructive', title: tr('This document has no template to edit with.', 'لا يوجد قالب لتعديل هذا المستند.') });
                               }}><Pencil className="me-1 h-4 w-4" />{tr('Edit', 'تعديل')}</Button>
                             )}
-                            <Button variant="ghost" size="sm" asChild>
+                            {d.isPrivate ? (
+                              <Button variant="ghost" size="sm" onClick={() => openPrivate(d.id)}><Lock className="me-1 h-4 w-4" aria-hidden />{tr('Open', 'فتح')}</Button>
+                            ) : <Button variant="ghost" size="sm" asChild>
                               <a href={`/document/${d.id}`} target="_blank" rel="noopener noreferrer"><ExternalLink className="me-1 h-4 w-4" />{tr('Open', 'فتح')}</a>
-                            </Button>
+                            </Button>}
                             <Button variant="ghost" size="sm" onClick={() => downloadPdf(d.id, d.title)}><Download className="me-1 h-4 w-4" />{tr('PDF', 'PDF')}</Button>
                             <Button variant="ghost" size="icon" aria-label={tr('Delete', 'حذف')} onClick={() => removeDocument(d.id)}><Trash2 className="h-4 w-4" /></Button>
                           </TableCell>

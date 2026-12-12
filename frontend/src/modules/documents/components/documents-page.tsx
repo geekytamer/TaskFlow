@@ -27,7 +27,7 @@ export function DocumentsPage() {
     return (
       <SectionPageShell
         title={tr('Library', 'المكتبة')}
-        description={tr('The files on your tasks and projects, in one place.', 'ملفات مهامك ومشاريعك في مكان واحد.')}
+        description={tr('The files on your tasks and projects, and those shared with you.', 'ملفات مهامك ومشاريعك، وما شاركه الآخرون معك.')}
       >
         <Card><CardContent className="p-4 sm:p-6"><LibraryPanel /></CardContent></Card>
       </SectionPageShell>

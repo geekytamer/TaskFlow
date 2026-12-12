@@ -70,7 +70,7 @@ export async function deleteDocument(id: string): Promise<void> {
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:4006';
 
 /** Public, unauthenticated print payload (used by the /document/[id] print page). */
-export async function getPublicDocument(id: string): Promise<{
+export async function getPublicDocument(id: string, token?: string | null): Promise<{
   title: string;
   doc: DocumentModel | null;
   letterhead: Letterhead | null;
@@ -81,9 +81,23 @@ export async function getPublicDocument(id: string): Promise<{
   fields?: Record<string, string>;
   context: Record<string, string>;
 }> {
-  const res = await fetch(`${API_BASE}/public/documents/${id}`);
+  const res = await fetch(`${API_BASE}/public/documents/${id}${token ? `?token=${encodeURIComponent(token)}` : ''}`);
   if (!res.ok) throw new Error('Document not found.');
   return res.json();
+}
+
+/** A private document has no public page: it opens with a key that lasts two minutes. */
+export async function openPrivateDocument(id: string): Promise<void> {
+  // Opened before asking, or the browser takes it for a pop-up.
+  const tab = window.open('about:blank', '_blank');
+  try {
+    const { key } = await apiFetch<{ key: string | null }>(`/documents/${id}/view-key`);
+    const url = `/document/${id}${key ? `?token=${encodeURIComponent(key)}` : ''}`;
+    if (tab) { tab.opener = null; tab.location.replace(url); } else window.location.assign(url);
+  } catch (error) {
+    tab?.close();
+    throw error;
+  }
 }
 
 /** Fetch the server-rendered PDF (authenticated) and trigger a download. */

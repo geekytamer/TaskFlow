@@ -197,7 +197,7 @@ for (const engine of ['legacy', 'shadow', 'v2']) {
   });
 
   test(`a private section: its named people and the owner; moving a file in or out takes managing it (${engine})`, async () => {
-    const { co, mk, as, library, upload, owner, admin, chosen, root } = setup(engine);
+    const { co, mk, as, withToken, library, upload, owner, admin, chosen, root } = setup(engine);
     const maker = mk('Admin');
     const made = await as(maker).post(`/companies/${co.id}/library/sections`, { name: 'Board', nameAr: 'المجلس', icon: 'star', isPrivate: true });
     assert.equal(made.status, 201, JSON.stringify(made.body));
@@ -206,13 +206,15 @@ for (const engine of ['legacy', 'shadow', 'v2']) {
     assert.equal((await as(maker).put(url, { grants: [{ kind: 'user', value: maker.id, level: 'manage' }, { kind: 'user', value: chosen.id, level: 'edit' }] })).status, 200);
     const file = await upload(as(maker), { fileName: 'Minutes.pdf', sectionId: made.body.id });
     for (const u of [maker, chosen, owner]) assert.deepEqual(names(await library(as(u))), ['Minutes.pdf']);
-    for (const u of [admin, root]) {
-      const page = await library(as(u));
+    const borrowed = [];
+    for (const u of [owner, chosen]) borrowed.push(withToken((await as(root).post(`/admin/impersonate/${u.id}`)).body.token));
+    for (const api of [as(admin), as(root), ...borrowed]) {
+      const page = await library(api);
       assert.deepEqual(names(page), []);
       assert.ok(!JSON.stringify(page).includes('Board'));
-      assert.equal((await as(u).get(url)).status, 404);
-      assert.equal((await as(u).put(`/library-sections/${made.body.id}`, { name: 'x' })).status, 404);
-      assert.equal((await as(u).post(`/companies/${co.id}/library/files`, { fileName: 'x', contentBase64: PDF, sectionId: made.body.id })).status, 404);
+      assert.equal((await api.get(url)).status, 404);
+      assert.equal((await api.put(`/library-sections/${made.body.id}`, { name: 'x' })).status, 404);
+      assert.equal((await api.post(`/companies/${co.id}/library/files`, { fileName: 'x', contentBase64: PDF, sectionId: made.body.id })).status, 404);
     }
     assert.equal((await as(chosen).put(`/library-files/attachment/${file.id}/section`, { sectionId: null })).status, 403, 'edit is not enough to publish it');
     assert.equal((await as(maker).del(`/library-sections/${made.body.id}`)).status, 409, 'not while it holds files');
