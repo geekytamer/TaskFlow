@@ -41,6 +41,7 @@ const ask = async (id: string): Promise<Answer> => {
 
 const RETRY_MS = [2_000, 5_000, 15_000];
 const NO_MODULES: string[] = [];
+const NO_IDS: string[] = [];
 
 export interface TreeAccess {
   accessOf: (companyId: string) => Access;
@@ -58,7 +59,13 @@ export function useTreeAccess(enabled: boolean, withSeparate = false): TreeAcces
   const { companies, selectedCompany } = useCompany();
   // A page that shows the separate companies too (papers) asks about them as well.
   const ids = withSeparate && selectedCompany ? subtree(companies, selectedCompany.id) : treeCompanyIds;
-  const key = enabled ? ids.join(',') : '';
+  return useAccessTo(enabled ? ids : NO_IDS);
+}
+
+/** What I may do in each of these companies, whichever one is open. None = nothing is asked. */
+export function useAccessTo(ids: readonly string[]): TreeAccess {
+  const { companies } = useCompany();
+  const key = ids.join(',');
   const [known, setKnown] = React.useState<Known>({});
   const [gaveUp, setGaveUp] = React.useState(false);
   const [attempt, setAttempt] = React.useState(0);
