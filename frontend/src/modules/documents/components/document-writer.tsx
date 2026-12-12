@@ -214,6 +214,7 @@ export function DocumentWriter({
   onChange,
   page,
   theme,
+  textStyle,
   direction,
   fields,
   fieldGroups,
@@ -224,6 +225,8 @@ export function DocumentWriter({
   onChange: (body: RichNode) => void;
   page: DocPageSetup;
   theme: DocTheme;
+  /** The size and colour the template gives the text. */
+  textStyle?: { fontSize?: number; color?: string };
   direction: 'rtl' | 'ltr';
   fields: WriterFields;
   fieldGroups: FieldGroup[];
@@ -269,8 +272,8 @@ export function DocumentWriter({
               minHeight: `${height}mm`,
               padding: `${m.top ?? 18}mm ${m.right ?? 18}mm ${m.bottom ?? 18}mm ${m.left ?? 18}mm`,
               fontFamily: theme.fontFamily,
-              color: theme.textColor,
-              fontSize: 14,
+              color: textStyle?.color ?? theme.textColor,
+              fontSize: textStyle?.fontSize ?? 14,
               ['--doc-primary' as string]: theme.primaryColor,
             }}
             onClick={(event) => { if (event.target === event.currentTarget) editor?.commands.focus('end'); }}

@@ -5,6 +5,7 @@ import { docStrings, localizeLabel, localizeStatus } from './strings';
 import { displayName } from '@/lib/display-name';
 import type { Block, DocLanguage, InvoiceDoc, RichNode } from './types';
 import { applyWords } from './words';
+import { commonFieldName, isWrittenKind } from './written-kinds';
 import { countedLines, isPriceList, optionalTotal } from './quote-lines';
 import { discountTotals } from '@/lib/discount';
 
@@ -177,18 +178,45 @@ type Pair = [token: string, en: string, ar: string];
 export function sheetTokenGroups(docType: TemplateDocumentType, language: string): typeof TOKEN_GROUPS {
   const ar = language === 'ar';
   const quote = docType === 'quote';
+  const bill = docType === 'bill';
   const money = docType !== 'delivery';
   const group = (en: string, arabic: string, pairs: Pair[]) => ({ group: ar ? arabic : en, tokens: pairs.map(([token, e, a]) => ({ token, label: ar ? a : e })) });
+  const company = group('Our company', 'شركتنا', [
+    ['company.name', 'Company name', 'اسم الشركة'],
+    ['company.address', 'Company address', 'عنوان الشركة'],
+    ['company.phone', 'Company phone', 'هاتف الشركة'],
+    ['company.email', 'Company email', 'بريد الشركة'],
+  ]);
+  if (isWrittenKind(docType)) {
+    return [
+      group('Document', 'المستند', [
+        ['document.date', 'Document date', 'تاريخ المستند'],
+        ['document.number', 'Document title', 'عنوان المستند'],
+        ['document.notes', 'The text of the document', 'نص المستند'],
+      ]),
+      group('Client', 'العميل', [
+        ['client.name', 'Client name', 'اسم العميل'],
+        ['client.address', 'Client address', 'عنوان العميل'],
+        ['client.email', 'Client email', 'بريد العميل'],
+      ]),
+      company,
+    ];
+  }
   const number: Pair = quote ? ['invoice.number', 'Quotation number', 'رقم العرض']
-    : docType === 'delivery' ? ['invoice.number', 'Delivery number', 'رقم السند'] : ['invoice.number', 'Invoice number', 'رقم الفاتورة'];
+    : docType === 'delivery' ? ['invoice.number', 'Delivery number', 'رقم السند']
+      : bill ? ['invoice.number', 'Bill number', 'رقم فاتورة المورّد'] : ['invoice.number', 'Invoice number', 'رقم الفاتورة'];
   return [
-    group('Client', 'العميل', [
+    bill ? group('Supplier', 'المورّد', [
+      ['client.name', 'Supplier name', 'اسم المورّد'],
+      ['client.address', 'Supplier address', 'عنوان المورّد'],
+      ['client.email', 'Supplier email', 'بريد المورّد'],
+    ]) : group('Client', 'العميل', [
       ['client.name', 'Client name', 'اسم العميل'],
       ...(quote ? [['contact.name', 'Contact person', 'اسم المسؤول'], ['contact.phone', 'Contact phone', 'هاتف المسؤول'], ['to.phone', 'Client phone', 'هاتف العميل'], ['to.taxId', 'Client tax number', 'الرقم الضريبي للعميل']] as Pair[] : []),
       ['client.address', 'Client address', 'عنوان العميل'],
       ['client.email', 'Client email', 'بريد العميل'],
     ]),
-    group(quote ? 'Quotation' : docType === 'delivery' ? 'Delivery note' : 'Invoice', quote ? 'عرض السعر' : docType === 'delivery' ? 'سند التسليم' : 'الفاتورة', [
+    group(quote ? 'Quotation' : docType === 'delivery' ? 'Delivery note' : bill ? 'Bill' : 'Invoice', quote ? 'عرض السعر' : docType === 'delivery' ? 'سند التسليم' : 'الفاتورة', [
       number,
       ['invoice.issueDate', 'Issue date', 'تاريخ الإصدار'],
       ...(money ? [quote ? ['invoice.dueDate', 'Valid until', 'صالح حتى'] : ['invoice.dueDate', 'Due date', 'تاريخ الاستحقاق']] as Pair[] : []),
@@ -196,19 +224,14 @@ export function sheetTokenGroups(docType: TemplateDocumentType, language: string
       ...(money ? [['invoice.currency', 'Currency', 'العملة'], ['invoice.subtotal', 'Subtotal', 'المجموع قبل الضريبة'], ['invoice.tax', 'Tax', 'الضريبة'], ['invoice.total', 'Total', 'الإجمالي']] as Pair[] : []),
       ['invoice.notes', 'Notes', 'الملاحظات'],
     ]),
-    group('Our company', 'شركتنا', [
-      ['company.name', 'Company name', 'اسم الشركة'],
-      ['company.address', 'Company address', 'عنوان الشركة'],
-      ['company.phone', 'Company phone', 'هاتف الشركة'],
-      ['company.email', 'Company email', 'بريد الشركة'],
-    ]),
+    company,
   ];
 }
 
 /** The plain name a piece of data is shown by on the sheet. */
 export function tokenName(token: string, docType: TemplateDocumentType, language: string, fieldLabels?: Record<string, string>): string {
   if (fieldLabels?.[token]) return fieldLabels[token];
-  if (token.startsWith('field.')) return localizeLabel(fieldLabel(token), docStrings(language));
+  if (token.startsWith('field.')) return commonFieldName(token, language) ?? localizeLabel(fieldLabel(token), docStrings(language));
   const groups = [...sheetTokenGroups(docType, language), ...localizedTokenGroups([...GENERIC_TOKEN_GROUPS, ...TOKEN_GROUPS, QUOTE_TOKEN_GROUP], language)];
   return groups.flatMap((g) => g.tokens).find((t) => t.token === token)?.label ?? token;
 }

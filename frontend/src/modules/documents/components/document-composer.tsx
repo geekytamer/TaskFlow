@@ -23,10 +23,13 @@ import { useI18n } from '@/context/i18n-context';
 import { useToast } from '@/hooks/use-toast';
 import { DocRenderer } from '@/modules/finance/doc/doc-renderer';
 import { GENERIC_TOKEN_GROUPS, fieldLabel, localizedTokenGroups, resolveToken, templateFields } from '@/modules/finance/doc/tokens';
-import type { InvoiceDoc, RichNode } from '@/modules/finance/doc/types';
+import type { DocLanguage, InvoiceDoc, RichNode } from '@/modules/finance/doc/types';
+import { sheetWidthPx, useSheetZoom } from '@/modules/finance/doc/use-sheet-zoom';
+import { inLanguage } from '@/modules/finance/doc/words';
+import { commonFieldName } from '@/modules/finance/doc/written-kinds';
 import { DocumentWriter } from '@/modules/documents/components/document-writer';
 import {
-  BODY_KEY, blocksAroundWording, blocksToBody, bodyFields, newFieldToken, parseBody, writableRange,
+  BODY_KEY, blocksAroundWording, blocksToBody, bodyFields, newFieldToken, parseBody, wordingStyle, writableRange,
 } from '@/modules/documents/written-body';
 import { publicDocumentUrl } from '@/services/publicService';
 import { templateToDoc } from '@/modules/finance/doc/template-to-doc';
@@ -39,9 +42,16 @@ const NOTES_KEY = 'document.notes';
 const NO_CLIENT = 'none';
 
 /** The template's wording as a body to write in, notes written in where they went. */
-function startingBody(design: InvoiceDoc, notes: string): RichNode | null {
+function startingBody(design: InvoiceDoc, notes: string, language: DocLanguage): RichNode | null {
   const range = writableRange(design.body);
-  return range ? blocksToBody(design.body.slice(range.start, range.end), notes) : null;
+  return range ? blocksToBody(design.body.slice(range.start, range.end), notes, language === 'ar' ? 'rtl' : 'ltr') : null;
+}
+
+/** A letter starts with its greeting, unless the template already has one. */
+function greeting(design: InvoiceDoc, language: DocLanguage): string {
+  const range = writableRange(design.body);
+  const greeted = range && /\{\{\s*client\.name\s*\}\}/.test(JSON.stringify(design.body.slice(range.start, range.end)));
+  return greeted ? '' : language === 'ar' ? 'السيد/السيدة {{client.name}}،\n\n' : 'Dear {{client.name}},\n\n';
 }
 
 /**
@@ -68,6 +78,10 @@ export function DocumentComposer({
   const { toast } = useToast();
   const confirm = useConfirm();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
+  const raw = React.useMemo(() => template.doc || templateToDoc(template), [template]);
+  // The language the document prints in, and the template's wording in it.
+  const docLocale: DocLanguage = raw.direction === 'rtl' ? 'ar' : raw.direction === 'ltr' ? 'en' : (language === 'ar' ? 'ar' : 'en');
+  const doc = React.useMemo(() => inLanguage(raw, docLocale), [raw, docLocale]);
   const [title, setTitle] = React.useState(document?.title ?? template.name);
   const [clientId, setClientId] = React.useState(document?.recordType === 'client' ? document.recordId ?? '' : '');
   const [values, setValues] = React.useState<Record<string, string>>(() => (
@@ -75,7 +89,7 @@ export function DocumentComposer({
       ? { ...document.fieldValues }
       // A new letter starts with its greeting, so the client's name is filled in.
       : template.docType === 'letter'
-        ? { [NOTES_KEY]: language === 'ar' ? 'السيد/السيدة {{client.name}}،\n\n' : 'Dear {{client.name}},\n\n' }
+        ? { [NOTES_KEY]: greeting(doc, docLocale) }
         : {}
   ));
   const [clients, setClients] = React.useState<Client[]>([]);
@@ -85,7 +99,7 @@ export function DocumentComposer({
   // The text written on the page: the draft's own, or the template's wording to start from.
   const [body, setBody] = React.useState<RichNode | null>(() => (
     parseBody(document?.fieldValues[BODY_KEY])
-    ?? startingBody(template.doc || templateToDoc(template), values[NOTES_KEY] ?? '')
+    ?? startingBody(doc, values[NOTES_KEY] ?? '', docLocale)
   ));
   const [writerKey, setWriterKey] = React.useState(0);
   const writing = body !== null;
@@ -108,7 +122,6 @@ export function DocumentComposer({
     };
   }, [selectedCompany]);
 
-  const doc = React.useMemo(() => template.doc || templateToDoc(template), [template]);
   const inBody = React.useMemo(() => bodyFields(body), [body]);
   // A field added on the page keeps the name it was given; a template may name its own boxes.
   const knownLabels = React.useMemo(() => new Map(
@@ -117,6 +130,7 @@ export function DocumentComposer({
   const labelOf = (token: string) => inBody.find((f) => f.token === token)?.label
     ?? (doc as { fieldLabels?: Record<string, string> }).fieldLabels?.[token]
     ?? knownLabels.get(token)
+    ?? commonFieldName(token, language)
     ?? fieldLabel(token);
   // Fields the template asks for, plus any the notes or an earlier save use. On a
   // written page, the ones in the text: deleting a field from the text removes its box.
@@ -126,6 +140,8 @@ export function DocumentComposer({
     const extra = [...templateFields(notes), ...Object.keys(values).filter((key) => key.startsWith('field.'))];
     return [...new Set([...asked, ...extra])];
   }, [doc, inBody, notes, values, writing]);
+  // A template with no place for the text (a certificate) asks for its boxes only.
+  const usesNotes = /\{\{\s*(document|invoice)\.notes\s*\}\}/.test(JSON.stringify(doc.body)) || Boolean(notes.trim());
   const bodyJson = React.useMemo(() => (body ? JSON.stringify(body) : undefined), [body]);
   const printedValues = React.useMemo(
     () => (bodyJson ? { ...values, [BODY_KEY]: bodyJson } : values),
@@ -156,7 +172,6 @@ export function DocumentComposer({
 
   const setValue = (key: string, value: string) => setValues((prev) => ({ ...prev, [key]: value }));
 
-  const docLocale = doc.direction === 'rtl' ? 'ar' : doc.direction === 'ltr' ? 'en' : (language === 'ar' ? 'ar' : 'en');
   // What a field shows on the page: the same value the print shows.
   const valueOf = (token: string) => resolveToken(token, {
     invoice: previewInvoice,
@@ -186,7 +201,7 @@ export function DocumentComposer({
       destructive: true,
     });
     if (!ok) return;
-    setBody(startingBody(doc, ''));
+    setBody(startingBody(doc, '', docLocale));
     setWriterKey((key) => key + 1);
   };
 
@@ -262,6 +277,18 @@ export function DocumentComposer({
     return groups;
   }, [fields, language]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const printed = (fields: Record<string, string>) => (
+    <DocRenderer
+      doc={doc}
+      invoice={previewInvoice}
+      client={selectedClient}
+      company={selectedCompany}
+      template={template}
+      publicUrl={publicDocumentUrl(previewInvoice.id)}
+      fields={fields}
+    />
+  );
+
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -336,7 +363,7 @@ export function DocumentComposer({
             <p className="text-xs text-muted-foreground">
               {tr('Write on the page as in Word. Fields such as the client’s name fill themselves in; click one to jump to its box.', 'اكتب في الصفحة كما في وورد. الحقول مثل اسم العميل تُملأ تلقائيًا؛ اضغط على أي حقل للانتقال إلى خانته.')}
             </p>
-          ) : (
+          ) : usesNotes && (
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
               <Label htmlFor="doc-notes">{tr('Document notes', 'ملاحظات المستند')}</Label>
@@ -395,6 +422,7 @@ export function DocumentComposer({
                 onChange={setBody}
                 page={doc.page}
                 theme={doc.theme}
+                textStyle={wordingStyle(doc)}
                 direction={docLocale === 'ar' ? 'rtl' : 'ltr'}
                 fields={{ valueOf, labelOf, onFieldClick: focusField }}
                 fieldGroups={variableGroups.map((group) => ({ ...group, tokens: group.tokens.filter((item) => item.token !== NOTES_KEY) }))}
@@ -406,37 +434,24 @@ export function DocumentComposer({
               </p>
             </TabsContent>
             <TabsContent value="preview" className="mt-0">
-              <div className="overflow-auto rounded-lg border bg-muted/30 p-4">
-                <div className="mx-auto w-fit">
-                  <DocRenderer
-                    doc={doc}
-                    invoice={previewInvoice}
-                    client={selectedClient}
-                    company={selectedCompany}
-                    template={template}
-                    publicUrl={publicDocumentUrl(previewInvoice.id)}
-                    fields={printedValues}
-                  />
-                </div>
-              </div>
+              <PrintedSheet page={doc.page}>{printed(printedValues)}</PrintedSheet>
             </TabsContent>
           </Tabs>
         ) : (
-        <div className="min-w-0 overflow-auto rounded-lg border bg-muted/30 p-4">
-          <div className="mx-auto w-fit">
-            <DocRenderer
-              doc={doc}
-              invoice={previewInvoice}
-              client={selectedClient}
-              company={selectedCompany}
-              template={template}
-              publicUrl={publicDocumentUrl(previewInvoice.id)}
-              fields={values}
-            />
-          </div>
-        </div>
+          <PrintedSheet page={doc.page}>{printed(values)}</PrintedSheet>
         )}
       </div>
+    </div>
+  );
+}
+
+/** The whole sheet as it prints, made smaller to fit the room there is. */
+function PrintedSheet({ page, children }: { page: InvoiceDoc['page']; children: React.ReactNode }) {
+  const width = sheetWidthPx(page);
+  const { frame, zoom } = useSheetZoom(width, 34);
+  return (
+    <div ref={frame} className="min-w-0 overflow-auto rounded-lg border bg-muted/30 p-4">
+      <div style={{ width, zoom, marginInline: 'auto' }}>{children}</div>
     </div>
   );
 }
