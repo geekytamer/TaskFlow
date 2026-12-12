@@ -205,6 +205,11 @@ export function ApprovalsPage() {
                   {statusChip(w)}
                   <CompanyLabel companyId={w.companyId} className="text-xs text-muted-foreground" />
                 </div>
+                {w.reason && (
+                  <p className="mt-1 whitespace-pre-wrap text-sm" dir="auto">
+                    <span className="text-muted-foreground">{tr('Reason: ', 'السبب: ')}</span>{w.reason}
+                  </p>
+                )}
 
                 {/* The steps, in order: who is on each and where it stands. */}
                 <ol className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">

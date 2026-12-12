@@ -7904,7 +7904,7 @@ export function createServer(options: CreateServerOptions = {}) {
    * here as they are wired (spec 2026-11-03-approvals-design).
    */
   type ApprovalDoc = {
-    summary: (docId: string) => { companyId: string; number: string; amount: number; party: string | null; date: Date } | undefined;
+    summary: (docId: string) => { companyId: string; number: string; amount: number; party: string | null; date: Date; reason?: string | null } | undefined;
     settle: (req: AuthedRequest, docId: string, outcome: 'approved' | 'rejected' | 'changes_requested', note?: string) => void;
     load: (docId: string) => object | undefined;
   };
@@ -7957,12 +7957,12 @@ export function createServer(options: CreateServerOptions = {}) {
     const l = store.getLeaveRequestById(id);
     const e = l ? store.getEmployeeById(l.employeeId) : undefined;
     const day = (d: Date | string) => new Date(d).toISOString().slice(0, 10);
-    return l ? { companyId: l.companyId, number: `${day(l.startDate)} → ${day(l.endDate)}`, amount: Number(l.days) || 0, party: e?.name ?? null, date: new Date(l.startDate) } : undefined;
+    return l ? { companyId: l.companyId, number: `${day(l.startDate)} → ${day(l.endDate)}`, amount: Number(l.days) || 0, party: e?.name ?? null, date: new Date(l.startDate), reason: l.reason?.trim() || null } : undefined;
   }, (id) => store.getLeaveRequestById(id));
   approvalDocs.attendance_permission = followsRequest((id) => {
     const p = store.getAttendancePermissionById(id);
     const e = p ? store.getEmployeeById(p.employeeId) : undefined;
-    return p ? { companyId: p.companyId, number: `${p.date} · ${p.kind === 'late' ? 'late until' : 'leave from'} ${p.time}`, amount: 0, party: e?.name ?? null, date: new Date(`${p.date}T00:00:00Z`) } : undefined;
+    return p ? { companyId: p.companyId, number: `${p.date} · ${p.kind === 'late' ? 'late until' : 'leave from'} ${p.time}`, amount: 0, party: e?.name ?? null, date: new Date(`${p.date}T00:00:00Z`), reason: p.reason?.trim() || null } : undefined;
   }, (id) => store.getAttendancePermissionById(id));
   approvalDocs.purchase_requisition = followsRequest((id) => {
     const r = store.getPurchaseRequisitionById(id);

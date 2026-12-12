@@ -59,6 +59,8 @@ export interface RequestStep {
 export interface ApprovalItem {
   docType: ApprovalDocType; docId: string; companyId: string; status: ApprovalStatus;
   number: string; amount: number; party: string | null; date: string;
+  /** What the person wrote on a leave or permission request. */
+  reason?: string | null;
   level?: number; levels: number; steps: RequestStep[]; requesterId: string | null;
   onBehalfOf?: string | null; canDecide: boolean; canReassign?: boolean;
 }

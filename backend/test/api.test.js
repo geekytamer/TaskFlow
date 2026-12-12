@@ -1321,6 +1321,7 @@ test('health endpoint reports status and applied migrations', async () => {
     '190_agreement_terms_en',
     '191_group_contact_book',
     '192_email_summary',
+    '193_hr_view_own',
   ]);
 });
 
@@ -1512,10 +1513,10 @@ test('payroll run generates payslips from salaries and exports a WPS file', asyn
   assert.equal(denied.status, 403);
   const roster = await request(app).get('/companies/1/employees').set('Authorization', `Bearer ${empToken}`);
   assert.equal(roster.status, 200);
-  const seen = roster.body.find((e) => e.name === 'Aisha');
-  assert.ok(seen, 'still listed');
-  for (const field of ['basicSalary', 'allowances', 'deductions', 'bankName', 'iban', 'bankCode', 'idNumber']) assert.equal(seen[field], undefined, field);
+  // Owner 2026-12-12: an employee sees only their own record, so colleagues are not listed at all.
+  assert.equal(roster.body.find((e) => e.name === 'Aisha'), undefined, 'colleagues are not listed');
   const one = await request(app).get(`/employees/${e1.body.id}`).set('Authorization', `Bearer ${empToken}`);
+  assert.equal(one.status, 403);
   assert.equal(one.body.iban, undefined);
   assert.equal((await admin(request(app).get(`/employees/${e1.body.id}`))).body.iban, 'OM1234', 'payroll staff see it');
 });

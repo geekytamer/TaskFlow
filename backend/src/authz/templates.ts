@@ -133,7 +133,7 @@ export const LEGACY_HOLDERS: Readonly<Record<string, Row>> = {
   'commissions.pay': MGMT,
   'commissions.void': MGMT,
 
-  'hr.view': ALL, // employees, departments, leave: company access
+  'hr.view': MGMT_OR_OWN, // employees and leave: management everyone's, Employee only their own (owner 2026-12-12)
   'hr.create': MGMT,
   'hr.edit': MGMT,
   'hr.delete': MGMT,
