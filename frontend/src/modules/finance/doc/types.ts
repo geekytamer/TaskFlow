@@ -224,6 +224,21 @@ export type DocLook = 'simple' | 'formal' | 'band' | 'frame' | 'side' | 'calm';
 
 export type DocLanguage = 'ar' | 'en';
 
+/**
+ * Kept from the piece the stamp lies on, not from the page: when a table grows
+ * the stamp goes down with the signature instead of landing on the prices.
+ */
+export interface FreeStamp {
+  /** A piece of the body. */
+  piece: string;
+  /** From the side reading starts at, in % of the text's width. */
+  x: number;
+  /** From the top of the piece, in px. */
+  y: number;
+  /** The square it is drawn in, in px. */
+  w: number;
+}
+
 export interface InvoiceDoc {
   version: 1;
   page: DocPageSetup;
@@ -240,5 +255,6 @@ export interface InvoiceDoc {
   words?: Partial<Record<DocLanguage, Record<string, string>>>;
   /** The choices of the easy setup this design was made from (easy-doc.ts). */
   easy?: EasyChoices;
-  // overlay layer (repeating per-page elements) lands in P3.
+  /** The stamp put by hand anywhere on the sheet; unset prints it where the signature piece is. */
+  stamp?: FreeStamp;
 }

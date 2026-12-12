@@ -1325,7 +1325,9 @@ test('health endpoint reports status and applied migrations', async () => {
     '194_approval_alone',
     '195_library_sections',
     '196_library_details',
-    '197_platform_owner',
+    '197_assistant_spend',
+    '198_company_identity',
+    '199_platform_owner',
   ]);
 });
 

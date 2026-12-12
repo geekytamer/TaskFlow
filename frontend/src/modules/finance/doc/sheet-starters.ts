@@ -16,6 +16,9 @@ const own: SheetStarter[] = [
   { key: 'appreciation', docType: 'certificate', name: { en: 'Certificate of appreciation', ar: 'شهادة شكر وتقدير' }, description: { en: 'For a person or an organisation, with the reason.', ar: 'لشخص أو جهة مع سبب التكريم.' } },
   { key: 'completion', docType: 'certificate', name: { en: 'Certificate of completion', ar: 'شهادة إتمام دورة' }, description: { en: 'For those who finished a course or training.', ar: 'لمن أتمّ دورة أو تدريبًا.' } },
   { key: 'statement', docType: 'statement', name: { en: 'Account statement', ar: 'كشف حساب' }, description: { en: 'The period, what was invoiced and paid, and the balance due.', ar: 'الفترة، المفوتر والمدفوع، والرصيد المستحق.' } },
+  { key: 'quote', docType: 'quote', name: { en: 'Quotation', ar: 'عرض سعر' }, description: { en: 'The usual one: the client, the items, the total and the terms.', ar: 'المعتاد: العميل والأصناف والإجمالي والشروط.' } },
+  { key: 'proposal', docType: 'quote', name: { en: 'Proposal', ar: 'عرض مشروع' }, description: { en: 'Opening words, scope of work, prices, terms and acceptance.', ar: 'مقدمة ونطاق العمل والأسعار والشروط والموافقة.' } },
+  { key: 'trade', docType: 'quote', name: { en: 'Trade quotation', ar: 'عرض توريد' }, description: { en: 'One commodity: buyer, product and supply terms as rows.', ar: 'لصنف واحد: المشتري والمنتج وشروط التوريد على شكل أسطر.' } },
 ];
 
 /** What a new template of this kind can start from; the first is the usual one. */

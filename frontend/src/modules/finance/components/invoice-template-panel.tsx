@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { Check, Copy, Pencil, PlusCircle, Trash2 } from 'lucide-react';
+import { Copy, Pencil, PlusCircle, Stamp, Trash2 } from 'lucide-react';
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog';
@@ -18,8 +18,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { Switch } from '@/components/ui/switch';
-import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
 import { useCompany } from '@/context/company-context';
 import { useI18n } from '@/context/i18n-context';
@@ -29,6 +27,7 @@ import {
   createWorkTemplate,
   deleteInvoiceTemplate,
   deleteWorkTemplate,
+  getDocumentIdentity,
   getTemplateLibrary,
   moveTemplateIssuer,
   updateInvoiceTemplate,
@@ -36,29 +35,15 @@ import {
 } from '@/services/financeService';
 import type { InvoiceTemplateInput, LibraryTemplate, TemplateLibrary } from '@/services/financeService';
 import { issuerChoices, pickTemplate } from '@/lib/template-library';
-import type { InvoiceTemplate, InvoiceTemplateLayout, InvoiceColumn, InvoiceColumnAlign, InvoiceBankAccount, InvoiceSectionKey, TemplateDocumentType } from '../types';
-import { invoiceSections } from '../types';
-import { InvoiceDesigner } from './invoice-designer';
-import { letterheadRoom, readTemplateAsset, type TemplateAsset } from './template-assets';
+import type { CompanyIdentity, InvoiceTemplate, TemplateDocumentType } from '../types';
+import { CompanyIdentityDialog } from './company-identity-dialog';
+import { letterheadRoom } from './template-assets';
 import { TemplateEditor, type TemplateDraft } from './template-editor';
 import { TemplateSheetPreview } from './template-sheet-preview';
 import { easyChoicesOf, refreshEasyDoc } from '../doc/easy-doc';
 import { isSheetDoc, openDoc, starterDoc } from '../doc/edit-doc';
 import { sheetStarters } from '../doc/sheet-starters';
 import { useCompanyCurrency } from '@/lib/currency';
-import { ArrowUp, ArrowDown } from 'lucide-react';
-
-const makeId = () =>
-  (typeof crypto !== 'undefined' && 'randomUUID' in crypto)
-    ? crypto.randomUUID()
-    : `id-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-
-const defaultColumns = (): InvoiceColumn[] => [
-  { id: 'description', key: 'description', label: 'Description', visible: true, width: 55, align: 'left' },
-  { id: 'quantity', key: 'quantity', label: 'Qty', visible: true, width: 15, align: 'right' },
-  { id: 'unitPrice', key: 'unitPrice', label: 'Unit', visible: true, width: 15, align: 'right' },
-  { id: 'amount', key: 'amount', label: 'Amount', visible: true, width: 15, align: 'right' },
-];
 
 const emptyForm: InvoiceTemplateInput = {
   name: '',
@@ -90,18 +75,12 @@ const emptyForm: InvoiceTemplateInput = {
   sectionBreaks: undefined,
 };
 
-const layoutLabels: Record<InvoiceTemplateLayout, string> = {
-  classic: 'Classic',
-  modern: 'Modern',
-  compact: 'Compact',
-  letterhead: 'Letterhead',
-};
-
 const toForm = (template: InvoiceTemplate): InvoiceTemplateInput => ({
   name: template.name,
   docType: template.docType ?? 'invoice',
   layout: template.layout,
   isDefault: template.isDefault,
+  followsIdentity: template.followsIdentity === true,
   primaryColor: template.primaryColor,
   accentColor: template.accentColor,
   logoUrl: template.logoUrl || '',
@@ -157,68 +136,6 @@ const cleanForm = (form: InvoiceTemplateInput): InvoiceTemplateInput => ({
     : 0.12,
 });
 
-interface AssetUploadFieldProps {
-  label: string;
-  value?: string;
-  accept: string;
-  onFileSelected: (file: File | null) => Promise<void> | void;
-  onClear: () => void;
-  hint?: string;
-}
-
-function AssetUploadField({
-  label,
-  value,
-  accept,
-  onFileSelected,
-  onClear,
-  hint,
-}: AssetUploadFieldProps) {
-  const { language } = useI18n();
-  const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
-  const inputRef = React.useRef<HTMLInputElement | null>(null);
-  const isImage = Boolean(value && value.startsWith('data:image'));
-  const isPdf = Boolean(value && value.startsWith('data:application/pdf'));
-
-  return (
-    <div className="space-y-2">
-      <Label>{label}</Label>
-      <div className="flex items-center gap-2">
-        <Input
-          ref={inputRef}
-          type="file"
-          accept={accept}
-          onChange={(event) => onFileSelected(event.target.files?.[0] || null)}
-        />
-        {value && (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              onClear();
-              if (inputRef.current) inputRef.current.value = '';
-            }}
-          >
-            {tr('Clear', 'مسح')}
-          </Button>
-        )}
-      </div>
-      {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
-      {isImage && (
-        <img
-          src={value}
-          alt=""
-          className="max-h-20 rounded border object-contain"
-        />
-      )}
-      {isPdf && (
-        <p className="text-xs text-muted-foreground">{tr('PDF uploaded', 'تم رفع ملف PDF')}</p>
-      )}
-    </div>
-  );
-}
-
 export function InvoiceTemplatePanel({
   docType = 'invoice',
   onChanged,
@@ -233,9 +150,6 @@ export function InvoiceTemplatePanel({
   const { language } = useI18n();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
   const { toast } = useToast();
-  // A vendor bill carries amounts and tax like an invoice does, so it gets the
-  // same money-aware editing controls.
-  const financialDocument = ['invoice', 'quote', 'statement', 'bill'].includes(docType);
   const documentTypeLabel = {
     invoice: tr('Invoice', 'فاتورة'),
     delivery: tr('Delivery note', 'إشعار تسليم'),
@@ -247,15 +161,6 @@ export function InvoiceTemplatePanel({
     statement: tr('Account statement', 'كشف حساب'),
     custom: tr('Custom document', 'مستند مخصص'),
   }[docType];
-  const layoutLabel = (layout: InvoiceTemplateLayout) => {
-    const map: Record<InvoiceTemplateLayout, string> = {
-      classic: tr('Classic', 'كلاسيكي'),
-      modern: tr('Modern', 'حديث'),
-      compact: tr('Compact', 'مدمج'),
-      letterhead: tr('Letterhead', 'ترويسة'),
-    };
-    return map[layout];
-  };
   // A company with a brand starts new templates in its own colour.
   const brandColour = selectedCompany?.branding?.enabled ? selectedCompany.branding.primaryColor : undefined;
   const newTemplateForm = React.useMemo(
@@ -283,7 +188,6 @@ export function InvoiceTemplatePanel({
   };
   const [form, setForm] = React.useState<InvoiceTemplateInput>(newTemplateForm);
   const [loading, setLoading] = React.useState(true);
-  const [designing, setDesigning] = React.useState(false);
   /** The template open on the sheet editor. */
   const [editing, setEditing] = React.useState<{ start: TemplateDraft; isNew: boolean } | null>(null);
   /** Choosing what a new template starts from, when there is more than one ready sheet. */
@@ -291,6 +195,18 @@ export function InvoiceTemplatePanel({
   const starters = sheetStarters(docType);
   const { currencyCode } = useCompanyCurrency();
   const [saving, setSaving] = React.useState(false);
+  /** Papers kept once, by company; null when a company has none. */
+  const [identities, setIdentities] = React.useState<Record<string, CompanyIdentity | null>>({});
+  /** The company whose identity is open. */
+  const [identityOf, setIdentityOf] = React.useState<string | null>(null);
+  const identityFor = async (companyId: string): Promise<CompanyIdentity | null> => {
+    if (!companyId) return null;
+    if (companyId in identities) return identities[companyId];
+    const found = await getDocumentIdentity(companyId).then((d) => d.identity, () => undefined);
+    if (found === undefined) return null;
+    setIdentities((now) => ({ ...now, [companyId]: found }));
+    return found;
+  };
 
   const loadTemplates = React.useCallback(async () => {
     if (!selectedCompany) {
@@ -325,38 +241,12 @@ export function InvoiceTemplatePanel({
     loadTemplates();
   }, [loadTemplates]);
 
-  const updateForm = <K extends keyof InvoiceTemplateInput>(key: K, value: InvoiceTemplateInput[K]) => {
-    setForm((current) => ({ ...current, [key]: value }));
-  };
-
-  // ─── Column manager ───────────────────────────────────────────────────────
-  const columns = form.columns ?? defaultColumns();
-  const setColumns = (next: InvoiceColumn[]) => updateForm('columns', next);
-  const updateColumn = (id: string, patch: Partial<InvoiceColumn>) =>
-    setColumns(columns.map((c) => (c.id === id ? { ...c, ...patch } : c)));
-  const moveColumn = (index: number, dir: -1 | 1) => {
-    const next = [...columns];
-    const target = index + dir;
-    if (target < 0 || target >= next.length) return;
-    [next[index], next[target]] = [next[target], next[index]];
-    setColumns(next);
-  };
-  const addCustomColumn = () =>
-    setColumns([...columns, { id: makeId(), key: 'custom', label: 'New column', visible: true, width: 15, align: 'left' }]);
-  const removeColumn = (id: string) => setColumns(columns.filter((c) => c.id !== id));
-
-  // ─── Bank accounts ────────────────────────────────────────────────────────
-  const bankAccounts = form.bankAccounts ?? [];
-  const setBankAccounts = (next: InvoiceBankAccount[]) => updateForm('bankAccounts', next);
-  const addBankAccount = () => setBankAccounts([...bankAccounts, { id: makeId() }]);
-  const updateBankAccount = (id: string, patch: Partial<InvoiceBankAccount>) =>
-    setBankAccounts(bankAccounts.map((b) => (b.id === id ? { ...b, ...patch } : b)));
-  const removeBankAccount = (id: string) => setBankAccounts(bankAccounts.filter((b) => b.id !== id));
-
-  // ─── Section page placement ───────────────────────────────────────────────
-  const sectionBreaks = form.sectionBreaks ?? [];
-  const toggleSectionBreak = (key: InvoiceSectionKey, on: boolean) =>
-    updateForm('sectionBreaks', on ? [...sectionBreaks, key] : sectionBreaks.filter((k) => k !== key));
+  // The editor draws a template with its company's papers, so they are read before it opens.
+  const paperOf = templates.find((t) => t.id === selectedTemplateId)?.companyId ?? issuerId;
+  React.useEffect(() => {
+    if (paperOf && issuers.some((c) => c.id === paperOf)) void identityFor(paperOf);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paperOf, issuers]);
 
   const selectTemplate = (template: InvoiceTemplate) => {
     setSelectedTemplateId(template.id);
@@ -367,6 +257,7 @@ export function InvoiceTemplatePanel({
   const startNewTemplate = async (starter = starters[0]) => {
     setChoosing(false);
     const issuer = defaultIssuer();
+    const identity = await identityFor(issuer);
     setSelectedTemplateId(undefined);
     setIssuerId(issuer);
     // The company's papers are the same on every template: start from the ones it already uploaded.
@@ -381,6 +272,8 @@ export function InvoiceTemplatePanel({
     const from = last ? toForm(last) : undefined;
     const start: InvoiceTemplateInput = {
       ...newTemplateForm,
+      // The company's papers are kept once: a new template prints with them.
+      followsIdentity: Boolean(identity),
       name: starters.length > 1 ? tr(starter.name.en, starter.name.ar) : `${documentTypeLabel} ${templates.length + 1}`,
       isDefault: templates.length === 0,
       primaryColor: brandColour ?? newTemplateForm.primaryColor,
@@ -406,10 +299,9 @@ export function InvoiceTemplatePanel({
     setForm(current ? toForm(current) : newTemplateForm);
   };
 
-  const handleSave = async (draft?: TemplateDraft) => {
+  const handleSave = async (draft: TemplateDraft) => {
     if (!selectedCompany) return;
-    const cleaned = cleanForm(draft?.form ?? form);
-    const payload = draft ? { ...cleaned, docType, doc: draft.doc } : refreshEasyDoc(cleaned as never) as InvoiceTemplateInput;
+    const payload: InvoiceTemplateInput = { ...cleanForm(draft.form), docType, doc: draft.doc };
     if (!payload.name) {
       toast({
         variant: 'destructive',
@@ -522,24 +414,6 @@ export function InvoiceTemplatePanel({
     }
   };
 
-  const handleAssetUpload = async (
-    field: TemplateAsset,
-    file: File | null,
-  ) => {
-    if (!file) return;
-    try {
-      const patch = await readTemplateAsset(field, file, tr);
-      setForm((current) => ({ ...current, ...patch }));
-      if (patch.letterheadImageUrl) toast({ title: tr('Letterhead ready', 'الترويسة جاهزة'), description: tr('Set as the page background.', 'تم تعيينها كخلفية للصفحة.') });
-    } catch (error: any) {
-      toast({
-        variant: 'destructive',
-        title: tr('Upload failed', 'فشل الرفع'),
-        description: error?.message || tr('Could not process selected file.', 'تعذّرت معالجة الملف المحدد.'),
-      });
-    }
-  };
-
   if (!selectedCompany) {
     return (
       <div className="rounded-lg border">
@@ -554,6 +428,26 @@ export function InvoiceTemplatePanel({
   // The issuing company's own details print on the template: preview and design with them.
   const issuingCompany = allCompanies.find((c) => c.id === (selectedTemplate?.companyId ?? issuerId)) ?? selectedCompany;
   const readOnly = Boolean(selectedTemplate && !selectedTemplate.canEdit);
+  // Another issuing company chosen while a new template is open brings its own papers.
+  const editingIssuer = selectedTemplate?.companyId ?? issuerId;
+  const identityDialog = identityOf && (
+    <CompanyIdentityDialog
+      companies={(editing ? issuers.filter((c) => c.id === identityOf) : issuers).map((c) => ({ id: c.id, name: issuerName(c.id), company: allCompanies.find((x) => x.id === c.id) }))}
+      companyId={identityOf}
+      currency={currencyCode}
+      brandColour={brandColour}
+      onClose={() => setIdentityOf(null)}
+      onSaved={(companyId, saved) => {
+        setIdentityOf(null);
+        setIdentities((now) => ({ ...now, [companyId]: saved.identity }));
+        void reload().then((data) => {
+          const current = data.templates.find((t) => t.id === selectedTemplateId);
+          if (current) setForm(toForm(current));
+        });
+        onChanged?.();
+      }}
+    />
+  );
   const issuerPicker = manyIssuers && (
             <div className="space-y-1">
               <Label>{tr('Issued by', 'الشركة المُصدِرة')}</Label>
@@ -590,6 +484,7 @@ export function InvoiceTemplatePanel({
           );
   if (editing) {
     return (
+      <>
       <TemplateEditor
         start={editing.start}
         isNew={editing.isNew}
@@ -598,343 +493,15 @@ export function InvoiceTemplatePanel({
         currency={currencyCode}
         saving={saving}
         header={issuerPicker || undefined}
+        identity={identities[editingIssuer]}
+        onIdentity={issuers.some((c) => c.id === editingIssuer) ? () => setIdentityOf(editingIssuer) : undefined}
         onSave={(draft) => void handleSave(draft)}
         onClose={closeEditor}
       />
+      {identityDialog}
+      </>
     );
   }
-  if (designing && selectedTemplate) {
-    return (
-      <InvoiceDesigner
-        template={selectedTemplate}
-        company={issuingCompany}
-        onClose={() => setDesigning(false)}
-        onSaved={() => {
-          setDesigning(false);
-          loadTemplates();
-          onChanged?.();
-        }}
-      />
-    );
-  }
-
-  const settings = (
-    <>
-          <div className="grid gap-4 md:grid-cols-2">
-            <div className="space-y-1">
-              <Label>{tr('Name', 'الاسم')}</Label>
-              <Input value={form.name} onChange={(event) => updateForm('name', event.target.value)} />
-            </div>
-            <div className="space-y-1">
-              <Label>{tr('Layout', 'التخطيط')}</Label>
-              <Select
-                value={form.layout}
-                onValueChange={(value) => updateForm('layout', value as InvoiceTemplateLayout)}
-              >
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {(Object.keys(layoutLabels) as InvoiceTemplateLayout[]).map((layout) => (
-                    <SelectItem key={layout} value={layout}>
-                      {layoutLabel(layout)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-1">
-              <Label>{tr('Primary Color', 'اللون الأساسي')}</Label>
-              <div className="flex gap-2">
-                <Input
-                  type="color"
-                  value={form.primaryColor}
-                  onChange={(event) => updateForm('primaryColor', event.target.value)}
-                  className="h-10 w-16 p-1"
-                />
-                <Input
-                  value={form.primaryColor}
-                  onChange={(event) => updateForm('primaryColor', event.target.value)}
-                />
-              </div>
-            </div>
-            <div className="space-y-1">
-              <Label>{tr('Accent Color', 'اللون المميّز')}</Label>
-              <div className="flex gap-2">
-                <Input
-                  type="color"
-                  value={form.accentColor}
-                  onChange={(event) => updateForm('accentColor', event.target.value)}
-                  className="h-10 w-16 p-1"
-                />
-                <Input
-                  value={form.accentColor}
-                  onChange={(event) => updateForm('accentColor', event.target.value)}
-                />
-              </div>
-            </div>
-          </div>
-
-          <div className="grid gap-4 md:grid-cols-2">
-            <AssetUploadField
-              label={tr('Logo', 'الشعار')}
-              value={form.logoUrl || ''}
-              accept="image/*"
-              onFileSelected={(file) => handleAssetUpload('logoUrl', file)}
-              onClear={() => updateForm('logoUrl', '')}
-            />
-            <AssetUploadField
-              label={tr('Header Image', 'صورة الترويسة')}
-              value={form.headerImageUrl || ''}
-              accept="image/*"
-              onFileSelected={(file) => handleAssetUpload('headerImageUrl', file)}
-              onClear={() => updateForm('headerImageUrl', '')}
-            />
-            <AssetUploadField
-              label={tr('Footer Image', 'صورة التذييل')}
-              value={form.footerImageUrl || ''}
-              accept="image/*"
-              onFileSelected={(file) => handleAssetUpload('footerImageUrl', file)}
-              onClear={() => updateForm('footerImageUrl', '')}
-            />
-            <AssetUploadField
-              label={tr('Letterhead Background', 'خلفية الترويسة')}
-              // Preview the rendered background — that is what actually prints,
-              // and the raw upload is no longer retained.
-              value={form.letterheadImageUrl || form.letterheadPdfUrl || ''}
-              accept="image/*,application/pdf"
-              onFileSelected={(file) => handleAssetUpload('letterheadPdfUrl', file)}
-              onClear={() => { updateForm('letterheadPdfUrl', ''); updateForm('letterheadImageUrl', ''); }}
-              hint={tr('PDF or image. The page is sized to a fixed sheet with this as the background.', 'ملف PDF أو صورة. يتم ضبط حجم الصفحة على ورقة ثابتة باستخدام هذا كخلفية.')}
-            />
-            <AssetUploadField
-              label={tr('Stamp', 'الختم')}
-              value={form.stampUrl || ''}
-              accept="image/*"
-              onFileSelected={(file) => handleAssetUpload('stampUrl', file)}
-              onClear={() => updateForm('stampUrl', '')}
-              hint={tr('Shown near the signature on the document.', 'يظهر بجانب التوقيع على المستند.')}
-            />
-            <AssetUploadField
-              label={tr('Signature', 'التوقيع')}
-              value={form.signatureUrl || ''}
-              accept="image/*"
-              onFileSelected={(file) => handleAssetUpload('signatureUrl', file)}
-              onClear={() => updateForm('signatureUrl', '')}
-            />
-          </div>
-
-          <div className="space-y-1">
-            <Label>{tr('Signature label', 'تسمية التوقيع')}</Label>
-            <Input
-              value={form.signatureLabel || ''}
-              onChange={(event) => updateForm('signatureLabel', event.target.value)}
-              placeholder={tr('Authorized signature', 'التوقيع المعتمد')}
-            />
-          </div>
-
-          <div className="grid gap-4 md:grid-cols-3">
-            <div className={financialDocument ? 'space-y-1' : 'hidden'}>
-              <Label>{tr('Payment Instructions', 'تعليمات الدفع')}</Label>
-              <Textarea
-                value={form.paymentInstructions || ''}
-                onChange={(event) => updateForm('paymentInstructions', event.target.value)}
-                rows={4}
-              />
-            </div>
-            <div className="space-y-1">
-              <Label>{tr('Terms', 'الشروط')}</Label>
-              <Textarea
-                value={form.terms || ''}
-                onChange={(event) => updateForm('terms', event.target.value)}
-                rows={4}
-              />
-            </div>
-            <div className="space-y-1">
-              <Label>{tr('Footer Note', 'ملاحظة التذييل')}</Label>
-              <Textarea
-                value={form.footerNote || ''}
-                onChange={(event) => updateForm('footerNote', event.target.value)}
-                rows={4}
-              />
-            </div>
-          </div>
-
-          {/* Line-item columns */}
-          <div className={`${financialDocument ? '' : 'hidden'} rounded-lg border p-4 space-y-3`}>
-            <div className="flex items-center justify-between">
-              <div>
-                <Label className="text-sm font-semibold">{tr('Line-item columns', 'أعمدة البنود')}</Label>
-                <p className="text-xs text-muted-foreground">{tr('Show/hide, reorder, rename and add custom columns.', 'إظهار/إخفاء وإعادة ترتيب وإعادة تسمية وإضافة أعمدة مخصصة.')}</p>
-              </div>
-              <div className="flex gap-2">
-                <Button type="button" size="sm" variant="outline" onClick={() => setColumns(defaultColumns())}>{tr('Reset', 'إعادة تعيين')}</Button>
-                <Button type="button" size="sm" variant="outline" onClick={addCustomColumn}>
-                  <PlusCircle className="me-1 h-3.5 w-3.5" /> {tr('Custom column', 'عمود مخصص')}
-                </Button>
-              </div>
-            </div>
-            <div className="space-y-2">
-              {columns.map((col, index) => (
-                <div key={col.id} className="flex flex-wrap items-center gap-2 rounded border bg-muted/20 p-2">
-                  <div className="flex flex-col">
-                    <button type="button" className="text-muted-foreground hover:text-foreground disabled:opacity-30" disabled={index === 0} onClick={() => moveColumn(index, -1)}><ArrowUp className="h-3.5 w-3.5" /></button>
-                    <button type="button" className="text-muted-foreground hover:text-foreground disabled:opacity-30" disabled={index === columns.length - 1} onClick={() => moveColumn(index, 1)}><ArrowDown className="h-3.5 w-3.5" /></button>
-                  </div>
-                  <Switch checked={col.visible} onCheckedChange={(v) => updateColumn(col.id, { visible: v })} />
-                  <Input className="h-8 w-40" value={col.label} onChange={(e) => updateColumn(col.id, { label: e.target.value })} placeholder={tr('Header', 'العنوان')} />
-                  <Badge variant="outline" className="text-[10px]">{col.key === 'custom' ? tr('custom', 'مخصص') : col.key}</Badge>
-                  <Input className="h-8 w-20" type="number" min="5" max="80" value={col.width ?? ''} onChange={(e) => updateColumn(col.id, { width: e.target.value ? Number(e.target.value) : undefined })} placeholder={tr('width%', 'العرض٪')} />
-                  <Select value={col.align ?? 'left'} onValueChange={(v) => updateColumn(col.id, { align: v as InvoiceColumnAlign })}>
-                    <SelectTrigger className="h-8 w-24"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="left">{tr('Left', 'يسار')}</SelectItem>
-                      <SelectItem value="center">{tr('Center', 'وسط')}</SelectItem>
-                      <SelectItem value="right">{tr('Right', 'يمين')}</SelectItem>
-                    </SelectContent>
-                  </Select>
-                  {col.key === 'custom' && (
-                    <Button type="button" size="sm" variant="ghost" className="h-8 px-2 text-muted-foreground hover:text-destructive" onClick={() => removeColumn(col.id)}>
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </Button>
-                  )}
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {/* Payment / bank accounts */}
-          <div className={`${financialDocument ? '' : 'hidden'} rounded-lg border p-4 space-y-3`}>
-            <div className="flex items-center justify-between">
-              <div>
-                <Label className="text-sm font-semibold">{tr('Bank accounts', 'الحسابات البنكية')}</Label>
-                <p className="text-xs text-muted-foreground">{tr('Shown in the payment section of the invoice.', 'تظهر في قسم الدفع من الفاتورة.')}</p>
-              </div>
-              <Button type="button" size="sm" variant="outline" onClick={addBankAccount}>
-                <PlusCircle className="me-1 h-3.5 w-3.5" /> {tr('Add account', 'إضافة حساب')}
-              </Button>
-            </div>
-            {bankAccounts.length === 0 && <p className="text-xs text-muted-foreground">{tr('No bank accounts added.', 'لم تتم إضافة حسابات بنكية.')}</p>}
-            <div className="space-y-3">
-              {bankAccounts.map((bank) => (
-                <div key={bank.id} className="rounded border bg-muted/20 p-3 space-y-2">
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    <Input className="h-8" value={bank.bankName ?? ''} onChange={(e) => updateBankAccount(bank.id, { bankName: e.target.value })} placeholder={tr('Bank name', 'اسم البنك')} />
-                    <Input className="h-8" value={bank.accountHolder ?? ''} onChange={(e) => updateBankAccount(bank.id, { accountHolder: e.target.value })} placeholder={tr('Account holder', 'صاحب الحساب')} />
-                    <Input className="h-8" value={bank.accountNumber ?? ''} onChange={(e) => updateBankAccount(bank.id, { accountNumber: e.target.value })} placeholder={tr('Account number', 'رقم الحساب')} />
-                    <Input className="h-8" value={bank.iban ?? ''} onChange={(e) => updateBankAccount(bank.id, { iban: e.target.value })} placeholder="IBAN" />
-                    <Input className="h-8" value={bank.swift ?? ''} onChange={(e) => updateBankAccount(bank.id, { swift: e.target.value })} placeholder="SWIFT / BIC" />
-                    <Input className="h-8" value={bank.currency ?? ''} onChange={(e) => updateBankAccount(bank.id, { currency: e.target.value })} placeholder={tr('Currency (e.g. USD)', 'العملة (مثل USD)')} />
-                  </div>
-                  <div className="flex justify-end">
-                    <Button type="button" size="sm" variant="ghost" className="h-7 text-xs text-muted-foreground hover:text-destructive gap-1" onClick={() => removeBankAccount(bank.id)}>
-                      <Trash2 className="h-3.5 w-3.5" /> {tr('Remove', 'إزالة')}
-                    </Button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {/* QR code */}
-          <div className="rounded-lg border p-4 space-y-3">
-            <div className="flex items-center justify-between gap-4">
-              <div>
-                <Label className="text-sm font-semibold">{tr('QR code', 'رمز الاستجابة السريعة')}</Label>
-                <p className="text-xs text-muted-foreground">{tr('A scannable code linking to a public, downloadable copy of the document.', 'رمز قابل للمسح يربط بنسخة عامة قابلة للتنزيل من المستند.')}</p>
-              </div>
-              <Switch checked={form.qrEnabled !== false} onCheckedChange={(v) => updateForm('qrEnabled', v)} />
-            </div>
-            {form.qrEnabled !== false && (
-              <div className="space-y-1 max-w-[200px]">
-                <Label className="text-xs">{tr('Footer position', 'موضع التذييل')}</Label>
-                <Select value={form.qrPosition || 'center'} onValueChange={(v) => updateForm('qrPosition', v as 'left' | 'center' | 'right')}>
-                  <SelectTrigger className="h-9"><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="left">{tr('Left', 'يسار')}</SelectItem>
-                    <SelectItem value="center">{tr('Center', 'وسط')}</SelectItem>
-                    <SelectItem value="right">{tr('Right', 'يمين')}</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-            )}
-          </div>
-
-          {/* Page placement */}
-          <div className={`${financialDocument ? '' : 'hidden'} rounded-lg border p-4 space-y-3`}>
-            <div>
-              <Label className="text-sm font-semibold">{tr('Page placement', 'توزيع الصفحات')}</Label>
-              <p className="text-xs text-muted-foreground">{tr('Push a section onto its own page when printing. Everything from that section onward starts on a new page.', 'دفع قسم إلى صفحة خاصة به عند الطباعة. كل ما يلي ذلك القسم يبدأ في صفحة جديدة.')}</p>
-            </div>
-            <div className="grid gap-2 sm:grid-cols-2">
-              {invoiceSections.map((section) => (
-                <label key={section.key} className="flex items-center justify-between gap-2 rounded border bg-muted/20 px-3 py-2 text-sm">
-                  <span>{section.label}</span>
-                  <Switch
-                    checked={(form.sectionBreaks ?? []).includes(section.key)}
-                    onCheckedChange={(v) => toggleSectionBreak(section.key, v)}
-                  />
-                </label>
-              ))}
-            </div>
-          </div>
-
-          <div className="flex flex-wrap gap-6">
-            <label className="flex items-center gap-2 text-sm">
-              <Switch
-                checked={form.isDefault}
-                onCheckedChange={(checked) => updateForm('isDefault', checked)}
-              />
-              {tr('Default template', 'القالب الافتراضي')}
-            </label>
-            <label className="flex items-center gap-2 text-sm">
-              <Switch
-                checked={form.showCompanyAddress}
-                onCheckedChange={(checked) => updateForm('showCompanyAddress', checked)}
-              />
-              {tr('Show company address', 'إظهار عنوان الشركة')}
-            </label>
-            <label className="flex items-center gap-2 text-sm">
-              <Switch
-                checked={form.showTaxId}
-                onCheckedChange={(checked) => updateForm('showTaxId', checked)}
-              />
-              {tr('Show VAT Number', 'إظهار رقم ضريبة القيمة المضافة')}
-            </label>
-          </div>
-
-          <div className="grid gap-4 md:grid-cols-3">
-            <div className="flex items-center gap-2 pt-6">
-              <Switch
-                checked={form.watermarkEnabled}
-                onCheckedChange={(checked) => updateForm('watermarkEnabled', checked)}
-              />
-              <Label>{tr('Enable watermark', 'تفعيل العلامة المائية')}</Label>
-            </div>
-            <div className="space-y-1">
-              <Label>{tr('Watermark Text', 'نص العلامة المائية')}</Label>
-              <Input
-                value={form.watermarkText || ''}
-                onChange={(event) => updateForm('watermarkText', event.target.value)}
-                placeholder="DRAFT"
-              />
-            </div>
-            <div className="space-y-1">
-              <Label>{tr('Watermark Opacity', 'شفافية العلامة المائية')} ({Math.round((form.watermarkOpacity ?? 0.12) * 100)}%)</Label>
-              <Input
-                type="range"
-                min="0.05"
-                max="0.4"
-                step="0.01"
-                value={form.watermarkOpacity ?? 0.12}
-                onChange={(event) => updateForm('watermarkOpacity', Number(event.target.value))}
-              />
-            </div>
-          </div>
-
-    </>
-  );
-
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-[280px_minmax(0,1fr)]">
       <div className="space-y-3">
@@ -942,6 +509,12 @@ export function InvoiceTemplatePanel({
           <PlusCircle className="me-2 h-4 w-4" />
           {tr('New Template', 'قالب جديد')}
         </Button>
+        {issuers.length > 0 && (
+          <Button type="button" variant="outline" className="w-full justify-start" onClick={() => setIdentityOf(defaultIssuer())}>
+            <Stamp className="me-2 h-4 w-4" />
+            {tr('Company identity', 'هوية الشركة')}
+          </Button>
+        )}
         <div className="space-y-2">
           {loading && (
             <div className="rounded-lg border p-4 text-sm text-muted-foreground">
@@ -953,7 +526,7 @@ export function InvoiceTemplatePanel({
               key={template.id}
               type="button"
               onClick={() => selectTemplate(template)}
-              className={`w-full rounded-lg border p-3 text-left transition-colors ${
+              className={`w-full rounded-lg border p-3 text-start transition-colors ${
                 template.id === selectedTemplateId ? 'border-primary bg-muted' : 'hover:bg-muted/50'
               }`}
             >
@@ -975,6 +548,7 @@ export function InvoiceTemplatePanel({
                   className="h-3 w-3 rounded-full border"
                   style={{ backgroundColor: template.accentColor }}
                 />
+                {template.followsIdentity && <span>{tr('Company identity', 'هوية الشركة')}</span>}
               </div>
             </button>
           ))}
@@ -1031,19 +605,6 @@ export function InvoiceTemplatePanel({
           {selectedTemplate ? (
             <>
               <TemplateSheetPreview template={{ ...refreshEasyDoc({ ...form, docType } as unknown as InvoiceTemplate), id: selectedTemplate.id }} company={issuingCompany} currency={currencyCode} />
-              {!readOnly && (
-                <details className="rounded-lg border p-4">
-                  <summary className="cursor-pointer text-sm font-semibold">{tr('Advanced settings', 'إعدادات متقدمة')}</summary>
-                  <div className="space-y-5 pt-4">
-                    <div className="flex flex-wrap justify-end gap-2">
-                      <Button type="button" variant="outline" size="sm" onClick={() => setDesigning(true)}>{tr('Design piece by piece', 'تصميم قطعة قطعة')}</Button>
-                      {!isSheetDoc(form.doc) && <Button type="button" size="sm" onClick={() => void handleSave()} disabled={saving}><Check className="me-2 h-4 w-4" />{tr('Save', 'حفظ')}</Button>}
-                    </div>
-                    {/* A template written on the sheet keeps everything there. */}
-                    {!isSheetDoc(form.doc) && settings}
-                  </div>
-                </details>
-              )}
             </>
           ) : !loading && (
             <div className="flex flex-col items-center gap-3 py-10 text-center text-sm text-muted-foreground">
@@ -1053,6 +614,8 @@ export function InvoiceTemplatePanel({
           )}
         </CardContent>
       </Card>
+
+      {identityDialog}
 
       <Dialog open={choosing} onOpenChange={setChoosing}>
         <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto">

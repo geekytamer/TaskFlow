@@ -2,7 +2,7 @@
 
 import * as React from 'react';
 import {
-  AlignCenter, AlignLeft, AlignRight, ArrowDown, ArrowUp, Bold, Columns3, Copy, Landmark, Minus, Plus, Stamp, Trash2, Upload,
+  AlignCenter, AlignLeft, AlignRight, ArrowDown, ArrowUp, Bold, Columns3, Copy, Landmark, Minus, Plus, Stamp, Trash2, Undo2, Upload,
 } from 'lucide-react';
 import {
   DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
@@ -63,6 +63,20 @@ const Tool = React.forwardRef<HTMLButtonElement, ToolProps>(function Tool({ labe
     </button>
   );
 });
+
+/** The stamp put by hand on the sheet. */
+export function StampToolbar({ ar, onSize, onSettle, onPicture }: { ar: boolean; onSize: (by: number) => void; onSettle: () => void; onPicture: () => void }) {
+  const tr = (en: string, arabic: string) => (ar ? arabic : en);
+  return (
+    <div role="toolbar" aria-label={tr('Options of the stamp', 'خيارات الختم')} className="flex items-center gap-0.5 whitespace-nowrap text-white">
+      <Tool label={tr('Smaller', 'أصغر')} onClick={() => onSize(-10)}><Minus className="h-4 w-4" /></Tool>
+      <Tool label={tr('Bigger', 'أكبر')} onClick={() => onSize(10)}><Plus className="h-4 w-4" /></Tool>
+      <Tool label={tr('Change the picture', 'تغيير الصورة')} onClick={onPicture}><Upload className="h-4 w-4" /></Tool>
+      <Gap />
+      <Tool label={tr('Back to the signature', 'رجّعه عند التوقيع')} onClick={onSettle}><Undo2 className="h-4 w-4 rtl:-scale-x-100" />{tr('Back to the signature', 'رجّعه عند التوقيع')}</Tool>
+    </div>
+  );
+}
 
 const Gap = () => <span className="mx-1 h-5 w-px shrink-0 bg-white/20" aria-hidden="true" />;
 
@@ -127,6 +141,12 @@ export function SheetToolbar({ doc, block, path, docType, sheet, ar, change, onS
     const now = d.body.flatMap(function all(b): Block[] { return b.type === 'container' ? b.children.flatMap(all) : [b]; }).find((b) => b.id === id) as LineItemsBlock | undefined;
     return now ? patchBlock(d, id, { columns: next(now.columns ?? []) } as Partial<Block>) : d;
   });
+  // The column whose heading is being written.
+  const column = path?.startsWith('columns.') ? columns.find((c) => c.id === path.slice('columns.'.length)) : undefined;
+  const setColumn = (next: Partial<InvoiceColumn>) => setColumns((now) => now.map((c) => (c.id === column?.id ? { ...c, ...next } : c)));
+  const columnWidth = column?.width ?? Math.max(10, 100 - columns.filter((c) => c.visible && c.id !== column?.id).reduce((sum, c) => sum + (c.width ?? 10), 0));
+  const columnAlign = column?.align ?? (['description', 'sku', 'unit'].includes(column?.key ?? '') ? 'left' : 'right');
+  const ColumnAlignIcon = columnAlign === 'center' ? AlignCenter : (columnAlign === 'left') === (sheet === 'ar') ? AlignRight : AlignLeft;
   const worded = (type === 'lineItems' ? (applyWords([block], doc.words, sheet)[0] as LineItemsBlock).columns : undefined) ?? [];
   const stay = (event: Event) => event.preventDefault();
   const groups = React.useMemo(() => {
@@ -197,6 +217,14 @@ export function SheetToolbar({ doc, block, path, docType, sheet, ar, change, onS
             )}
           </DropdownMenuContent>
         </DropdownMenu>
+      )}
+
+      {column && (
+        <>
+          <Tool label={tr('Narrower column', 'عمود أضيق')} disabled={columnWidth <= 5} onClick={() => setColumn({ width: Math.max(5, columnWidth - 3) })}><Minus className="h-4 w-4" /></Tool>
+          <Tool label={tr('Wider column', 'عمود أعرض')} disabled={columnWidth >= 80} onClick={() => setColumn({ width: Math.min(80, columnWidth + 3) })}><Plus className="h-4 w-4" /></Tool>
+          <Tool label={tr('Column alignment', 'محاذاة العمود')} onClick={() => setColumn({ align: columnAlign === 'left' ? 'center' : columnAlign === 'center' ? 'right' : 'left' })}><ColumnAlignIcon className="h-4 w-4" /></Tool>
+        </>
       )}
 
       {type === 'totals' && ([['showSubtotal', tr('Subtotal', 'المجموع')], ['showTax', tr('Tax', 'الضريبة')]] as const).map(([key, label]) => {

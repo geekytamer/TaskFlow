@@ -147,6 +147,7 @@ import {
   requireNamesLeft,
 } from './validation';
 import { validateInvoiceDoc } from './invoice-doc';
+import { parseIdentity } from './finance/company-identity';
 import type { RouteContext } from './routes/context';
 import { type AuthedRequest, companyManagementRoles, handler } from './routes/shared';
 import { parsePayoutAccounts } from './payout-accounts';
@@ -937,7 +938,7 @@ export function createServer(options: CreateServerOptions = {}) {
   // the stricter global upload limit.
   const templateAssetJson = express.json({ limit: '12mb' });
   app.use((req, res, next) => (
-    /^\/(?:companies\/[^/]+\/)?(?:invoice-templates|document-templates|documents)(?:\/|$)/
+    /^\/(?:companies\/[^/]+\/)?(?:invoice-templates|work-templates|document-identity|document-templates|documents)(?:\/|$)/
       .test(req.path)
       ? templateAssetJson(req, res, next)
       : next()
@@ -2347,6 +2348,7 @@ export function createServer(options: CreateServerOptions = {}) {
           ? enumValue(record.layout, 'layout', invoiceTemplateLayouts)
           : undefined,
       isDefault: record.isDefault !== undefined ? optionalBoolean(record.isDefault) : undefined,
+      followsIdentity: record.followsIdentity !== undefined ? optionalBoolean(record.followsIdentity) : undefined,
       primaryColor: record.primaryColor !== undefined ? requiredString(record.primaryColor, 'primaryColor') : undefined,
       accentColor: record.accentColor !== undefined ? requiredString(record.accentColor, 'accentColor') : undefined,
       // Asset/text fields are clearable: a present-but-empty value (null or '')
@@ -3236,6 +3238,7 @@ export function createServer(options: CreateServerOptions = {}) {
     docType: payload.docType ?? 'invoice',
     layout: payload.layout!,
     isDefault: payload.isDefault ?? false,
+    followsIdentity: payload.followsIdentity ?? false,
     primaryColor: payload.primaryColor!,
     accentColor: payload.accentColor!,
     logoUrl: payload.logoUrl,
@@ -3375,6 +3378,41 @@ export function createServer(options: CreateServerOptions = {}) {
       }
     }
     res.json({ templates, companies, missing });
+  }));
+
+  // ─── What a company puts on its papers (finance/company-identity.ts) ─────
+  // Read and changed by whoever reads and changes the company's templates.
+  const identityView = (req: AuthedRequest, companyId: string) => {
+    const keys = templateKeys(companyId);
+    if (!reaches(req, companyId)) throw forbidden(companyId, keys.view);
+    requirePermission(req, companyId, keys.view, companyManagementRoles);
+    const { templates, suggested } = store.templatesAndIdentity(companyId);
+    const identity = store.identity.get(companyId) ?? null;
+    return { identity, suggested: identity ? null : suggested, templates, canEdit: allowsKey(req, companyId, keys.edit, companyManagementRoles) };
+  };
+
+  app.get('/companies/:companyId/document-identity', authMiddleware, handler((req, res) => {
+    if (!store.getCompanyById(req.params.companyId)) throw new HttpError(404, 'Company not found.');
+    requireCompanyAccess(req, req.params.companyId);
+    res.json(identityView(req, req.params.companyId));
+  }));
+
+  /** Saves the identity and, when a list is sent, which of the company's templates follow it. */
+  app.put('/companies/:companyId/document-identity', authMiddleware, handler((req, res) => {
+    const { companyId } = req.params;
+    if (!store.getCompanyById(companyId)) throw new HttpError(404, 'Company not found.');
+    requireCompanyAccess(req, companyId);
+    const { edit } = templateKeys(companyId);
+    if (!reaches(req, companyId)) throw forbidden(companyId, edit);
+    requirePermission(req, companyId, edit, companyManagementRoles);
+    const body = asRecord(req.body, 'body');
+    const identity = parseIdentity(body.identity);
+    const { follows } = body;
+    if (follows !== undefined && (!Array.isArray(follows) || follows.some((id) => typeof id !== 'string'))) throw new HttpError(400, 'follows must be a list of template ids.');
+    const own = store.templatesAndIdentity(companyId).templates;
+    if (Array.isArray(follows) && follows.some((id) => !own.some((t) => t.id === id))) throw new HttpError(400, 'A template in follows is not one of this company’s.');
+    withActor(req, () => store.saveCompanyIdentity(companyId, identity, follows as string[] | undefined, req.user!.id));
+    res.json(identityView(req, companyId));
   }));
 
   /** A group template (no issuing company): only in a group with no register, only a work kind. */

@@ -1,39 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-test('page-flow blocks stay at the document root when a group is selected', async () => {
-  const { insertDesignerBlock } = await import('./invoice-designer');
-  const group = {
-    id: 'group',
-    type: 'container',
-    layout: 'stack',
-    children: [{ id: 'inside', type: 'text', content: 'Inside group' }],
-  } as never;
-
-  const withTable = insertDesignerBlock([group], 'group', {
-    id: 'table',
-    type: 'lineItems',
-  } as never);
-  const withBreak = insertDesignerBlock(withTable, 'group', {
-    id: 'break',
-    type: 'pageBreak',
-  } as never);
-
-  assert.deepEqual(
-    withBreak.map((block) => block.id),
-    ['group', 'table', 'break'],
-  );
-  assert.deepEqual(
-    withBreak[0].type === 'container'
-      ? withBreak[0].children.map((block) => block.id)
-      : [],
-    ['inside'],
-  );
-});
-
 test('the proposal starter is a valid quote layout with intro, scope and terms slots', async () => {
-  const { proposalDoc } = await import('../doc/presets');
-  const { validateInvoiceDoc } = await import('../doc/validation');
+  const { proposalDoc } = await import('./presets');
+  const { validateInvoiceDoc } = await import('./validation');
   const doc = proposalDoc();
   assert.deepEqual(validateInvoiceDoc(doc), []);
   const slots: string[] = [];
@@ -44,10 +14,9 @@ test('the proposal starter is a valid quote layout with intro, scope and terms s
   assert.ok(columns.includes('"key":"index"') && columns.includes('"key":"unit"'));
 });
 
-test('the proposal preset is listed and its words localise to Arabic', async () => {
-  const { invoicePresets, proposalDoc } = await import('../doc/presets');
-  const { localizeLabel, docStrings } = await import('../doc/strings');
-  assert.ok(invoicePresets.some((p) => p.id === 'proposal'));
+test('the words of the proposal localise to Arabic', async () => {
+  const { proposalDoc } = await import('./presets');
+  const { localizeLabel, docStrings } = await import('./strings');
   const ar = docStrings('ar');
   const doc: any = proposalDoc();
   const slot = (name: string) => doc.body.find((b: any) => b.type === 'slot' && b.slot === name);
@@ -60,8 +29,8 @@ test('the proposal preset is listed and its words localise to Arabic', async () 
 });
 
 test('the proposal details labels read Issue date and Quotation no. and localise to Arabic', async () => {
-  const { proposalDoc } = await import('../doc/presets');
-  const { localizeLabel, docStrings } = await import('../doc/strings');
+  const { proposalDoc } = await import('./presets');
+  const { localizeLabel, docStrings } = await import('./strings');
   const ar = docStrings('ar');
   const meta: any = (proposalDoc() as any).body.find((b: any) => b.id === 'p-meta');
   const labels = meta.fields.map((f: any) => f.label);
@@ -75,16 +44,38 @@ test('the proposal details labels read Issue date and Quotation no. and localise
 });
 
 test('the trade quotation starter is a valid quote layout with both-language labels and fill-in fields', async () => {
-  const { invoicePresets } = await import('../doc/presets');
-  const { validateInvoiceDoc } = await import('../doc/validation');
-  const { templateFields } = await import('../doc/tokens');
-  const preset = invoicePresets.find((p) => p.id === 'trade');
-  assert.ok(preset, 'trade preset is listed');
-  const doc = preset!.build();
+  const { starterDoc } = await import('./edit-doc');
+  const { validateInvoiceDoc } = await import('./validation');
+  const { templateFields } = await import('./tokens');
+  const doc = starterDoc('quote', {}, 'ar', 'trade');
   assert.deepEqual(validateInvoiceDoc(doc), []);
   assert.deepEqual(templateFields(doc).sort(), ['field.certificate_of_origin', 'field.delivery_terms', 'field.destination', 'field.inspection', 'field.origin', 'field.packaging']);
   const text = JSON.stringify(doc);
   for (const token of ['{{doc.number}}', '{{fields.validity}}', '{{to.name}}', '{{contact.name}}', '{{line1.quantity}}', '{{line1.unitPrice}}', '{{owner.title}}']) assert.ok(text.includes(token), token);
   assert.ok(text.includes('"visibleWhen":"lang:ar"') && text.includes('بيانات المشتري'), 'Arabic labels shown only in Arabic');
-  assert.notEqual(preset!.build().body, preset!.build().body, 'a fresh copy each time');
+  assert.notEqual(starterDoc('quote', {}, 'ar', 'trade').body, doc.body, 'a fresh copy each time');
+});
+
+test('a quotation can start from each ready design, and each is a design the sheet opens and the server takes', async () => {
+  const { sheetStarters } = await import('./sheet-starters');
+  const { starterDoc, openDoc } = await import('./edit-doc');
+  const { validateInvoiceDoc } = await import('./validation');
+  const starters = sheetStarters('quote');
+  assert.deepEqual(starters.map((s) => s.key), ['quote', 'proposal', 'trade']);
+  const docs = starters.map((s) => starterDoc('quote', { primaryColor: '#114455' }, 'ar', s.key));
+  for (const doc of docs) {
+    assert.deepEqual(validateInvoiceDoc(doc), []);
+    assert.deepEqual(openDoc({ docType: 'quote', doc }), doc);
+  }
+  assert.equal(new Set(docs.map((d) => JSON.stringify(d.body))).size, 3);
+});
+
+test('every piece of data in the ready designs is shown by a plain name', async () => {
+  const { sheetStarters } = await import('./sheet-starters');
+  const { starterDoc } = await import('./edit-doc');
+  const { tokenName } = await import('./tokens');
+  for (const { key } of sheetStarters('quote')) {
+    const used = new Set([...JSON.stringify(starterDoc('quote', {}, 'ar', key)).matchAll(/\{\{([\w.]+)\}\}/g)].map((m) => m[1]));
+    assert.deepEqual([...used].filter((t) => !t.startsWith('field.') && !/[\u0600-\u06FF]/.test(tokenName(t, 'quote', 'ar'))), [], key);
+  }
 });

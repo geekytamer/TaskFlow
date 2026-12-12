@@ -45,6 +45,7 @@ import { useCompanyAccess } from '@/modules/groups/hooks/use-company-access';
 import { mergeMissing, openCompanies } from '../lib/open-companies';
 import { EmployeeFilesDialog, FILE_TYPE_LABELS } from './employee-files';
 import { EmployeeTransferDialog } from './employee-transfer-dialog';
+import { useTransferTargets } from '../hooks/use-transfer-targets';
 import { attendanceFormOf, attendancePayload, EmployeeAttendanceFields, type AttendanceForm } from './employee-attendance-fields';
 
 const EMPLOYMENT_TYPES: EmploymentType[] = ['Full-time', 'Part-time', 'Contractor', 'Intern'];
@@ -77,7 +78,7 @@ const emptyForm = (): Form => ({
  */
 export function EmployeesPage() {
   const { selectedCompany, companies } = useCompany();
-  const { inTree, companyIds, companyName } = useCompanyScope();
+  const { inTree, isGroup, scope, setScope, filter, setFilter, companyIds, companyName } = useCompanyScope();
   const { language } = useI18n();
   const { toast } = useToast();
   const confirm = useConfirm();
@@ -121,6 +122,7 @@ export function EmployeesPage() {
   const [dialogOpen, setDialogOpen] = React.useState(false);
   const [editing, setEditing] = React.useState<Employee | null>(null);
   const [moving, setMoving] = React.useState<Employee | null>(null);
+  const { targets: moveTargets, hasSisters } = useTransferTargets(moving?.companyId ?? (dialogOpen ? editing?.companyId ?? null : null));
   const [form, setForm] = React.useState<Form>(emptyForm());
   const [names, setNames] = React.useState<BilingualNames>(namesOf(null));
   const nameReady = Boolean(names.nameAr.trim() || names.nameEn.trim());
@@ -169,6 +171,25 @@ export function EmployeesPage() {
     const e = employees.find((x) => x.id === askedFiles);
     if (e) setFilesFor(e);
   }, [askedFiles, employees]);
+  // A person's page opens their record: ?employee=<employee id>. A company
+  // filter that hides it is cleared once; a record that still isn't here is said so.
+  const askedEmployee = searchParams.get('employee');
+  const widened = React.useRef(false);
+  React.useEffect(() => {
+    if (!askedEmployee || loading || accessWait) return;
+    const e = employees.find((x) => x.id === askedEmployee);
+    if (!e && isGroup && !widened.current && (scope !== 'tree' || filter.length > 0)) {
+      widened.current = true;
+      setScope('tree');
+      setFilter([]);
+      return;
+    }
+    if (e && canIn(e.companyId, 'hr.edit')) openEdit(e);
+    else if (e) setQuery(displayName(e, language));
+    else toast({ variant: 'destructive', title: tr('This record is not in the open company', 'هذا السجل ليس في الشركة المفتوحة') });
+    router.replace('/hr/employees');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [askedEmployee, loading, accessWait, employees]);
   const closeFiles = (open: boolean) => {
     if (open) return;
     setFilesFor(null);
@@ -457,7 +478,7 @@ export function EmployeesPage() {
 
       <EmployeeTransferDialog
         employee={moving}
-        targets={moving ? createIds.filter((id) => id !== moving.companyId && canIn(id, 'hr.edit')) : []}
+        targets={moveTargets}
         companyName={companyName}
         onClose={() => setMoving(null)}
         onDone={() => { void load(); }}
@@ -469,13 +490,13 @@ export function EmployeesPage() {
             <DialogTitle>{editing ? tr('Edit Employee', 'تعديل الموظف') : tr('New Employee', 'موظف جديد')}</DialogTitle>
           </DialogHeader>
           <div className="grid gap-3 sm:grid-cols-2">
-            {inTree && (editing || createIds.length > 1) && (
+            {(editing ? inTree || hasSisters : inTree && createIds.length > 1) && (
               <div className="space-y-1 sm:col-span-2">
                 <Label htmlFor="employee-company">{tr('Registered in', 'مسجّل في')}</Label>
                 {editing ? (
                   <div className="flex items-center justify-between gap-2">
                     <p className="text-sm font-medium">{companyName(editing.companyId)}</p>
-                    {editing.status !== 'Terminated' && createIds.some((id) => id !== editing.companyId) && (
+                    {editing.status !== 'Terminated' && moveTargets.length > 0 && (
                       <Button type="button" variant="outline" size="sm" onClick={() => { const e = editing; setDialogOpen(false); setMoving(e); }}>
                         <ArrowRightLeft className="me-1.5 h-4 w-4" />{tr('Move to another company', 'نقل إلى شركة ثانية')}
                       </Button>
