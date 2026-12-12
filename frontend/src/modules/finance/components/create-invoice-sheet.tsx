@@ -34,6 +34,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { getClients, createInvoice, updateInvoice, getInvoiceTemplates, getSalesOrders } from '@/services/financeService';
 import { getTasksByClient } from '@/services/projectService';
 import type { Client, Invoice, InvoiceLineItem, InvoiceTemplate, SalesOrder } from '@/modules/finance/types';
+import { customColumnsOf } from '@/modules/finance/doc/custom-columns';
 import type { Task } from '@/modules/projects/types';
 import { useCompany } from '@/context/company-context';
 import { useI18n } from '@/context/i18n-context';
@@ -236,11 +237,11 @@ export function CreateInvoiceSheet({ children, open, onOpenChange, onInvoiceCrea
     }];
   }, [taskLineItems, manualLines, totalDiscount]);
 
-  // Custom columns defined on the chosen template; their per-line values are
+  // Custom columns of the chosen template; their per-line values are
   // entered alongside each manual line item.
   const customColumns = React.useMemo(() => {
     const tmpl = templates.find((t) => t.id === selectedTemplateId);
-    return (tmpl?.columns ?? []).filter((c) => c.key === 'custom' && c.visible);
+    return customColumnsOf(tmpl);
   }, [templates, selectedTemplateId]);
 
   const updateManualLineVat = (index: number, vatTreatment: VatTreatment) => {

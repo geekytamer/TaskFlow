@@ -41,8 +41,11 @@ import { invoiceSections } from '../types';
 import type { Company } from '@/modules/companies/types';
 import { InvoiceDocument } from './invoice-document';
 import { InvoiceDesigner } from './invoice-designer';
-import { EasyTemplateEditor, TemplateSheetPreview, type EasyAsset } from './easy-template-editor';
-import { buildEasyDoc, defaultEasyChoices, easyChoicesOf, isEasyType, refreshEasyDoc, type EasyChoices } from '../doc/easy-doc';
+import { letterheadRoom, readTemplateAsset, type TemplateAsset } from './template-assets';
+import { TemplateEditor, type TemplateDraft } from './template-editor';
+import { TemplateSheetPreview } from './template-sheet-preview';
+import { easyChoicesOf, isEasyType, refreshEasyDoc } from '../doc/easy-doc';
+import { isSheetDoc, openDoc, starterDoc } from '../doc/edit-doc';
 import { useCompanyCurrency } from '@/lib/currency';
 import { ArrowUp, ArrowDown } from 'lucide-react';
 
@@ -154,16 +157,6 @@ const cleanForm = (form: InvoiceTemplateInput): InvoiceTemplateInput => ({
     ? Math.max(0.05, Math.min(0.4, Number(form.watermarkOpacity)))
     : 0.12,
 });
-
-const MAX_UPLOAD_SIZE_BYTES = 8 * 1024 * 1024;
-
-const readFileAsDataUrl = (file: File) =>
-  new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(new Error('Could not read selected file.'));
-    reader.readAsDataURL(file);
-  });
 
 interface AssetUploadFieldProps {
   label: string;
@@ -325,9 +318,8 @@ export function InvoiceTemplatePanel({
   const [form, setForm] = React.useState<InvoiceTemplateInput>(newTemplateForm);
   const [loading, setLoading] = React.useState(true);
   const [designing, setDesigning] = React.useState(false);
-  /** The easy setup, when open: its choices (the rest lives in the form). */
-  const [easy, setEasy] = React.useState<EasyChoices | null>(null);
-  const easyStart = React.useRef('');
+  /** The template open on the sheet editor. */
+  const [editing, setEditing] = React.useState<{ start: TemplateDraft; isNew: boolean } | null>(null);
   const easyType = isEasyType(docType);
   const { currencyCode } = useCompanyCurrency();
   const [saving, setSaving] = React.useState(false);
@@ -403,13 +395,7 @@ export function InvoiceTemplatePanel({
     setForm(toForm(template));
   };
 
-  const openEasy = (nextForm: InvoiceTemplateInput, choices: EasyChoices) => {
-    easyStart.current = JSON.stringify([nextForm, choices]);
-    setForm(nextForm);
-    setEasy(choices);
-  };
-
-  const startNewTemplate = () => {
+  const startNewTemplate = async () => {
     const issuer = defaultIssuer();
     setSelectedTemplateId(undefined);
     setIssuerId(issuer);
@@ -421,7 +407,6 @@ export function InvoiceTemplatePanel({
     const own = templates.filter((t) => t.companyId === issuer);
     const last = own.find((t) => t.letterheadImageUrl) ?? own.find((t) => t.isDefault) ?? own[0];
     const from = last ? toForm(last) : undefined;
-    const choices = defaultEasyChoices(docType);
     const start: InvoiceTemplateInput = {
       ...newTemplateForm,
       name: `${documentTypeLabel} ${templates.length + 1}`,
@@ -431,44 +416,28 @@ export function InvoiceTemplatePanel({
       ...(from ? {
         logoUrl: from.logoUrl, letterheadImageUrl: from.letterheadImageUrl, stampUrl: from.stampUrl, signatureUrl: from.signatureUrl,
         signatureLabel: from.signatureLabel, bankAccounts: from.bankAccounts, paymentInstructions: from.paymentInstructions,
-        primaryColor: from.primaryColor, accentColor: from.accentColor,
+        primaryColor: from.primaryColor, accentColor: from.primaryColor,
       } : {}),
     };
-    const space = easyChoicesOf(last?.doc)?.space;
-    openEasy(start, space ? { ...choices, space } : choices);
-    if (!space && start.letterheadImageUrl) void fitLetterhead(start.letterheadImageUrl);
+    const doc = starterDoc(docType, start);
+    // The text keeps where the last template had it, or inside the empty part of the letterhead.
+    const margin = last && (isSheetDoc(last.doc) || easyChoicesOf(last.doc))
+      ? openDoc(toForm(last)).page.margin
+      : start.letterheadImageUrl ? await letterheadRoom(start.letterheadImageUrl) : undefined;
+    setEditing({ start: { form: start, doc: margin ? { ...doc, page: { ...doc.page, margin: { ...doc.page.margin, ...margin } } } : doc }, isNew: true });
   };
 
-  const editEasy = () => {
-    const choices = easyChoicesOf(form.doc);
-    openEasy(form, choices ?? defaultEasyChoices(docType));
-    if (!choices && form.letterheadImageUrl) void fitLetterhead(form.letterheadImageUrl);
-  };
-
-  /** Keep the text inside the empty part of the letterhead. */
-  const fitLetterhead = async (image: string) => {
-    try {
-      const { measureLetterhead } = await import('@/lib/pdf-raster');
-      const space = await measureLetterhead(image);
-      setEasy((current) => (current ? { ...current, space: { ...current.space, ...space } } : current));
-    } catch { /* The sliders are still there. */ }
-  };
-
-  const closeEasy = () => {
-    if (JSON.stringify([form, easy]) !== easyStart.current
-      && !window.confirm(tr('Leave without saving?', 'تطلع بدون حفظ؟'))) return;
-    setEasy(null);
+  const closeEditor = () => {
+    setEditing(null);
     const current = templates.find((t) => t.id === selectedTemplateId) ?? pickTemplate(templates, '', selectedCompany?.id ?? '');
     setSelectedTemplateId(current?.id);
     setForm(current ? toForm(current) : newTemplateForm);
   };
 
-  const handleSave = async () => {
+  const handleSave = async (draft?: TemplateDraft) => {
     if (!selectedCompany) return;
-    const cleaned = cleanForm(form);
-    const payload = easy
-      ? { ...cleaned, docType, doc: buildEasyDoc(easy, { ...cleaned, docType } as unknown as InvoiceTemplate) }
-      : refreshEasyDoc(cleaned as never) as InvoiceTemplateInput;
+    const cleaned = cleanForm(draft?.form ?? form);
+    const payload = draft ? { ...cleaned, docType, doc: draft.doc } : refreshEasyDoc(cleaned as never) as InvoiceTemplateInput;
     if (!payload.name) {
       toast({
         variant: 'destructive',
@@ -491,7 +460,7 @@ export function InvoiceTemplatePanel({
       await reload();
       setSelectedTemplateId(saved.id);
       setForm(toForm(saved));
-      setEasy(null);
+      setEditing(null);
       onChanged?.();
       toast({
         title: tr('Template saved', 'تم حفظ القالب'),
@@ -582,51 +551,14 @@ export function InvoiceTemplatePanel({
   };
 
   const handleAssetUpload = async (
-    field: 'logoUrl' | 'headerImageUrl' | 'footerImageUrl' | 'letterheadPdfUrl' | 'stampUrl' | 'signatureUrl',
+    field: TemplateAsset,
     file: File | null,
   ) => {
     if (!file) return;
-    if (file.size > MAX_UPLOAD_SIZE_BYTES) {
-      toast({
-        variant: 'destructive',
-        title: tr('File too large', 'الملف كبير جداً'),
-        description: tr('Please upload a file smaller than 8 MB.', 'يرجى رفع ملف أصغر من 8 ميجابايت.'),
-      });
-      return;
-    }
     try {
-      const dataUrl = await readFileAsDataUrl(file);
-      // The letterhead backs the page, and only letterheadImageUrl is ever
-      // rendered. Keeping the raw upload as well used to store the same asset
-      // twice inside one request, which pushed large letterheads past the body
-      // limit and failed the save with a 413. Store the rendered background
-      // only, downscaled and JPEG-encoded so it stays small.
-      if (field === 'letterheadPdfUrl') {
-        try {
-          const isImage = dataUrl.startsWith('data:image/');
-          const { rasterizePdfFirstPage, rasterizeImageToBackground } = await import('@/lib/pdf-raster');
-          const image = isImage
-            ? await rasterizeImageToBackground(dataUrl)
-            : await rasterizePdfFirstPage(dataUrl);
-          updateForm('letterheadImageUrl', image);
-          updateForm('letterheadPdfUrl', '');
-          if (easy) { await fitLetterhead(image); return; }
-          toast({
-            title: tr('Letterhead ready', 'الترويسة جاهزة'),
-            description: isImage
-              ? tr('Image set as the page background.', 'تم تعيين الصورة كخلفية للصفحة.')
-              : tr('First page set as the page background.', 'تم تعيين الصفحة الأولى كخلفية للصفحة.'),
-          });
-        } catch (rasterError: any) {
-          toast({
-            variant: 'destructive',
-            title: tr('Could not render letterhead', 'تعذّر عرض الترويسة'),
-            description: rasterError?.message || tr('The file could not be converted to a background image.', 'تعذّر تحويل الملف إلى صورة خلفية.'),
-          });
-        }
-        return;
-      }
-      updateForm(field, dataUrl);
+      const patch = await readTemplateAsset(field, file, tr);
+      setForm((current) => ({ ...current, ...patch }));
+      if (patch.letterheadImageUrl) toast({ title: tr('Letterhead ready', 'الترويسة جاهزة'), description: tr('Set as the page background.', 'تم تعيينها كخلفية للصفحة.') });
     } catch (error: any) {
       toast({
         variant: 'destructive',
@@ -684,21 +616,18 @@ export function InvoiceTemplatePanel({
               )}
             </div>
           );
-  if (easy) {
+  if (editing) {
     return (
-      <EasyTemplateEditor
-        form={form}
-        choices={easy}
+      <TemplateEditor
+        start={editing.start}
+        isNew={editing.isNew}
+        docType={docType}
         company={issuingCompany}
         currency={currencyCode}
         saving={saving}
-        replacesDesign={Boolean(form.doc && !easyChoicesOf(form.doc))}
         header={issuerPicker || undefined}
-        onForm={(patch) => setForm((current) => ({ ...current, ...patch }))}
-        onChoices={setEasy}
-        onUpload={(field: EasyAsset, file) => handleAssetUpload(field, file)}
-        onSave={() => void handleSave()}
-        onClose={closeEasy}
+        onSave={(draft) => void handleSave(draft)}
+        onClose={closeEditor}
       />
     );
   }
@@ -1037,7 +966,7 @@ export function InvoiceTemplatePanel({
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-[280px_minmax(0,1fr)]">
       <div className="space-y-3">
-        <Button type="button" className="w-full justify-start" onClick={startNewTemplate} disabled={issuers.length === 0}>
+        <Button type="button" className="w-full justify-start" onClick={() => void startNewTemplate()} disabled={issuers.length === 0}>
           <PlusCircle className="me-2 h-4 w-4" />
           {tr('New Template', 'قالب جديد')}
         </Button>
@@ -1095,7 +1024,7 @@ export function InvoiceTemplatePanel({
           </CardTitle>
           <div className="flex gap-2">
             {easyType && selectedTemplateId && !readOnly && (
-              <Button type="button" size="sm" onClick={editEasy}>
+              <Button type="button" size="sm" onClick={() => setEditing({ start: { form, doc: openDoc({ ...form, docType } as never) }, isNew: false })}>
                 <Pencil className="me-2 h-4 w-4" />
                 {tr('Edit', 'تعديل')}
               </Button>
@@ -1130,7 +1059,7 @@ export function InvoiceTemplatePanel({
               </Button>
             )}
             {!easyType && (
-            <Button type="button" size="sm" onClick={handleSave} disabled={saving || readOnly}>
+            <Button type="button" size="sm" onClick={() => void handleSave()} disabled={saving || readOnly}>
               <Check className="me-2 h-4 w-4" />
               {tr('Save', 'حفظ')}
             </Button>
@@ -1148,17 +1077,18 @@ export function InvoiceTemplatePanel({
                   <div className="space-y-5 pt-4">
                     <div className="flex flex-wrap justify-end gap-2">
                       <Button type="button" variant="outline" size="sm" onClick={() => setDesigning(true)}>{tr('Design piece by piece', 'تصميم قطعة قطعة')}</Button>
-                      <Button type="button" size="sm" onClick={handleSave} disabled={saving}><Check className="me-2 h-4 w-4" />{tr('Save', 'حفظ')}</Button>
+                      {!isSheetDoc(form.doc) && <Button type="button" size="sm" onClick={() => void handleSave()} disabled={saving}><Check className="me-2 h-4 w-4" />{tr('Save', 'حفظ')}</Button>}
                     </div>
-                    {settings}
+                    {/* A template written on the sheet keeps everything there. */}
+                    {!isSheetDoc(form.doc) && settings}
                   </div>
                 </details>
               )}
             </>
           ) : !loading && (
             <div className="flex flex-col items-center gap-3 py-10 text-center text-sm text-muted-foreground">
-              {tr('No template yet. Upload your letterhead, pick a look, and it is ready.', 'ما فيه قالب بعد. ارفع ورقتكم الرسمية واختر الشكل ويجهز.')}
-              <Button type="button" onClick={startNewTemplate} disabled={issuers.length === 0}><PlusCircle className="me-2 h-4 w-4" />{tr('New template', 'قالب جديد')}</Button>
+              {tr('No template yet. Start from a ready sheet and write on it.', 'ما فيه قالب بعد. ابدأ بنموذج جاهز واكتب عليه مباشرة.')}
+              <Button type="button" onClick={() => void startNewTemplate()} disabled={issuers.length === 0}><PlusCircle className="me-2 h-4 w-4" />{tr('New template', 'قالب جديد')}</Button>
             </div>
           )) : (
             <>

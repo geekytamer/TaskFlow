@@ -1,6 +1,8 @@
 import type { InvoiceTemplateInput } from '@/services/financeService';
 import { docStrings } from './doc/strings';
 import { refreshEasyDoc } from './doc/easy-doc';
+import { isSheetDoc, suitKind } from './doc/edit-doc';
+import type { InvoiceDoc } from './doc/types';
 import type { InvoiceTemplate, TemplateDocumentType } from './types';
 
 /**
@@ -83,6 +85,8 @@ export function copyTemplateInput(
     columns: clone(template.columns),
     bankAccounts: clone(template.bankAccounts),
     sectionBreaks: clone(template.sectionBreaks),
-    doc: swapHeadings(clone(template.doc), from, target.docType),
+    doc: isSheetDoc(template.doc)
+      ? suitKind(swapHeadings(clone(template.doc), from, target.docType) as InvoiceDoc, from, target.docType)
+      : swapHeadings(clone(template.doc), from, target.docType),
   } as InvoiceTemplateInput as never) as InvoiceTemplateInput;
 }

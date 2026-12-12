@@ -1,8 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { Node, mergeAttributes, nodeInputRule } from '@tiptap/core';
-import { EditorContent, NodeViewWrapper, ReactNodeViewRenderer, useEditor, useEditorState, type Editor, type NodeViewProps } from '@tiptap/react';
+import { EditorContent, NodeViewWrapper, useEditor, useEditorState, type Editor, type NodeViewProps } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import TextAlign from '@tiptap/extension-text-align';
 import Placeholder from '@tiptap/extension-placeholder';
@@ -18,6 +17,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { cn } from '@/lib/utils';
+import { tokenNode } from '@/modules/finance/doc/token-node';
 import type { DocPageSetup, DocTheme, RichNode } from '@/modules/finance/doc/types';
 
 /** What a field chip shows: its value once known, otherwise its name. */
@@ -51,36 +51,7 @@ function TokenChip({ node, selected }: NodeViewProps) {
   );
 }
 
-/** A field inside the text ({{client.name}}, {{field.fee}}): one piece the cursor steps over. */
-const TokenNode = Node.create({
-  name: 'token',
-  group: 'inline',
-  inline: true,
-  atom: true,
-  selectable: true,
-  addAttributes() {
-    return {
-      token: { default: '' },
-      label: { default: null },
-    };
-  },
-  parseHTML() {
-    return [{ tag: 'span[data-token]', getAttrs: (el) => ({ token: (el as HTMLElement).dataset.token, label: (el as HTMLElement).dataset.label || null }) }];
-  },
-  renderHTML({ node, HTMLAttributes }) {
-    return ['span', mergeAttributes(HTMLAttributes, { 'data-token': node.attrs.token, ...(node.attrs.label ? { 'data-label': node.attrs.label } : {}) }), `{{${node.attrs.token}}}`];
-  },
-  renderText({ node }) {
-    return `{{${node.attrs.token}}}`;
-  },
-  addInputRules() {
-    // Typing {{field.fee}} turns into a field.
-    return [nodeInputRule({ find: /\{\{\s*([\w.]+)\s*\}\}$/, type: this.type, getAttributes: (match) => ({ token: match[1] }) })];
-  },
-  addNodeView() {
-    return ReactNodeViewRenderer(TokenChip, { as: 'span' });
-  },
-});
+const TokenNode = tokenNode(TokenChip);
 
 export interface FieldGroup { group: string; tokens: Array<{ token: string; label: string }> }
 
