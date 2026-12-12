@@ -81,7 +81,7 @@ export function DocumentComposer({
   const raw = React.useMemo(() => template.doc || templateToDoc(template), [template]);
   // The language the document prints in, and the template's wording in it.
   const docLocale: DocLanguage = raw.direction === 'rtl' ? 'ar' : raw.direction === 'ltr' ? 'en' : (language === 'ar' ? 'ar' : 'en');
-  const doc = React.useMemo(() => inLanguage(raw, docLocale), [raw, docLocale]);
+  const doc = React.useMemo(() => inLanguage(raw, docLocale, template.docType === 'quote'), [raw, docLocale, template.docType]);
   const [title, setTitle] = React.useState(document?.title ?? template.name);
   const [clientId, setClientId] = React.useState(document?.recordType === 'client' ? document.recordId ?? '' : '');
   const [values, setValues] = React.useState<Record<string, string>>(() => (

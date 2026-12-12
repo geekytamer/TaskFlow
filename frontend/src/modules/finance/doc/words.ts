@@ -183,8 +183,8 @@ export const madeOnSheet = (doc: unknown): boolean => {
 };
 
 /** A design made on the sheet with the wording of one language in its pieces; any other design as it is. */
-export function inLanguage(doc: InvoiceDoc, language: DocLanguage): InvoiceDoc {
+export function inLanguage(doc: InvoiceDoc, language: DocLanguage, quote = false): InvoiceDoc {
   if (!madeOnSheet(doc)) return doc;
   const { words, ...rest } = doc;
-  return { ...rest, body: applyWords(localizeDocLabels(doc.body, docStrings(language), false), words, language) };
+  return { ...rest, body: applyWords(localizeDocLabels(doc.body, docStrings(language), quote), words, language) };
 }

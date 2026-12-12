@@ -130,3 +130,10 @@ test('a sheet copied as another kind suits it', async () => {
   assert.ok(words(await print(custom, 'custom', 'ar')).includes('مستند مخصص'));
   for (const doc of [bill, statement, invoice, custom]) assert.deepEqual([...validateInvoiceDoc(doc), ...server.validateInvoiceDoc(doc)], []);
 });
+
+test('a design put in one language first prints the same', async () => {
+  for (const docType of ['quote', 'letter', 'statement', 'custom'] as TemplateDocumentType[]) for (const language of LANGUAGES) {
+    const doc = { ...starterDoc(docType, {}, language), direction: language === 'ar' ? 'rtl' as const : 'ltr' as const };
+    assert.equal(await print(inLanguage(doc, language, docType === 'quote'), docType, language), await print(doc, docType, language), `${docType} ${language}`);
+  }
+});
