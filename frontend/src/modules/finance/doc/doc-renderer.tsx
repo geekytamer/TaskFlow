@@ -875,7 +875,8 @@ function TotalsView({ block, ctx, theme, money, style, s, words }: { block: Tota
     return taxRate > 0 ? <div style={{ fontSize: 13, color: '#64748b', ...style }}>{s.pricesBeforeVat} ({Number(taxRate.toFixed(2))}%)</div> : null;
   }
   return (
-    <div style={{ display: 'flex', justifyContent: 'flex-end', ...style }}>
+    // On one page: a subtotal at the bottom of a page with its total on the next reads as the wrong amount.
+    <div style={{ display: 'flex', justifyContent: 'flex-end', breakInside: 'avoid', ...style }}>
       <div style={{ width: '100%', maxWidth: 280, fontSize: 14 }}>
         {showSubtotal && disc.discount > 0 && <>
           <div style={row}><span style={{ color: '#64748b' }}>{s.beforeDiscount}</span><span>{money(disc.gross)}</span></div>
