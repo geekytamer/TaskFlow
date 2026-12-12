@@ -1,6 +1,10 @@
 import type { Express } from 'express';
 import { attachmentRef, documentRef } from '../documents/library-guard';
 import { atLeast, FILE_KINDS, GRANT_KINDS, isBuiltIn, LEVELS, SECTION_ICONS, type FileKind, type FilePerson, type FileRef, type Grant, type Level, type Section } from '../documents/library-store';
+import {
+  billRow, invoiceRow, PAY_STATES, REVIEW_STATUSES, TERM_STATES, termState, thumbIn, thumbType, type Contract, type InvoiceRow, type PayState, type Review, type ReviewStatus, type TermState,
+} from '../documents/library-details';
+import { parsePaper, PAPER_TYPES } from '../documents/papers';
 import { HttpError } from '../http';
 import { snippetOf } from '../documents/text-extract';
 import type { UserRole } from '../types';
@@ -83,13 +87,27 @@ export interface LibraryItem {
   isPrivate: boolean;
   /** What this person may do with it here. */
   can: { edit: boolean; manage: boolean };
+  starred: boolean;
+  /** When the person last opened it; only in their recently opened list. */
+  openedAt?: string;
+  /** A small picture of it is kept (GET /library-files/attachment/:id/thumb). */
+  hasThumb: boolean;
+  /** In Contracts: the other side and the dates. */
+  contract?: Contract;
+  /** In Contracts and Company papers: where its dates stand. */
+  term?: TermState;
+  /** In Design: where its approval stands. */
+  review?: Review;
+  /** On a campaign: which, and for which client. */
+  campaign?: { id: string; name: string };
+  client?: { id: string; name: string };
   /** Where the search words appear in the file's text, when they matched inside it. */
   snippet?: string;
 }
 
 export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
   const { store, documentText, library: guard, authMiddleware, requireCompanyAccess, requireCompanyRoles, requirePermission, allowsKey, withActor } = ctx;
-  const { library } = store;
+  const { library, libraryDetails: details } = store;
 
   const labelOf = (record: any): string | undefined => {
     if (!record) return undefined;
@@ -178,12 +196,44 @@ export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
     return [...out.values()];
   };
 
+  /** A contract's other side and dates, from a body; dates are real days, the end not before the start. */
+  const contractIn = (body: Record<string, unknown>): Contract => {
+    const dates = parsePaper({ issuedOn: body.startsOn ?? null, expiresOn: body.endsOn ?? null });
+    if (dates.issuedOn && dates.expiresOn && dates.expiresOn < dates.issuedOn) throw new HttpError(400, 'The end date is before the start date.');
+    return { party: text(body.party, 'party', 120), startsOn: dates.issuedOn ?? undefined, endsOn: dates.expiresOn ?? undefined };
+  };
+
   /** Everything the person may see in the library, before any filter. */
   const visibleItems = (req: AuthedRequest, companyId: string, full: boolean): LibraryItem[] => {
     const mayEdit = full && allowsKey(req, companyId, 'documents.edit', MANAGEMENT);
     const mayDelete = full && allowsKey(req, companyId, 'documents.delete', MANAGEMENT);
     const levels = new Map(library.sections(companyId).map((s) => [s.id, guard.sectionLevel(req, s)]));
     const items: LibraryItem[] = [];
+    const contracts = details.contracts();
+    const reviews = details.reviews();
+    const thumbs = details.withThumb();
+    const stars = details.marks(req.user!.id, 'star');
+    /** What the section a file is in shows about it. */
+    const extras = (kind: FileKind, id: string, sectionId: string, expiresOn?: string): Pick<LibraryItem, 'starred' | 'hasThumb' | 'contract' | 'term' | 'review'> => {
+      const key = `${kind}:${id}`;
+      const contract = sectionId === 'contracts' || sectionId === 'private' ? contracts.get(key) : undefined;
+      return {
+        starred: stars.has(key),
+        hasThumb: kind === 'attachment' && thumbs.has(id),
+        ...(contract ? { contract } : {}),
+        ...(sectionId === 'contracts' || sectionId === 'papers' ? { term: termState(contract?.endsOn ?? expiresOn) } : {}),
+        ...(sectionId === 'design' ? { review: reviews.get(key) ?? { status: 'draft' as const } } : {}),
+      };
+    };
+    const clients = new Map<string, { id: string; name: string } | undefined>();
+    const clientOf = (contactId: string | undefined) => {
+      if (!contactId) return undefined;
+      if (!clients.has(contactId)) {
+        const c = store.getContactById(contactId);
+        clients.set(contactId, c ? { id: c.id, name: c.name } : undefined);
+      }
+      return clients.get(contactId);
+    };
     /** A file's place here, or null when the person doesn't see it. `rule`: its record's own answer, given documents.view or a section's list in its place. */
     const placed = (file: FileRef, rule: (full: boolean) => boolean): Pick<LibraryItem, 'sectionId' | 'isPrivate' | 'can'> | null => {
       const sectionId = library.sectionOf(file);
@@ -223,6 +273,9 @@ export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
         uploadedByUserId: a.uploadedByUserId,
         createdAt: a.createdAt,
         ...place,
+        ...extras('attachment', a.id, place.sectionId, a.expiresOn),
+        ...(a.entityType === 'campaign' && record && showsRecord
+          ? { campaign: { id: record.id, name: record.name }, client: clientOf(record.contactId) } : {}),
       });
     }
     for (const d of store.listDocuments(companyId)) {
@@ -240,9 +293,54 @@ export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
         route: full ? '/documents?tab=documents' : null,
         createdAt: d.createdAt,
         ...place,
+        ...extras('document', d.id, place.sectionId),
       });
     }
     return items;
+  };
+
+  /** One of a filter's known values; anything else in the address is a 400, not an empty list. */
+  const oneOf = <T extends string>(value: unknown, field: string, allowed: readonly T[]): T | undefined => {
+    const s = String(value ?? '').trim();
+    if (!s) return undefined;
+    if (!(allowed as readonly string[]).includes(s)) throw new HttpError(400, `${field} must be one of: ${allowed.join(', ')}.`);
+    return s as T;
+  };
+  const names = (rows: Array<{ id: string; name: string } | undefined>) =>
+    [...new Map(rows.filter((r): r is { id: string; name: string } => Boolean(r)).map((r) => [r.id, r])).values()].sort((a, b) => a.name.localeCompare(b.name));
+
+  /** The company's invoices and supplier bills this person sees: the section's list and Finance must both let them. */
+  const visibleInvoices = (req: AuthedRequest, companyId: string): InvoiceRow[] => {
+    const section = sectionIn(companyId, 'invoices');
+    if (!store.isModuleEnabled(companyId, 'documents') || guard.sectionLevel(req, section) === null) return [];
+    const currency = store.getCompanyFinanceSettings(companyId).currencyCode;
+    const rows: InvoiceRow[] = [];
+    if (store.isModuleEnabled(companyId, 'invoices') && allowsKey(req, companyId, 'invoices.view', MANAGEMENT)) {
+      const clients = new Map<string, string>();
+      for (const i of store.listInvoices(companyId)) {
+        if (!clients.has(i.clientId)) clients.set(i.clientId, store.getClientById(i.clientId)?.name ?? (i.contactId ? store.getContactById(i.contactId)?.name : undefined) ?? '');
+        rows.push(invoiceRow(i, clients.get(i.clientId)!, currency));
+      }
+    }
+    if (store.isModuleEnabled(companyId, 'vendor-bills') && allowsKey(req, companyId, 'vendor-bills.view', MANAGEMENT)) {
+      for (const b of store.listVendorBills(companyId)) rows.push(billRow(b, currency));
+    }
+    return rows;
+  };
+
+  /** Influencer agreements that were sent, on campaigns this person sees. */
+  const visibleAgreements = (req: AuthedRequest, companyId: string) => {
+    if (!store.isModuleEnabled(companyId, 'documents') || guard.sectionLevel(req, sectionIn(companyId, 'contracts')) === null) return [];
+    if (!store.isModuleEnabled(companyId, 'campaigns') || !allowsKey(req, companyId, 'campaigns.view', ['Admin', 'Manager', 'Employee', 'Accountant'])) return [];
+    const campaigns = new Map(store.listCrmCampaigns(companyId, true, ctx.viewerOf(req)).map((c) => [c.id, c]));
+    return store.agreements.listSent(companyId).flatMap((a) => {
+      const campaign = campaigns.get(a.campaignId);
+      if (!campaign) return [];
+      return [{
+        id: a.id, status: a.status, party: store.getContactById(a.contactId)?.name ?? '', campaignId: campaign.id, campaignName: campaign.name,
+        sentAt: a.sentAt, acceptedAt: a.acceptedAt, endsOn: campaign.endDate ? new Date(campaign.endDate).toISOString().slice(0, 10) : undefined,
+      }];
+    });
   };
 
   const day = (value: unknown, field: string): string | undefined => {
@@ -267,10 +365,19 @@ export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
       const uploader = String(req.query.uploader ?? '').trim();
       const from = day(req.query.from, 'from');
       const to = day(req.query.to, 'to');
+      const term = oneOf<TermState>(req.query.term, 'term', TERM_STATES);
+      const review = oneOf<ReviewStatus>(req.query.review, 'review', REVIEW_STATUSES);
+      const paperType = oneOf(req.query.paperType, 'paperType', PAPER_TYPES);
+      const mine = oneOf(req.query.mine, 'mine', ['starred', 'recent'] as const);
+      const party = String(req.query.party ?? '').trim();
+      const client = String(req.query.client ?? '').trim();
+      const campaign = String(req.query.campaign ?? '').trim();
 
       const all = visibleItems(req, companyId, full);
+      const opened = mine === 'recent' ? details.marks(req.user!.id, 'open') : new Map<string, string>();
       // What the filters offer comes from the open section, so no choice leads nowhere.
-      const items = sectionId ? all.filter((i) => i.sectionId === sectionId) : all;
+      const items = all.filter((i) => (!sectionId || i.sectionId === sectionId)
+        && (mine !== 'starred' || i.starred) && (mine !== 'recent' || opened.has(`${i.kind}:${i.id}`)));
       const folders = [...new Set(items.map((i) => i.folder).filter((f): f is string => Boolean(f)))].sort((a, b) => a.localeCompare(b));
       const uploaders = [...new Map(items.filter((i) => i.uploadedByUserId).map((i) => [i.uploadedByUserId!, i.uploadedByName ?? ''])).entries()]
         .map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
@@ -278,7 +385,7 @@ export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
       const rawQ = String(req.query.q ?? '').trim();
       const textRank = new Map<string, number>();
       if (rawQ) documentText.search(companyId, rawQ).forEach((hit, i) => textRank.set(`${hit.sourceKind}:${hit.sourceId}`, i));
-      const nameMatch = (i: LibraryItem) => [i.name, i.recordLabel, i.folder, i.uploadedByName].some((f) => f && f.toLowerCase().includes(q));
+      const nameMatch = (i: LibraryItem) => [i.name, i.recordLabel, i.folder, i.uploadedByName, i.contract?.party, i.client?.name].some((f) => f && f.toLowerCase().includes(q));
       const added = (i: LibraryItem) => new Date(i.createdAt).toISOString().slice(0, 10);
       const matches = items.filter((i) =>
         (!source || i.entityType === source)
@@ -286,6 +393,12 @@ export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
         && (!uploader || i.uploadedByUserId === uploader)
         && (!from || added(i) >= from)
         && (!to || added(i) <= to)
+        && (!term || i.term === term)
+        && (!review || i.review?.status === review)
+        && (!paperType || i.paperType === paperType)
+        && (!party || i.contract?.party === party)
+        && (!client || i.client?.id === client)
+        && (!campaign || i.campaign?.id === campaign)
         && (!q || nameMatch(i) || textRank.has(`${i.kind}:${i.id}`)));
       if (q) {
         // Best first: a name match, then the strongest text match, then the newest.
@@ -296,29 +409,38 @@ export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
           const found = documentText.get(item.kind, item.id)?.text;
           if (found) item.snippet = snippetOf(found, rawQ);
         }
+      } else if (mine === 'recent') {
+        for (const i of matches) i.openedAt = opened.get(`${i.kind}:${i.id}`);
+        matches.sort((a, b) => b.openedAt!.localeCompare(a.openedAt!));
       } else {
         matches.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
       }
 
       const counts = new Map<string, number>();
       for (const i of all) counts.set(i.sectionId, (counts.get(i.sectionId) ?? 0) + 1);
+      /** Records a section lists besides its files. */
+      const records = new Map([['invoices', visibleInvoices(req, companyId).length], ['contracts', visibleAgreements(req, companyId).length]]);
       const mayCreate = full && allowsKey(req, companyId, 'documents.create', MANAGEMENT);
       const hasOwner = library.allOwners(companyId).length > 0;
       const sections = library.sections(companyId).flatMap((s) => {
         const level = guard.sectionLevel(req, s);
         const count = counts.get(s.id) ?? 0;
+        const listed = records.get(s.id) ?? 0;
         const canConfigure = mayConfigure(req, s);
         // A section with a list is there only for its people; the others, when they hold something or can be filled.
-        const shown = s.id === 'private' ? count > 0 || mayCreate : level !== undefined ? level !== null : count > 0 || full || canConfigure;
+        const shown = s.id === 'private' ? count > 0 || mayCreate : level !== undefined ? level !== null : count + listed > 0 || full || canConfigure;
         if (!shown) return [];
         return [{
-          id: s.id, name: s.name, nameAr: s.nameAr, icon: s.icon, isPrivate: s.isPrivate, builtIn: isBuiltIn(s.id), count, canConfigure,
+          id: s.id, name: s.name, nameAr: s.nameAr, icon: s.icon, isPrivate: s.isPrivate, builtIn: isBuiltIn(s.id), count, records: listed, canConfigure,
           restricted: !s.isPrivate && level !== undefined,
           canAdd: s.id === 'private' ? mayCreate && hasOwner && !guard.impersonated(req) : level === undefined ? mayCreate : atLeast(level, 'edit'),
         }];
       });
       res.json({
         items: matches.slice(0, LIMIT), truncated: matches.length > LIMIT, total: matches.length, folders, uploaders, sections,
+        parties: [...new Set(items.flatMap((i) => (i.contract?.party ? [i.contract.party] : [])))].sort((a, b) => a.localeCompare(b)),
+        clients: names(items.map((i) => i.client)),
+        campaigns: names(items.map((i) => i.campaign)),
         library: {
           hasOwner,
           isOwner: guard.isOwner(req, companyId),
@@ -328,6 +450,58 @@ export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
       });
     }),
   );
+
+  // The invoices themselves, read from Finance: nothing is copied into the library.
+  app.get('/companies/:companyId/library/invoices', authMiddleware, handler((req, res) => {
+    const { companyId } = req.params;
+    requireCompanyAccess(req, companyId);
+    const kind = oneOf(req.query.kind, 'kind', ['invoice', 'bill'] as const);
+    const state = oneOf<PayState>(req.query.state, 'state', PAY_STATES);
+    const party = String(req.query.party ?? '').trim();
+    const q = String(req.query.q ?? '').trim().toLowerCase();
+    const from = day(req.query.from, 'from');
+    const to = day(req.query.to, 'to');
+    const rows = visibleInvoices(req, companyId).filter((r) => !kind || r.kind === kind);
+    const matches = rows.filter((r) => (!state || r.state === state) && (!party || r.party === party)
+      && (!from || r.issuedOn >= from) && (!to || r.issuedOn <= to)
+      && (!q || r.number.toLowerCase().includes(q) || r.ref?.toLowerCase().includes(q) || r.party.toLowerCase().includes(q)))
+      .sort((a, b) => b.issuedOn.localeCompare(a.issuedOn) || b.number.localeCompare(a.number));
+    // The files on each one shown, only those the person sees in the library anyway.
+    const files = new Map<string, Array<Pick<LibraryItem, 'id' | 'kind' | 'name' | 'mimeType' | 'hasContent' | 'url'>>>();
+    const shown = matches.slice(0, LIMIT);
+    if (shown.length) {
+      for (const i of visibleItems(req, companyId, allowsKey(req, companyId, 'documents.view', MANAGEMENT))) {
+        const key = i.entityType === 'invoice' ? `invoice:${i.entityId}` : i.entityType === 'vendor_bill' ? `bill:${i.entityId}` : '';
+        if (!key || i.sectionId !== 'invoices') continue;
+        files.set(key, [...(files.get(key) ?? []), { id: i.id, kind: i.kind, name: i.name, mimeType: i.mimeType, hasContent: i.hasContent, url: i.url }]);
+      }
+    }
+    // Drafts are not money owed or billed yet; currencies are never added together.
+    const totals = new Map<string, { kind: InvoiceRow['kind']; currency: string; amount: number; left: number }>();
+    for (const r of matches) {
+      if (r.state === 'draft') continue;
+      const key = `${r.kind}:${r.currency}`;
+      const t = totals.get(key) ?? { kind: r.kind, currency: r.currency, amount: 0, left: 0 };
+      t.amount += r.amount;
+      t.left += r.left;
+      totals.set(key, t);
+    }
+    res.json({
+      rows: shown.map((r) => ({ ...r, files: files.get(`${r.kind}:${r.id}`) ?? [] })),
+      total: matches.length, truncated: matches.length > LIMIT,
+      parties: [...new Set(rows.map((r) => r.party).filter(Boolean))].sort((a, b) => a.localeCompare(b)),
+      totals: [...totals.values()],
+    });
+  }));
+
+  app.get('/companies/:companyId/library/agreements', authMiddleware, handler((req, res) => {
+    const { companyId } = req.params;
+    requireCompanyAccess(req, companyId);
+    const q = String(req.query.q ?? '').trim().toLowerCase();
+    const status = oneOf(req.query.status, 'status', ['sent', 'accepted', 'declined'] as const);
+    res.json(visibleAgreements(req, companyId).filter((a) => (!status || a.status === status)
+      && (!q || a.party.toLowerCase().includes(q) || a.campaignName.toLowerCase().includes(q))));
+  }));
 
   // The company's legal papers, every version (the grid shows the current one).
   app.get(
@@ -348,8 +522,15 @@ export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
       const { companyId } = req.params;
       requireCompanyAccess(req, companyId);
       const body = asRecord(req.body, 'body');
-      const input = ctx.uploadedFile!(body, companyId, 'company', companyId);
       const asked = text(body.sectionId, 'sectionId', 80);
+      // A design can be a campaign's: one the person sees.
+      const campaignId = text(body.campaignId, 'campaignId', 80);
+      if (campaignId) {
+        if (asked !== 'design') throw new HttpError(400, 'Only a design is added to a campaign.');
+        const campaign = guard.recordOf('campaign', campaignId);
+        if (campaign?.companyId !== companyId || !guard.recordAllows(req, { companyId, entityType: 'campaign', entityId: campaignId }, campaign, true)) throw new HttpError(404, 'Campaign not found.');
+      }
+      const input = campaignId ? ctx.uploadedFile!(body, companyId, 'campaign', campaignId) : ctx.uploadedFile!(body, companyId, 'company', companyId);
       const target = asked ?? library.sectionOf({ kind: 'attachment', id: '', companyId, entityType: 'company', paperType: input.paperType });
       const section = sectionIn(companyId, target);
       const isPrivate = body.isPrivate === true || target === 'private';
@@ -361,10 +542,14 @@ export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
         requireOwnerNamed(companyId);
         if (guard.impersonated(req)) throw new HttpError(403, 'Private files are closed while signed in as someone else.', { code: 'IMPERSONATION' });
       }
+      const contract = target === 'contracts' ? contractIn(body) : undefined;
+      const thumb = thumbIn(body.thumbBase64);
       const people = isPrivate && body.people !== undefined ? parsePeople(companyId, body.people) : [];
       const attachment = withActor(req, () => store.createRecordAttachment({ ...input, sectionId: asked && asked !== 'private' ? asked : undefined, isPrivate }));
       const file = attachmentRef(attachment);
       if (isPrivate) library.setFileAccess(file, { isPrivate: true, people: [...people.filter((p) => p.userId !== req.user!.id), { userId: req.user!.id, level: 'manage' }] });
+      if (contract) details.setContract('attachment', attachment.id, contract);
+      if (thumb) details.setThumb(attachment.id, thumb);
       if (library.isPrivate(file)) library.log(file, req.user!, 'add');
       void documentText.enqueue('attachment', attachment.id);
       res.status(201).json(attachment);
@@ -444,6 +629,87 @@ export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
     }
     library.moveFile(file, sectionId);
     res.json({ sectionId: library.sectionOf(next) });
+  }));
+
+  app.put('/library-files/:kind/:id/contract', authMiddleware, handler((req, res) => {
+    const file = loadFile(req, 'edit', 'edit');
+    if (library.sectionOf(file) !== 'contracts' && !library.isPrivate(file)) throw new HttpError(409, 'Move the file to Contracts first.', { code: 'NOT_A_CONTRACT' });
+    const contract = contractIn(asRecord(req.body, 'body'));
+    details.setContract(file.kind, file.id, contract);
+    res.json(contract);
+  }));
+
+  // A design's approval: whoever may change the file sends it or takes it back; whoever manages it decides.
+  app.put('/library-files/:kind/:id/review', authMiddleware, handler((req, res) => {
+    const body = asRecord(req.body, 'body');
+    const status = oneOf<ReviewStatus>(body.status, 'status', REVIEW_STATUSES);
+    if (!status) throw new HttpError(400, 'status is required.');
+    const decides = status === 'approved' || status === 'changes';
+    const file = loadFile(req, decides ? 'manage' : 'edit', 'review');
+    if (library.sectionOf(file) !== 'design') throw new HttpError(409, 'Only files in Design are approved here.', { code: 'NOT_A_DESIGN' });
+    const note = text(body.note, 'note', 500);
+    if (status === 'changes' && !note) throw new HttpError(400, 'Say what to change.');
+    const before = details.review(file.kind, file.id);
+    const by = { id: req.user!.id, name: req.user!.name };
+    details.setReview(file.kind, file.id, status, by, note);
+    const fileName = (file.kind === 'document' ? store.getDocumentById(file.id)?.title : store.getRecordAttachmentById(file.id)?.fileName) ?? '';
+    withActor(req, () => {
+      if (status === 'waiting' && before.status !== 'waiting') store.notifyReviewAsked(file, fileName, by.name);
+      if (decides && before.askedById) store.notifyReviewed(file, fileName, before.askedById, status === 'approved', by.name, note);
+    });
+    const { askedById: _, ...review } = details.review(file.kind, file.id);
+    res.json(review);
+  }));
+
+  app.get('/library-files/attachment/:id/thumb', authMiddleware, handler((req, res) => {
+    const file = refOf('attachment', req.params.id);
+    if (!file) throw new HttpError(404, 'File not found.');
+    requireListed(req, file);
+    const bytes = details.thumb(file.id);
+    if (!bytes) throw new HttpError(404, 'No picture.');
+    res.setHeader('Content-Type', thumbType(bytes) ?? 'application/octet-stream');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    // Access may be taken away: nothing between here and the person keeps a copy.
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.end(bytes);
+  }));
+
+  /** The file, when the person sees it in the library's list: the list's own rule, so an employee stars a file of their task. */
+  const requireListed = (req: AuthedRequest, file: FileRef): void => {
+    requireCompanyAccess(req, file.companyId);
+    requireModuleOn(file.companyId);
+    if (guard.levelOf(req, file)) return;
+    const a = file.kind === 'attachment' ? store.getRecordAttachmentById(file.id) : undefined;
+    const full = allowsKey(req, file.companyId, 'documents.view', MANAGEMENT);
+    const level = library.isPrivate(file) ? null : guard.sectionLevel(req, { id: library.sectionOf(file), companyId: file.companyId, isPrivate: false });
+    if (level !== null && (a ? guard.recordAllows(req, a, guard.recordOf(a.entityType, a.entityId), full) : full)) return;
+    throw new HttpError(404, 'File not found.');
+  };
+  const requireModuleOn = (companyId: string): void => {
+    if (!store.isModuleEnabled(companyId, 'documents')) throw new HttpError(404, 'File not found.');
+  };
+  const listedFile = (req: AuthedRequest): FileRef => {
+    const kind = req.params.kind as FileKind;
+    const file = FILE_KINDS.includes(kind) ? refOf(kind, req.params.id) : undefined;
+    if (!file) throw new HttpError(404, 'File not found.');
+    requireListed(req, file);
+    return file;
+  };
+
+  // Each person's own: nobody else sees them. A session in someone else's name leaves no trace in theirs.
+  app.put('/library-files/:kind/:id/star', authMiddleware, handler((req, res) => {
+    const file = listedFile(req);
+    const starred = asRecord(req.body, 'body').starred === true;
+    if (!guard.impersonated(req)) {
+      if (starred) details.mark(req.user!.id, 'star', file.kind, file.id);
+      else details.unstar(req.user!.id, file.kind, file.id);
+    }
+    res.json({ starred });
+  }));
+  app.post('/library-files/:kind/:id/opened', authMiddleware, handler((req, res) => {
+    const file = listedFile(req);
+    if (!guard.impersonated(req)) details.mark(req.user!.id, 'open', file.kind, file.id);
+    res.status(204).end();
   }));
 
   // ── Sections ───────────────────────────────────────────────────────

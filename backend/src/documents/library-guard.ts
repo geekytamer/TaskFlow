@@ -60,6 +60,7 @@ export function createLibraryGuard({ store, requireCompanyAccess, requireModuleO
       case 'contact': case 'client': case 'supplier':
         return store.getContactById(id) ?? (entityType === 'supplier' ? store.getSupplierById(id) : store.getClientById(id));
       case 'opportunity': return store.getOpportunityById(id);
+      case 'campaign': return store.getCrmCampaignById(id);
       case 'invoice': return store.getInvoiceById(id);
       case 'credit_note': return store.getCreditNoteById(id);
       case 'vendor_bill': return store.getVendorBillById(id);

@@ -5,20 +5,16 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { format } from 'date-fns';
 import {
-  Crown, Download, File, FileImage, FilePlus2, FileSpreadsheet, FileText, FolderInput, Library, Lock, MoreHorizontal, Search, Settings2, Trash2, Upload, X,
+  CheckCircle2, Crown, Download, File, FileImage, FilePlus2, FileSignature, FileSpreadsheet, FileText, FolderInput, Library, Lock, MessageSquareWarning,
+  MoreHorizontal, Search, Send, Settings2, Trash2, Upload, X,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import {
-  Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
-} from '@/components/ui/dialog';
-import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { useCompany } from '@/context/company-context';
@@ -34,23 +30,27 @@ import { MissingCompanies } from '@/modules/groups/components/missing-companies'
 import { useModuleSkip } from '@/modules/groups/hooks/use-module-skip';
 import { mergeLibrary } from '@/modules/documents/lib/merge-library';
 import { downloadDocumentPdf } from '@/services/documentService';
+import { deleteRecordAttachment, downloadRecordAttachment } from '@/services/financeService';
 import {
-  deleteRecordAttachment, downloadRecordAttachment, readFileAsDataUrl, viewRecordAttachment,
-} from '@/services/financeService';
-import {
-  getLibrary, moveToSection, updateLibraryFile, uploadToLibrary, type Grant, type LibraryFilters, type LibraryItem, type LibraryPage, type LibrarySection,
+  fetchFile, getFileText, getLibrary, markOpened, setReview, setStarred,
+  type LibraryFilters, type LibraryItem, type LibraryPage, type LibrarySection, type ReviewStatus,
 } from '@/services/libraryService';
-import { openSection, readFilters, writeFilters } from '@/modules/documents/lib/library-filters';
+import { isFiltered, openMine, openSection, readFilters, writeFilters } from '@/modules/documents/lib/library-filters';
 
-import { FileAccessDialog, GrantList, OwnersDialog, SectionDialog } from './library-access';
+import { PAPER_TYPES } from '../lib/papers';
+import { FileAccessDialog, OwnersDialog, SectionDialog } from './library-access';
+import { REVIEWS, StateBadge, TERMS } from './library-badges';
+import { ChangesDialog, ContractDialog, MoveDialog, UploadDialog } from './library-dialogs';
+import { FilterDates, FilterName, FilterSelect } from './library-filter';
+import { DesignGallery, PaperCards, StarButton } from './library-gallery';
+import { AgreementList, InvoiceList, InvoiceMatches } from './library-invoices';
+import { LibraryPreview, type PreviewTarget } from './library-preview';
 import { SectionRail } from './section-rail';
-import { badPaperDates, changedPaper, NO_PAPER, paperFields, PaperInputs, type PaperForm } from './paper-inputs';
 
 const EMPTY: LibraryPage = {
-  items: [], truncated: false, folders: [], total: 0, uploaders: [], sections: [],
+  items: [], truncated: false, folders: [], total: 0, uploaders: [], sections: [], parties: [], clients: [], campaigns: [],
   library: { hasOwner: false, isOwner: false, canNameOwners: false, canAddSection: false },
 };
-const MAX_BYTES = 20 * 1024 * 1024;
 
 /** Where a file came from, as the filter offers it. */
 const SOURCES: Array<{ value: string; en: string; ar: string }> = [
@@ -124,6 +124,11 @@ export function LibraryPanel({ onNewDocument }: { onNewDocument?: () => void } =
   const [loading, setLoading] = React.useState(true);
   const [uploadOpen, setUploadOpen] = React.useState(false);
   const [moving, setMoving] = React.useState<LibraryItem | null>(null);
+  const [detailing, setDetailing] = React.useState<LibraryItem | null>(null);
+  const [changing, setChanging] = React.useState<LibraryItem | null>(null);
+  /** What is open in the preview: one of the files, or a paper from the invoices list. */
+  const [opened, setOpened] = React.useState<LibraryItem | null>(null);
+  const [shown, setShown] = React.useState<PreviewTarget | null>(null);
   const [sharing, setSharing] = React.useState<LibraryItem | null>(null);
   /** The section being set up; 'new' for another one. */
   const [settingUp, setSettingUp] = React.useState<LibrarySection | 'new' | null>(null);
@@ -174,13 +179,39 @@ export function LibraryPanel({ onNewDocument }: { onNewDocument?: () => void } =
 
   React.useEffect(() => { load(); }, [load]);
 
-  const open = async (item: LibraryItem) => {
+  const open = (item: LibraryItem) => {
+    // For their own recently opened list; nothing is lost if it isn't written.
+    void markOpened(item).catch(() => undefined);
+    if (item.kind === 'attachment' && !item.hasContent) {
+      if (item.url) window.open(item.url, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    setOpened(item);
+  };
+
+  /** Changes the file on the screen at once; the list is asked again only if that failed. */
+  const patch = (item: LibraryItem, change: Partial<LibraryItem>) => {
+    const same = (i: LibraryItem) => i.kind === item.kind && i.id === item.id;
+    setPage((p) => ({ ...p, items: p.items.map((i) => (same(i) ? { ...i, ...change } : i)) }));
+    setOpened((o) => (o && same(o) ? { ...o, ...change } : o));
+  };
+  const star = async (item: LibraryItem) => {
+    patch(item, { starred: !item.starred });
     try {
-      if (item.kind === 'document') await downloadDocumentPdf(item.id, item.name);
-      else if (item.hasContent) await viewRecordAttachment(item.id);
-      else if (item.url) window.open(item.url, '_blank', 'noopener,noreferrer');
+      await setStarred(item, !item.starred);
     } catch (error: any) {
-      toast({ variant: 'destructive', title: tr('Could not open the file', 'تعذّر فتح الملف'), description: error?.message });
+      patch(item, { starred: item.starred });
+      toast({ variant: 'destructive', title: tr('Could not save', 'تعذّر الحفظ'), description: error?.message });
+    }
+  };
+  const review = async (item: LibraryItem, status: ReviewStatus) => {
+    try {
+      patch(item, { review: await setReview(item, status) });
+      toast({ title: status === 'approved' ? tr('Approved', 'تم الاعتماد') : tr('Sent for approval', 'أُرسل للموافقة') });
+      // The open list may be of one status only.
+      if (filters.review) load();
+    } catch (error: any) {
+      toast({ variant: 'destructive', title: tr('Could not save', 'تعذّر الحفظ'), description: error?.message });
     }
   };
 
@@ -225,8 +256,20 @@ export function LibraryPanel({ onNewDocument }: { onNewDocument?: () => void } =
 
   const current = sections.find((s) => s.id === filters.section);
   const nameOf = (s: LibrarySection) => displayName({ name: s.name, nameAr: s.nameAr, nameEn: s.name }, language);
-  const filtered = Boolean(query || filters.source || filters.folder || filters.uploader || filters.from || filters.to);
-  const clear = () => { setQ(''); change({ ...openSection(filters.section), q: undefined }); };
+  const filtered = isFiltered(filters);
+  const clear = () => { setQ(''); change({ ...openSection(filters.section), mine: filters.mine, view: filters.view, q: undefined }); };
+  // Invoices and Contracts hold records besides files: their own list, for whoever has any there.
+  const hasRecords = (current?.records ?? 0) > 0;
+  const showInvoices = current?.id === 'invoices' && hasRecords && filters.view !== 'files';
+  const showAgreements = current?.id === 'contracts' && hasRecords && filters.view === 'agreements';
+  const showFiles = !showInvoices && !showAgreements;
+  const title = current ? nameOf(current)
+    : filters.mine === 'starred' ? tr('Starred', 'المفضلة') : filters.mine === 'recent' ? tr('Recently opened', 'آخر ما فتحت') : tr('All files', 'كل الملفات');
+  const lists = current?.id === 'invoices' ? [{ view: undefined, label: tr('Invoices', 'الفواتير') }, { view: 'files', label: tr('Files', 'الملفات') }]
+    : current?.id === 'contracts' ? [{ view: undefined, label: tr('Contract files', 'ملفات العقود') }, { view: 'agreements', label: tr('Influencer agreements', 'اتفاقيات المؤثرين') }] : [];
+  const inDesign = (item: LibraryItem) => item.sectionId === 'design' && item.review !== undefined;
+  const maySend = (item: LibraryItem) => inDesign(item) && item.can.edit && (item.review!.status === 'draft' || item.review!.status === 'changes');
+  const mayDecide = (item: LibraryItem) => inDesign(item) && item.can.manage && item.review!.status === 'waiting';
   const companiesWhere = (ok: (p: LibraryPage) => boolean) => rights.filter((r) => ok(r.page)).map((r) => r.companyId);
   // Uploading: to the one company open, or on a group to the one chosen among those that take this person's files.
   const addable = companiesWhere((p) => p.sections.some((s) => s.canAdd && (!filters.section || s.id === filters.section)));
@@ -239,18 +282,131 @@ export function LibraryPanel({ onNewDocument }: { onNewDocument?: () => void } =
     ? companiesWhere((p) => p.library.canAddSection)
     : settingUp ? (inTree ? settingUp.configureIn ?? [] : [selectedCompany?.id ?? '']) : [];
 
+  const clearButton = filtered && <Button variant="ghost" onClick={clear}><X className="me-2 h-4 w-4" aria-hidden />{tr('Clear', 'مسح')}</Button>;
+
+  const searchBox = (hint: string) => (
+    <div className="relative col-span-2 min-w-[14rem] flex-1">
+      <Search className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+      <Input value={q} onChange={(event) => setQ(event.target.value)} placeholder={hint} className="px-9" aria-label={tr('Search the library', 'البحث في المكتبة')} dir="auto" />
+    </div>
+  );
+
+  /** Each section is filtered by what its files have. */
+  const fileFilters = () => {
+    const byPerson = (all: string) => <FilterName value={filters.uploader} onChange={(v) => change({ uploader: v })} options={uploaders.map((u) => ({ value: u.id, label: u.name }))} all={all} />;
+    const term = <FilterSelect value={filters.term} onChange={(v) => change({ term: v })} options={TERMS} all={tr('Any date', 'كل التواريخ')} label={tr('Validity', 'السريان')} />;
+    const pick = (rows: Array<{ id: string; name: string }>) => rows.map((r) => ({ value: r.id, label: r.name }));
+    if (filters.mine) return null;
+    if (filters.section === 'design') return (
+      <>
+        <FilterSelect value={filters.review} onChange={(v) => change({ review: v })} options={REVIEWS} all={tr('Any status', 'كل الحالات')} label={tr('Status', 'الحالة')} />
+        {page.clients.length > 0 && <FilterName value={filters.client} onChange={(v) => change({ client: v })} options={pick(page.clients)} all={tr('Any client', 'كل العملاء')} />}
+        {page.campaigns.length > 0 && <FilterName value={filters.campaign} onChange={(v) => change({ campaign: v })} options={pick(page.campaigns)} all={tr('Any campaign', 'كل الحملات')} />}
+        {byPerson(tr('Any designer', 'كل المصممين'))}
+      </>
+    );
+    if (filters.section === 'contracts') return (
+      <>
+        {term}
+        <FilterName value={filters.party} onChange={(v) => change({ party: v })} options={page.parties.map((p) => ({ value: p, label: p }))} all={tr('With anyone', 'كل الأطراف')} />
+      </>
+    );
+    if (filters.section === 'papers') return (
+      <>
+        <FilterSelect value={filters.paperType} onChange={(v) => change({ paperType: v })} options={[...PAPER_TYPES]} all={tr('Any paper', 'كل الأوراق')} label={tr('Paper', 'الورقة')} />
+        {term}
+      </>
+    );
+    return (
+      <>
+        <FilterSelect value={filters.source} onChange={(v) => change({ source: v })} options={sources} all={tr('From anywhere', 'من كل مكان')} label={tr('From', 'المصدر')} />
+        <FilterName value={filters.folder} onChange={(v) => change({ folder: v })} options={folders.map((f) => ({ value: f, label: f }))} all={tr('All folders', 'كل المجلدات')} />
+        {byPerson(tr('Added by anyone', 'أضافه أي شخص'))}
+        <FilterDates filters={filters} change={change} from={tr('Added from', 'أضيف من تاريخ')} until={tr('Added until', 'أضيف حتى تاريخ')} />
+      </>
+    );
+  };
+
+  const menu = (item: LibraryItem) => {
+    const mayDownload = item.kind === 'document' || item.hasContent;
+    if (!mayDownload && !item.can.edit && !item.can.manage) return null;
+    return (
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button size="icon" variant="ghost" className="h-8 w-8" aria-label={tr(`More for ${item.name}`, `المزيد: ${item.name}`)}><MoreHorizontal className="h-4 w-4" aria-hidden /></Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          {maySend(item) && <DropdownMenuItem onSelect={() => review(item, 'waiting')}><Send className="me-2 h-4 w-4" aria-hidden />{tr('Send for approval', 'إرسال للموافقة')}</DropdownMenuItem>}
+          {mayDecide(item) && (
+            <>
+              <DropdownMenuItem onSelect={() => review(item, 'approved')}><CheckCircle2 className="me-2 h-4 w-4" aria-hidden />{tr('Approve', 'اعتماد')}</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => setChanging(item)}><MessageSquareWarning className="me-2 h-4 w-4" aria-hidden />{tr('Ask for changes', 'طلب تعديل')}</DropdownMenuItem>
+            </>
+          )}
+          {mayDownload && <DropdownMenuItem onSelect={() => download(item)}><Download className="me-2 h-4 w-4" aria-hidden />{tr('Download', 'تنزيل')}</DropdownMenuItem>}
+          {item.can.edit && item.sectionId === 'contracts' && (
+            <DropdownMenuItem onSelect={() => setDetailing(item)}><FileSignature className="me-2 h-4 w-4" aria-hidden />{tr('Contract details', 'تفاصيل العقد')}</DropdownMenuItem>
+          )}
+          {item.can.edit && (
+            <DropdownMenuItem onSelect={() => setMoving(item)}><FolderInput className="me-2 h-4 w-4" aria-hidden />{tr('Rename or move', 'إعادة التسمية أو النقل')}</DropdownMenuItem>
+          )}
+          {item.can.manage && (
+            <DropdownMenuItem onSelect={() => setSharing(item)}><Lock className="me-2 h-4 w-4" aria-hidden />{tr('Who can open it', 'من يستطيع فتحه')}</DropdownMenuItem>
+          )}
+          {item.can.manage && item.kind === 'attachment' && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem className="text-destructive" onSelect={() => remove(item)}><Trash2 className="me-2 h-4 w-4" aria-hidden />{tr('Delete', 'حذف')}</DropdownMenuItem>
+            </>
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    );
+  };
+
+  const previewOf = (item: LibraryItem): PreviewTarget => ({
+    key: `${item.kind}:${item.id}`, name: item.name, mimeType: item.kind === 'document' ? 'application/pdf' : item.mimeType,
+    load: () => fetchFile(item.kind === 'document' ? `/documents/${item.id}/pdf` : `/record-attachments/${item.id}/content`),
+    text: async () => (await getFileText(item)).text,
+    download: () => { void download(item); },
+    star: { on: item.starred, toggle: () => { void star(item); } },
+    note: (
+      <>
+        {inDesign(item) && <StateBadge of={REVIEWS} value={item.review?.status} />}
+        {(item.sectionId === 'contracts' || item.sectionId === 'papers') && <StateBadge of={TERMS} value={item.term} />}
+        <span><bdi>{item.uploadedByName}</bdi> <span dir="ltr">{format(item.createdAt, 'd MMM yyyy')}</span></span>
+        {recordLink(item)}
+        {inDesign(item) && item.review?.note && <bdi className="basis-full text-foreground">{item.review.byName}: {item.review.note}</bdi>}
+      </>
+    ),
+    actions: (
+      <>
+        {maySend(item) && <Button size="sm" onClick={() => review(item, 'waiting')}><Send className="me-2 h-4 w-4" aria-hidden />{tr('Send for approval', 'إرسال للموافقة')}</Button>}
+        {mayDecide(item) && (
+          <>
+            <Button size="sm" onClick={() => review(item, 'approved')}><CheckCircle2 className="me-2 h-4 w-4" aria-hidden />{tr('Approve', 'اعتماد')}</Button>
+            <Button size="sm" variant="outline" onClick={() => { setOpened(null); setChanging(item); }}>{tr('Ask for changes', 'طلب تعديل')}</Button>
+          </>
+        )}
+      </>
+    ),
+  });
+  const asContracts = filters.section === 'contracts';
+
   return (
     <div className="flex flex-col gap-4 md:flex-row">
       <SectionRail
         sections={sections}
         active={filters.section}
+        mine={filters.mine}
         onOpen={(id) => change(openSection(id))}
+        onMine={(mine) => change(openMine(mine))}
         onAdd={library.canAddSection ? () => setSettingUp('new') : undefined}
       />
       <div className="min-w-0 flex-1 space-y-3">
       <div className="flex min-h-9 flex-wrap items-center justify-between gap-2">
         <h2 className="flex items-center gap-2 text-base font-semibold">
-          <bdi>{current ? nameOf(current) : tr('All files', 'كل الملفات')}</bdi>
+          <bdi>{title}</bdi>
           {current?.isPrivate && <Lock className="h-4 w-4 text-muted-foreground" aria-hidden />}
         </h2>
         <div className="flex flex-wrap gap-1">
@@ -270,7 +426,7 @@ export function LibraryPanel({ onNewDocument }: { onNewDocument?: () => void } =
               {tr('New document', 'مستند جديد')}
             </Button>
           )}
-          {canUpload && (
+          {canUpload && !showInvoices && !showAgreements && (
             <Button size="sm" onClick={() => setUploadOpen(true)}>
               <Upload className="me-2 h-4 w-4" aria-hidden />
               {tr('Upload', 'رفع ملف')}
@@ -278,48 +434,23 @@ export function LibraryPanel({ onNewDocument }: { onNewDocument?: () => void } =
           )}
         </div>
       </div>
+      {hasRecords && lists.length > 0 && (
+        <div className="inline-flex rounded-md border p-0.5" role="group" aria-label={tr('Show', 'عرض')}>
+          {lists.map((l) => (
+            <Button key={l.label} size="sm" variant={filters.view === l.view ? 'secondary' : 'ghost'} aria-pressed={filters.view === l.view}
+              onClick={() => change({ ...openSection(filters.section), view: l.view })}>{l.label}</Button>
+          ))}
+        </div>
+      )}
+      {showInvoices && <InvoiceList scopeKey={scopeKey} filters={filters} change={change} search={searchBox(tr('Search by number, client or supplier', 'ابحث بالرقم أو العميل أو المورد'))} clear={clearButton} onPreview={setShown} />}
+      {showAgreements && <AgreementList scopeKey={scopeKey} q={query} search={searchBox(tr('Search by influencer or campaign', 'ابحث بالمؤثر أو الحملة'))} />}
+      {showFiles && <>
       <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-end">
-        <div className="relative col-span-2 min-w-[14rem] flex-1">
-          <Search className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
-          <Input
-            value={q}
-            onChange={(event) => setQ(event.target.value)}
-            placeholder={tr('Search by name, client, folder or words inside the file', 'ابحث بالاسم أو العميل أو المجلد أو كلمات داخل الملف')}
-            className="px-9"
-            aria-label={tr('Search the library', 'البحث في المكتبة')}
-            dir="auto"
-          />
-        </div>
-        <Select value={filters.source ?? 'all'} onValueChange={(v) => change({ source: v === 'all' ? undefined : v })}>
-          <SelectTrigger className="sm:w-48" aria-label={tr('From', 'المصدر')}><SelectValue /></SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">{tr('From anywhere', 'من كل مكان')}</SelectItem>
-            {sources.map((s) => <SelectItem key={s.value} value={s.value}>{tr(s.en, s.ar)}</SelectItem>)}
-          </SelectContent>
-        </Select>
-        <Select value={filters.folder ?? 'all'} onValueChange={(v) => change({ folder: v === 'all' ? undefined : v })}>
-          <SelectTrigger className="sm:w-44" aria-label={tr('Folder', 'المجلد')}><SelectValue /></SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">{tr('All folders', 'كل المجلدات')}</SelectItem>
-            {folders.map((f) => <SelectItem key={f} value={f}>{f}</SelectItem>)}
-          </SelectContent>
-        </Select>
-        <Select value={filters.uploader ?? 'all'} onValueChange={(v) => change({ uploader: v === 'all' ? undefined : v })}>
-          <SelectTrigger className="sm:w-44" aria-label={tr('Added by', 'أضافه')}><SelectValue /></SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">{tr('Added by anyone', 'أضافه أي شخص')}</SelectItem>
-            {uploaders.map((u) => <SelectItem key={u.id} value={u.id}><bdi>{u.name}</bdi></SelectItem>)}
-          </SelectContent>
-        </Select>
-        <div className="col-span-2 flex items-center gap-1">
-          <Input type="date" className="min-w-0 sm:w-40" value={filters.from ?? ''} max={filters.to} onChange={(e) => change({ from: e.target.value })} aria-label={tr('Added from', 'أضيف من تاريخ')} title={tr('Added from', 'أضيف من تاريخ')} />
-          <span className="text-muted-foreground" aria-hidden>–</span>
-          <Input type="date" className="min-w-0 sm:w-40" value={filters.to ?? ''} min={filters.from} onChange={(e) => change({ to: e.target.value })} aria-label={tr('Added until', 'أضيف حتى تاريخ')} title={tr('Added until', 'أضيف حتى تاريخ')} />
-        </div>
-        {filtered && (
-          <Button variant="ghost" onClick={clear}><X className="me-2 h-4 w-4" aria-hidden />{tr('Clear', 'مسح')}</Button>
-        )}
+        {searchBox(filters.section ? tr('Search by name or words inside', 'ابحث بالاسم أو المحتوى') : tr('Search by name, client, folder or words inside the file', 'ابحث بالاسم أو العميل أو المجلد أو كلمات داخل الملف'))}
+        {fileFilters()}
+        {clearButton}
       </div>
+      {!filters.section && !filters.mine && query && <InvoiceMatches scopeKey={scopeKey} q={query} onOpen={() => change(openSection('invoices'))} />}
 
       <MissingCompanies missing={missing} />
       {truncated && (
@@ -336,11 +467,15 @@ export function LibraryPanel({ onNewDocument }: { onNewDocument?: () => void } =
         <div className="rounded-lg border border-dashed p-8 text-center">
           <Library className="mx-auto mb-2 h-8 w-8 text-muted-foreground" aria-hidden />
           <p className="font-medium">
-            {filtered ? tr('No files match', 'لا توجد ملفات مطابقة') : filters.section ? tr('Nothing in this section yet', 'لا ملفات في هذا القسم بعد') : tr('The library is empty', 'المكتبة فارغة')}
+            {filtered ? tr('No files match', 'لا توجد ملفات مطابقة') : filters.mine === 'starred' ? tr('No starred files yet', 'لا ملفات في المفضلة بعد') : filters.mine === 'recent' ? tr('Nothing opened yet', 'لم تفتح ملفات بعد') : filters.section ? tr('Nothing in this section yet', 'لا ملفات في هذا القسم بعد') : tr('The library is empty', 'المكتبة فارغة')}
           </p>
           <p className="mx-auto mt-1 max-w-md text-sm text-muted-foreground">
             {filtered
               ? tr('Try another word or clear the filters.', 'جرّب كلمة أخرى أو امسح الفلاتر.')
+              : filters.mine === 'starred' ? tr('Press the star on a file to find it here.', 'اضغط النجمة على أي ملف ليظهر هنا.')
+              : filters.mine === 'recent' ? tr('Files you open show up here, seen only by you.', 'الملفات التي تفتحها تظهر هنا، ولا يراها غيرك.')
+              : filters.section === 'contracts' ? tr('Upload a contract with its end date to be reminded before it ends.', 'ارفع العقد مع تاريخ نهايته ليصلك تذكير قبل انتهائه.')
+              : filters.section === 'design' ? tr('Upload designs here to review and approve them in one place.', 'ارفع التصاميم هنا لمراجعتها واعتمادها في مكان واحد.')
               : filters.section === 'private'
                 ? library.hasOwner
                   ? tr('Files you upload here are seen only by the people you name and the library owner.', 'الملفات التي ترفعها هنا يراها من تختارهم ومالك المكتبة فقط.')
@@ -356,14 +491,15 @@ export function LibraryPanel({ onNewDocument }: { onNewDocument?: () => void } =
                 )}
           </p>
         </div>
-      ) : (
+      ) : filters.section === 'design' ? <DesignGallery items={items} onOpen={open} onStar={star} menu={menu} />
+        : filters.section === 'papers' ? <PaperCards items={items} onOpen={open} onStar={star} menu={menu} /> : (
         <div className="overflow-x-auto rounded-lg border">
           <Table>
             <TableHeader>
               <TableRow>
                 <TableHead>{tr('Name', 'الاسم')}</TableHead>
-                <TableHead className="max-md:hidden">{tr('From', 'المصدر')}</TableHead>
-                <TableHead className="max-md:hidden">{tr('Folder', 'المجلد')}</TableHead>
+                <TableHead className="max-md:hidden">{asContracts ? tr('With', 'الطرف') : tr('From', 'المصدر')}</TableHead>
+                <TableHead className={asContracts ? 'max-sm:hidden' : 'max-md:hidden'}>{asContracts ? tr('Ends', 'النهاية') : tr('Folder', 'المجلد')}</TableHead>
                 <TableHead className="max-md:hidden">{tr('Added', 'أضيف')}</TableHead>
                 <TableHead className="text-end">{tr('Actions', 'الإجراءات')}</TableHead>
               </TableRow>
@@ -386,48 +522,39 @@ export function LibraryPanel({ onNewDocument }: { onNewDocument?: () => void } =
                     <div className="text-xs text-muted-foreground md:hidden">
                       <span dir="ltr">{format(item.createdAt, 'd MMM yyyy')}</span> <bdi>{item.uploadedByName}</bdi>
                     </div>
-                    {item.recordLabel && <div className="md:hidden">{recordLink(item)}</div>}
+                    {asContracts ? (
+                      <div className="mt-1 flex flex-wrap items-center gap-2 text-xs md:hidden">
+                        <bdi>{item.contract?.party}</bdi>
+                        <span className="sm:hidden"><StateBadge of={TERMS} value={item.term} /></span>
+                        {item.contract?.endsOn && <bdi dir="ltr" className="tabular-nums sm:hidden">{item.contract.endsOn}</bdi>}
+                      </div>
+                    ) : item.recordLabel && <div className="md:hidden">{recordLink(item)}</div>}
                     {item.snippet && (
                       <p className="mt-1 max-w-[28rem] text-xs leading-relaxed text-muted-foreground" dir="auto">{item.snippet}</p>
                     )}
                   </TableCell>
                   <TableCell className="max-md:hidden">
-                    <div className="text-xs text-muted-foreground">{sourceLabel(item)}</div>
-                    {recordLink(item)}
+                    {asContracts ? <bdi className="text-sm">{item.contract?.party}</bdi> : (
+                      <>
+                        <div className="text-xs text-muted-foreground">{sourceLabel(item)}</div>
+                        {recordLink(item)}
+                      </>
+                    )}
                   </TableCell>
-                  <TableCell className="max-md:hidden">{item.folder ? <Badge variant="secondary"><bdi>{item.folder}</bdi></Badge> : null}</TableCell>
+                  {asContracts ? (
+                    <TableCell className="max-sm:hidden">
+                      <StateBadge of={TERMS} value={item.term} />
+                      {item.contract?.endsOn && <div className="mt-1 text-xs tabular-nums text-muted-foreground"><bdi dir="ltr">{item.contract.endsOn}</bdi></div>}
+                    </TableCell>
+                  ) : <TableCell className="max-md:hidden">{item.folder ? <Badge variant="secondary"><bdi>{item.folder}</bdi></Badge> : null}</TableCell>}
                   <TableCell className="text-sm text-muted-foreground max-md:hidden">
                     <div className="whitespace-nowrap">{format(item.createdAt, 'd MMM yyyy')}</div>
                     <bdi className="text-xs">{item.uploadedByName ?? ''}</bdi>
                   </TableCell>
                   <TableCell>
-                    <div className="flex justify-end gap-1">
-                      {(item.kind === 'document' || item.hasContent) && (
-                        <Button size="icon" variant="ghost" onClick={() => download(item)} aria-label={tr('Download', 'تنزيل')} title={tr('Download', 'تنزيل')}>
-                          <Download className="h-4 w-4" aria-hidden />
-                        </Button>
-                      )}
-                      {(item.can.edit || item.can.manage) && (
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
-                            <Button size="icon" variant="ghost" aria-label={tr('More', 'المزيد')}><MoreHorizontal className="h-4 w-4" aria-hidden /></Button>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end">
-                            {item.can.edit && (
-                              <DropdownMenuItem onSelect={() => setMoving(item)}><FolderInput className="me-2 h-4 w-4" aria-hidden />{tr('Rename or move', 'إعادة التسمية أو النقل')}</DropdownMenuItem>
-                            )}
-                            {item.can.manage && (
-                              <DropdownMenuItem onSelect={() => setSharing(item)}><Lock className="me-2 h-4 w-4" aria-hidden />{tr('Who can open it', 'من يستطيع فتحه')}</DropdownMenuItem>
-                            )}
-                            {item.can.manage && item.kind === 'attachment' && (
-                              <>
-                                <DropdownMenuSeparator />
-                                <DropdownMenuItem className="text-destructive" onSelect={() => remove(item)}><Trash2 className="me-2 h-4 w-4" aria-hidden />{tr('Delete', 'حذف')}</DropdownMenuItem>
-                              </>
-                            )}
-                          </DropdownMenuContent>
-                        </DropdownMenu>
-                      )}
+                    <div className="flex justify-end">
+                      <StarButton item={item} onStar={star} className="h-8 w-8" />
+                      {menu(item)}
                     </div>
                   </TableCell>
                 </TableRow>
@@ -436,6 +563,8 @@ export function LibraryPanel({ onNewDocument }: { onNewDocument?: () => void } =
           </Table>
         </div>
       )}
+
+      </>}
 
       {uploadTo && (
         <UploadDialog
@@ -451,6 +580,9 @@ export function LibraryPanel({ onNewDocument }: { onNewDocument?: () => void } =
         />
       )}
       <MoveDialog item={moving} sections={sectionsOf(companyOf(moving)).filter((s) => s.id !== 'private' && (s.canAdd || s.id === moving?.sectionId))} folders={folders} onClose={() => setMoving(null)} onSaved={load} />
+      <ContractDialog item={detailing} onClose={() => setDetailing(null)} onSaved={load} />
+      <ChangesDialog item={changing} onClose={() => setChanging(null)} onSaved={load} />
+      <LibraryPreview target={opened ? previewOf(opened) : shown} onClose={() => { setOpened(null); setShown(null); }} />
       <FileAccessDialog item={sharing} companyId={companyOf(sharing)} onClose={() => setSharing(null)} onSaved={load} />
       <SectionDialog
         open={settingUp !== null}
@@ -463,213 +595,5 @@ export function LibraryPanel({ onNewDocument }: { onNewDocument?: () => void } =
       <OwnersDialog open={ownersOpen} companyIds={ownerCompanies} onClose={() => setOwnersOpen(false)} onSaved={load} />
       </div>
     </div>
-  );
-}
-
-function UploadDialog({
-  open, onOpenChange, companyId, target, sections, defaultSection, folders, defaultFolder, onUploaded,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  companyId: string;
-  /** On a whole group: which company the file goes to. */
-  target?: React.ReactNode;
-  /** The sections this person may add to there. */
-  sections: LibrarySection[];
-  defaultSection?: string;
-  folders: string[];
-  defaultFolder: string;
-  onUploaded: () => void;
-}) {
-  const { language } = useI18n();
-  const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
-  const { toast } = useToast();
-  const [files, setFiles] = React.useState<File[]>([]);
-  const [folder, setFolder] = React.useState(defaultFolder);
-  const [picked, setPicked] = React.useState('');
-  const [people, setPeople] = React.useState<Grant[]>([]);
-  // Another company may not have the section that was chosen.
-  const section = sections.find((s) => s.id === (picked || defaultSection))?.id ?? sections.find((s) => s.id === 'work')?.id ?? sections[0]?.id ?? '';
-  const isPrivate = section === 'private';
-  const [saving, setSaving] = React.useState(false);
-
-  React.useEffect(() => {
-    if (open) { setFiles([]); setFolder(defaultFolder); setPicked(''); setPeople([]); }
-  }, [open, defaultFolder]);
-
-  // Another company has its own sections and people.
-  React.useEffect(() => { setPicked(''); setPeople([]); }, [companyId]);
-
-  const tooBig = files.filter((f) => f.size > MAX_BYTES);
-
-  const submit = async () => {
-    if (!files.length || tooBig.length) return;
-    setSaving(true);
-    try {
-      for (const file of files) {
-        await uploadToLibrary(companyId, {
-          fileName: file.name,
-          mimeType: file.type || undefined,
-          sizeBytes: file.size,
-          contentBase64: await readFileAsDataUrl(file),
-          folder: folder.trim() || undefined,
-          sectionId: section || undefined,
-          people: isPrivate ? people.map((p) => ({ userId: p.value, level: p.level })) : undefined,
-        });
-      }
-      toast({ title: files.length === 1 ? tr('File uploaded', 'تم رفع الملف') : tr(`${files.length} files uploaded`, `تم رفع ${files.length} ملفات`) });
-      onOpenChange(false);
-      onUploaded();
-    } catch (error: any) {
-      toast({ variant: 'destructive', title: tr('Upload failed', 'فشل الرفع'), description: error?.message });
-      onUploaded();
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>{tr('Upload to the library', 'رفع ملف للمكتبة')}</DialogTitle>
-          <DialogDescription>
-            {tr('Company papers, contracts, profiles — anything the team needs to find later. Up to 20 MB per file.', 'أوراق الشركة، العقود، البروفايلات — أي شيء يحتاجه الفريق لاحقاً. حتى ٢٠ ميغا للملف.')}
-          </DialogDescription>
-        </DialogHeader>
-        <div className="space-y-3">
-          {target}
-          <div className="space-y-1">
-            <Label htmlFor="library-files">{tr('Files', 'الملفات')}</Label>
-            <Input id="library-files" type="file" multiple onChange={(event) => setFiles(Array.from(event.target.files ?? []))} />
-            {tooBig.length > 0 && (
-              <p className="text-xs text-destructive">
-                {tr('Over 20 MB: ', 'أكبر من ٢٠ ميغا: ')}<bdi>{tooBig.map((f) => f.name).join('، ')}</bdi>
-              </p>
-            )}
-          </div>
-          {sections.length > 0 && (
-            <div className="space-y-1">
-              <Label htmlFor="library-section">{tr('Section', 'القسم')}</Label>
-              <Select value={section} onValueChange={setPicked}>
-                <SelectTrigger id="library-section"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  {sections.map((s) => <SelectItem key={s.id} value={s.id}><bdi>{displayName({ name: s.name, nameAr: s.nameAr, nameEn: s.name }, language)}</bdi></SelectItem>)}
-                </SelectContent>
-              </Select>
-            </div>
-          )}
-          {isPrivate && (
-            <div className="space-y-2">
-              <Label>{tr('Who can open it', 'من يستطيع فتحه')}</Label>
-              <GrantList companyId={companyId} grants={people} onChange={setPeople} peopleOnly />
-              <p className="text-sm text-muted-foreground">{tr('You and the library owner can open it too. System admins cannot.', 'أنت ومالك المكتبة تستطيعان فتحه أيضاً. مدير النظام لا يستطيع.')}</p>
-            </div>
-          )}
-          <div className="space-y-1">
-            <Label htmlFor="library-folder">{tr('Folder (optional)', 'المجلد (اختياري)')}</Label>
-            <Input id="library-folder" list="library-folders" value={folder} onChange={(event) => setFolder(event.target.value)} placeholder={tr('e.g. Contracts', 'مثلاً: عقود')} dir="auto" maxLength={80} />
-            <datalist id="library-folders">{folders.map((f) => <option key={f} value={f} />)}</datalist>
-          </div>
-        </div>
-        <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>{tr('Cancel', 'إلغاء')}</Button>
-          <Button onClick={submit} disabled={saving || !files.length || tooBig.length > 0}>
-            {saving ? tr('Uploading…', 'جارٍ الرفع…') : tr('Upload', 'رفع')}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function MoveDialog({
-  item, sections, folders, onClose, onSaved,
-}: {
-  item: LibraryItem | null;
-  /** Where it can go. A file made private by itself stays private wherever it is kept. */
-  sections: LibrarySection[];
-  folders: string[];
-  onClose: () => void;
-  onSaved: () => void;
-}) {
-  const { language } = useI18n();
-  const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
-  const { toast } = useToast();
-  const [name, setName] = React.useState('');
-  const [folder, setFolder] = React.useState('');
-  const [paper, setPaper] = React.useState<PaperForm>(NO_PAPER);
-  const [section, setSection] = React.useState('');
-  const [saving, setSaving] = React.useState(false);
-  // Only a company's own file can be one of its papers.
-  const canBePaper = item?.entityType === 'company';
-  const bad = canBePaper && paper.paperType !== '' && badPaperDates(paper);
-
-  React.useEffect(() => {
-    if (!item) return;
-    setName(item.name);
-    setSection(item.sectionId);
-    setFolder(item.folder ?? '');
-    setPaper({ paperType: item.paperType ?? '', paperNumber: item.paperNumber ?? '', issuedOn: item.issuedOn ?? '', expiresOn: item.expiresOn ?? '' });
-  }, [item]);
-
-  const save = async () => {
-    if (!item || !name.trim() || bad) return;
-    setSaving(true);
-    try {
-      if (section !== item.sectionId) await moveToSection(item, section);
-      if (item.kind === 'attachment') await updateLibraryFile(item.id, {
-        // Only what changed here, so a colleague's newer edit of the rest stays.
-        ...(name.trim() !== item.name ? { fileName: name.trim() } : {}),
-        ...(folder.trim() !== (item.folder ?? '') ? { folder: folder.trim() } : {}),
-        ...(canBePaper ? changedPaper(item, paperFields(paper)) : {}),
-      });
-      onClose();
-      onSaved();
-    } catch (error: any) {
-      toast({ variant: 'destructive', title: tr('Could not save', 'تعذّر الحفظ'), description: error?.message });
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <Dialog open={Boolean(item)} onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>{tr('Rename or move', 'إعادة التسمية أو النقل')}</DialogTitle>
-          <DialogDescription>{tr('Leave the folder empty to take the file out of its folder.', 'اترك المجلد فارغاً لإخراج الملف من مجلده.')}</DialogDescription>
-        </DialogHeader>
-        <div className="space-y-3">
-          {sections.length > 0 && item?.sectionId !== 'private' && (
-            <div className="space-y-1">
-              <Label htmlFor="library-move-section">{tr('Section', 'القسم')}</Label>
-              <Select value={section} onValueChange={setSection}>
-                <SelectTrigger id="library-move-section"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  {sections.map((s) => <SelectItem key={s.id} value={s.id}><bdi>{displayName({ name: s.name, nameAr: s.nameAr, nameEn: s.name }, language)}</bdi></SelectItem>)}
-                </SelectContent>
-              </Select>
-            </div>
-          )}
-          {item?.kind === 'attachment' && <>
-          <div className="space-y-1">
-            <Label htmlFor="library-name">{tr('File name', 'اسم الملف')}</Label>
-            <Input id="library-name" value={name} onChange={(event) => setName(event.target.value)} dir="auto" maxLength={200} />
-          </div>
-          <div className="space-y-1">
-            <Label htmlFor="library-move-folder">{tr('Folder', 'المجلد')}</Label>
-            <Input id="library-move-folder" list="library-move-folders" value={folder} onChange={(event) => setFolder(event.target.value)} dir="auto" maxLength={80} />
-            <datalist id="library-move-folders">{folders.map((f) => <option key={f} value={f} />)}</datalist>
-          </div>
-          {canBePaper && <PaperInputs value={paper} onChange={setPaper} withType />}
-          </>}
-        </div>
-        <DialogFooter>
-          <Button variant="outline" onClick={onClose}>{tr('Cancel', 'إلغاء')}</Button>
-          <Button onClick={save} disabled={saving || !name.trim() || bad}>{saving ? tr('Saving…', 'جارٍ الحفظ…') : tr('Save', 'حفظ')}</Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
   );
 }

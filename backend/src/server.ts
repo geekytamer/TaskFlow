@@ -867,6 +867,7 @@ export function createServer(options: CreateServerOptions = {}) {
         const lowStock = store.sweepLowStockNotifications();
         const expiring = store.sweepExpiryNotifications();
         store.sweepPaperExpiry();
+        store.sweepContracts();
         store.employeeFiles.sweepExpiry();
         sweepOverdueReadings(store);
         sweepShipments(store);
@@ -1803,6 +1804,10 @@ export function createServer(options: CreateServerOptions = {}) {
       return;
     }
     requireCompanyRoles(req, companyId, companyManagementRoles, key);
+    // A campaign can be private to its people: so are its files.
+    if (entityType === 'campaign' && !library.recordAllows(req, { companyId, entityType, entityId }, library.recordOf(entityType, entityId), true)) {
+      throw new HttpError(404, 'Campaign not found.');
+    }
   };
 
   const ensureUsersBelongToCompany = (userIds: string[], companyId: string, fieldName: string) => {

@@ -1,4 +1,4 @@
-import { apiFetch } from '@/lib/api-client';
+import { API_BASE_URL, apiFetch, getStoredToken } from '@/lib/api-client';
 import type { Paper } from '@/modules/documents/lib/papers';
 
 /** Which company paper a file is, its number and its dates (YYYY-MM-DD); null clears one. */
@@ -33,7 +33,23 @@ export interface LibraryItem {
   isPrivate: boolean;
   /** What this person may do with it. */
   can: { edit: boolean; manage: boolean };
+  starred: boolean;
+  /** When this person last opened it; only in their recently opened list. */
+  openedAt?: string;
+  hasThumb: boolean;
+  contract?: LibraryContract;
+  /** Where its dates stand, in Contracts and Company papers. */
+  term?: TermState;
+  review?: DesignReview;
+  campaign?: NamedRef;
+  client?: NamedRef;
 }
+
+export interface NamedRef { id: string; name: string }
+export interface LibraryContract { party?: string; startsOn?: string; endsOn?: string }
+export type TermState = 'active' | 'soon' | 'expired' | 'open';
+export type ReviewStatus = 'draft' | 'waiting' | 'changes' | 'approved';
+export interface DesignReview { status: ReviewStatus; note?: string; byName?: string; at?: string }
 
 export interface LibrarySection {
   id: string;
@@ -43,6 +59,8 @@ export interface LibrarySection {
   isPrivate: boolean;
   builtIn: boolean;
   count: number;
+  /** Invoices or agreements it lists besides its files. */
+  records: number;
   /** It has an access list of its own. */
   restricted: boolean;
   canAdd: boolean;
@@ -80,16 +98,25 @@ export interface LibraryPage {
   uploaders: Array<{ id: string; name: string }>;
   sections: LibrarySection[];
   library: LibraryRights;
+  parties: string[];
+  clients: NamedRef[];
+  campaigns: NamedRef[];
 }
 
-export interface LibraryFilters { q?: string; section?: string; source?: string; folder?: string; uploader?: string; from?: string; to?: string }
+export interface LibraryFilters { q?: string; section?: string; source?: string; folder?: string; uploader?: string; from?: string; to?: string;
+  mine?: string; term?: string; review?: string; paperType?: string; party?: string; client?: string; campaign?: string;
+  /** Which of a section's two lists is open, and the invoices' own filters: not the files'. */
+  view?: string; kind?: string; pay?: string;
+}
+
+const LIST_ONLY = new Set(['view', 'kind', 'pay']);
 
 export async function getLibrary(
   companyId: string,
   filters: LibraryFilters = {},
 ): Promise<LibraryPage> {
   const params = new URLSearchParams();
-  for (const [key, value] of Object.entries(filters)) if (value?.trim()) params.set(key, value.trim());
+  for (const [key, value] of Object.entries(filters)) if (value?.trim() && !LIST_ONLY.has(key)) params.set(key, value.trim());
   const query = params.toString();
   const page = await apiFetch<LibraryPage>(`/companies/${companyId}/library${query ? `?${query}` : ''}`);
   return { ...page, items: page.items.map((item) => ({ ...item, createdAt: new Date(item.createdAt) })) };
@@ -97,7 +124,7 @@ export async function getLibrary(
 
 export async function uploadToLibrary(
   companyId: string,
-  data: { fileName: string; mimeType?: string; sizeBytes?: number; contentBase64: string; folder?: string; sectionId?: string; people?: FilePerson[] } & PaperFields,
+  data: { fileName: string; mimeType?: string; sizeBytes?: number; contentBase64: string; folder?: string; sectionId?: string; people?: FilePerson[]; thumbBase64?: string; campaignId?: string } & LibraryContract & PaperFields,
 ): Promise<void> {
   await apiFetch(`/companies/${companyId}/library/files`, {
     method: 'POST',
@@ -147,3 +174,48 @@ export const setSectionAccess = (companyId: string, sectionId: string, grants: G
 export interface LibraryOwners { owners: Array<{ userId: string; name: string }>; fromGroup: Array<{ userId: string; name: string }>; canChange: boolean }
 export const getLibraryOwners = (companyId: string) => apiFetch<LibraryOwners>(`/companies/${companyId}/library/owners`);
 export const setLibraryOwners = (companyId: string, userIds: string[]) => apiFetch(`/companies/${companyId}/library/owners`, put({ userIds }));
+
+// ── Contracts, designs, and each person's own marks ──────────────────
+
+type FileKey = Pick<LibraryItem, 'kind' | 'id'>;
+export const setContract = (item: FileKey, contract: LibraryContract) => apiFetch(`/library-files/${item.kind}/${item.id}/contract`, put(contract));
+export const setReview = (item: FileKey, status: ReviewStatus, note?: string) => apiFetch<DesignReview>(`/library-files/${item.kind}/${item.id}/review`, put({ status, note }));
+export const setStarred = (item: FileKey, starred: boolean) => apiFetch(`/library-files/${item.kind}/${item.id}/star`, put({ starred }));
+export const markOpened = (item: FileKey) => apiFetch(`/library-files/${item.kind}/${item.id}/opened`, { method: 'POST' });
+
+// ── Invoices and agreements, read from where they are kept ───────────
+
+export type PayState = 'draft' | 'unpaid' | 'overdue' | 'paid';
+export type InvoiceFile = Pick<LibraryItem, 'id' | 'kind' | 'name' | 'mimeType' | 'hasContent' | 'url'>;
+export interface InvoiceRow {
+  id: string; kind: 'invoice' | 'bill'; number: string; ref?: string; party: string; issuedOn: string; dueOn: string;
+  amount: number; left: number; currency: string; state: PayState; files: InvoiceFile[]; companyId?: string;
+}
+export interface InvoiceTotal { kind: 'invoice' | 'bill'; currency: string; amount: number; left: number }
+export interface InvoicePage { rows: InvoiceRow[]; total: number; truncated: boolean; parties: string[]; totals: InvoiceTotal[] }
+
+export function getLibraryInvoices(companyId: string, f: LibraryFilters): Promise<InvoicePage> {
+  const params = new URLSearchParams();
+  for (const [name, value] of Object.entries({ q: f.q, kind: f.kind, state: f.pay, party: f.party, from: f.from, to: f.to })) if (value?.trim()) params.set(name, value.trim());
+  return apiFetch<InvoicePage>(`/companies/${companyId}/library/invoices?${params}`);
+}
+
+export interface AgreementRow {
+  id: string; status: 'sent' | 'accepted' | 'declined'; party: string; campaignId: string; campaignName: string;
+  sentAt?: string; acceptedAt?: string; endsOn?: string; companyId?: string;
+}
+export const getLibraryAgreements = (companyId: string, q?: string) =>
+  apiFetch<AgreementRow[]>(`/companies/${companyId}/library/agreements${q?.trim() ? `?q=${encodeURIComponent(q.trim())}` : ''}`);
+
+/** A file's bytes: these routes need the sign-in, so a plain link or <img> can't open them. */
+export async function fetchFile(path: string): Promise<Blob> {
+  const res = await fetch(`${API_BASE_URL}${path}`, { headers: { Authorization: `Bearer ${getStoredToken() ?? ''}` } });
+  if (!res.ok) {
+    const body = await res.json().catch(() => null) as { message?: string } | null;
+    throw new Error(body?.message || `HTTP ${res.status}`);
+  }
+  return res.blob();
+}
+/** The words inside a file, for the kinds a browser can't show. */
+export const getFileText = (item: FileKey) =>
+  apiFetch<{ text: string }>(`/${item.kind === 'document' ? 'documents' : 'record-attachments'}/${item.id}/text`);

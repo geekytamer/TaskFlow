@@ -13,6 +13,7 @@ function mergeSections(pages: Array<{ companyId: string; page: LibraryPage }>): 
       merged.set(s.id, known ? {
         ...known,
         count: known.count + s.count,
+        records: known.records + s.records,
         restricted: known.restricted || s.restricted,
         canAdd: known.canAdd || s.canAdd,
         canConfigure: known.canConfigure || s.canConfigure,
@@ -25,21 +26,27 @@ function mergeSections(pages: Array<{ companyId: string; page: LibraryPage }>): 
   return [...merged.values()].sort((a, b) => rank(a) - rank(b));
 }
 
+const byName = <T extends { id: string; name: string }>(rows: T[]): T[] =>
+  [...new Map(rows.map((r) => [r.id, r])).values()].sort((a, b) => a.name.localeCompare(b.name));
+
 /** Several companies' libraries as one: name matches first when searching, then newest. */
 export function mergeLibrary(pages: Array<{ companyId: string; page: LibraryPage }>, query: string): LibraryPage {
   const q = query.trim().toLowerCase();
   const named = (i: LibraryPage['items'][number]) =>
-    q !== '' && [i.name, i.recordLabel, i.folder, i.uploadedByName].some((f) => f?.toLowerCase().includes(q));
+    q !== '' && [i.name, i.recordLabel, i.folder, i.uploadedByName, i.contract?.party, i.client?.name].some((f) => f?.toLowerCase().includes(q));
   const items = pages.flatMap(({ companyId, page }) => page.items.map((i) => ({ ...i, companyId })));
-  items.sort((a, b) => Number(named(b)) - Number(named(a)) || b.createdAt.getTime() - a.createdAt.getTime());
+  items.sort((a, b) => Number(named(b)) - Number(named(a)) || (b.openedAt ?? '').localeCompare(a.openedAt ?? '') || b.createdAt.getTime() - a.createdAt.getTime());
   const any = (key: keyof LibraryPage['library']) => pages.some((p) => p.page.library[key]);
   return {
     items: items.slice(0, LIMIT),
     truncated: items.length > LIMIT || pages.some((p) => p.page.truncated),
     total: pages.reduce((n, p) => n + p.page.total, 0),
     folders: [...new Set(pages.flatMap((p) => p.page.folders))].sort((a, b) => a.localeCompare(b)),
-    uploaders: [...new Map(pages.flatMap((p) => p.page.uploaders).map((u) => [u.id, u])).values()].sort((a, b) => a.name.localeCompare(b.name)),
+    uploaders: byName(pages.flatMap((p) => p.page.uploaders)),
     sections: mergeSections(pages),
+    parties: [...new Set(pages.flatMap((p) => p.page.parties))].sort((a, b) => a.localeCompare(b)),
+    clients: byName(pages.flatMap((p) => p.page.clients)),
+    campaigns: byName(pages.flatMap((p) => p.page.campaigns)),
     library: { hasOwner: any('hasOwner'), isOwner: any('isOwner'), canNameOwners: any('canNameOwners'), canAddSection: any('canAddSection') },
   };
 }

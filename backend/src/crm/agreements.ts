@@ -131,6 +131,11 @@ export class AgreementStore {
       .map((row) => ({ ...decode(row), snapshot: row.snapshot ? JSON.parse(row.snapshot) : undefined }));
   }
 
+  /** The company's agreements that left the draft, newest first, without their text (the library's Contracts section). */
+  listSent(companyId: string): CampaignAgreement[] {
+    return (this.db.prepare("SELECT * FROM campaign_agreements WHERE companyId = ? AND status != 'draft' ORDER BY updatedAt DESC, id").all(companyId) as Row[]).map(decode);
+  }
+
   create(companyId: string, campaignId: string, contactId: string): void {
     const now = new Date().toISOString();
     this.db.prepare(
