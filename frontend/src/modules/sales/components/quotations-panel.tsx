@@ -28,7 +28,7 @@ import { usePermissions } from '@/context/permissions-context';
 import { useToast } from '@/hooks/use-toast';
 import type { InvoiceTemplate, Quotation, QuotationStatus } from '@/modules/finance/types';
 import { chooseTemplateId } from '@/modules/finance/template-selection';
-import { templateSlots, templateFields, fieldLabel } from '@/modules/finance/doc/tokens';
+import { templateSlots, templateFields, fieldLabel, tokenName } from '@/modules/finance/doc/tokens';
 import { docStrings, localizeLabel } from '@/modules/finance/doc/strings';
 import { getCompanyMembers } from '@/services/userService';
 import { quoteMatches } from '../lib/quote-search';
@@ -421,7 +421,7 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
     () => quoteTemplates.find((tpl) => tpl.id === (form.templateId || chooseTemplateId(quoteTemplates))),
     [quoteTemplates, form.templateId],
   );
-  const slots = React.useMemo(() => templateSlots(formTemplate?.doc), [formTemplate]);
+  const slots = React.useMemo(() => templateSlots(formTemplate?.doc, (form.language || language) === 'ar' ? 'ar' : 'en'), [formTemplate, form.language, language]);
   // Boxes the template asks to fill in for each quote ({{field.<name>}}); names the server would refuse are left out.
   const fillIns = React.useMemo(() => templateFields(formTemplate?.doc).filter((token) => /^field\.[a-z][a-z0-9_]{0,39}$/.test(token)), [formTemplate]);
   const optionalTotal = formOptionalTotal(form.items);
@@ -916,7 +916,7 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
                   dir="auto"
                   rows={3}
                   value={form.content[slot] ?? ''}
-                  placeholder={typeof fallback === 'string' && fallback ? localizeLabel(fallback, ds) : tr("Empty uses the template's text", 'اتركه فارغًا لاستخدام نص القالب')}
+                  placeholder={typeof fallback === 'string' && fallback ? localizeLabel(fallback, ds).replace(/\{\{\s*([\w.]+)\s*\}\}/g, (_m, token) => `[${tokenName(token, 'quote', form.language || language, formTemplate?.doc?.fieldLabels)}]`) : tr("Empty uses the template's text", 'اتركه فارغًا لاستخدام نص القالب')}
                   onChange={(e) => setForm((prev) => ({
                     ...prev,
                     content: { ...prev.content, [slot]: e.target.value },

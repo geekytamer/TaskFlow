@@ -1,9 +1,10 @@
 import type { Company } from '@/modules/companies/types';
-import type { Client, Invoice } from '../types';
+import type { Client, Invoice, TemplateDocumentType } from '../types';
 import { getCurrentLocale } from '@/lib/locale';
-import { localizeStatus } from './strings';
+import { docStrings, localizeLabel, localizeStatus } from './strings';
 import { displayName } from '@/lib/display-name';
-import type { RichNode } from './types';
+import type { Block, DocLanguage, InvoiceDoc, RichNode } from './types';
+import { applyWords } from './words';
 import { countedLines, isPriceList, optionalTotal } from './quote-lines';
 import { discountTotals } from '@/lib/discount';
 
@@ -113,8 +114,8 @@ export function templateFields(doc: unknown): string[] {
   return [...seen];
 }
 
-/** Slot blocks a template uses, in order of first appearance. */
-export function templateSlots(doc: unknown): Array<{ slot: string; title?: string; fallback?: unknown }> {
+/** Slot blocks a template uses, in order of first appearance, worded for one language when it is given. */
+export function templateSlots(doc: unknown, language?: DocLanguage): Array<{ slot: string; title?: string; fallback?: unknown }> {
   const out: Array<{ slot: string; title?: string; fallback?: unknown }> = [];
   const walk = (blocks: unknown) => {
     if (!Array.isArray(blocks)) return;
@@ -125,11 +126,14 @@ export function templateSlots(doc: unknown): Array<{ slot: string; title?: strin
       walk(block?.children);
     }
   };
-  walk((doc as any)?.body);
+  const { body, words } = (doc ?? {}) as Partial<InvoiceDoc>;
+  walk(language && words && Array.isArray(body) ? applyWords(body as Block[], words, language) : body);
   return out;
 }
 
 const AR_TOKEN_LABELS: Record<string, string> = {
+  Invoice: 'الفاتورة', 'Invoice number': 'رقم الفاتورة', 'Issue date': 'تاريخ الإصدار', 'Due date': 'تاريخ الاستحقاق', Currency: 'العملة',
+  Subtotal: 'المجموع قبل الضريبة', 'Tax amount': 'مبلغ الضريبة', Total: 'الإجمالي',
   Document: 'المستند', Client: 'العميل', Company: 'الشركة', 'Filled in per document': 'يُملأ لكل مستند',
   'Document number': 'رقم المستند', 'Document date': 'تاريخ المستند', Status: 'الحالة', Notes: 'الملاحظات',
   'Client name': 'اسم العميل', 'Client address': 'عنوان العميل', 'Client email': 'بريد العميل',
@@ -166,6 +170,48 @@ export const QUOTE_TOKEN_GROUP: (typeof TOKEN_GROUPS)[number] = {
   ],
 };
 export const quoteTokenGroups = (base: typeof TOKEN_GROUPS): typeof TOKEN_GROUPS => [...base, QUOTE_TOKEN_GROUP];
+
+type Pair = [token: string, en: string, ar: string];
+
+/** What can be put into the wording of one kind of document, by plain names (template editor). */
+export function sheetTokenGroups(docType: TemplateDocumentType, language: string): typeof TOKEN_GROUPS {
+  const ar = language === 'ar';
+  const quote = docType === 'quote';
+  const money = docType !== 'delivery';
+  const group = (en: string, arabic: string, pairs: Pair[]) => ({ group: ar ? arabic : en, tokens: pairs.map(([token, e, a]) => ({ token, label: ar ? a : e })) });
+  const number: Pair = quote ? ['invoice.number', 'Quotation number', 'رقم العرض']
+    : docType === 'delivery' ? ['invoice.number', 'Delivery number', 'رقم السند'] : ['invoice.number', 'Invoice number', 'رقم الفاتورة'];
+  return [
+    group('Client', 'العميل', [
+      ['client.name', 'Client name', 'اسم العميل'],
+      ...(quote ? [['contact.name', 'Contact person', 'اسم المسؤول'], ['contact.phone', 'Contact phone', 'هاتف المسؤول'], ['to.phone', 'Client phone', 'هاتف العميل'], ['to.taxId', 'Client tax number', 'الرقم الضريبي للعميل']] as Pair[] : []),
+      ['client.address', 'Client address', 'عنوان العميل'],
+      ['client.email', 'Client email', 'بريد العميل'],
+    ]),
+    group(quote ? 'Quotation' : docType === 'delivery' ? 'Delivery note' : 'Invoice', quote ? 'عرض السعر' : docType === 'delivery' ? 'سند التسليم' : 'الفاتورة', [
+      number,
+      ['invoice.issueDate', 'Issue date', 'تاريخ الإصدار'],
+      ...(money ? [quote ? ['invoice.dueDate', 'Valid until', 'صالح حتى'] : ['invoice.dueDate', 'Due date', 'تاريخ الاستحقاق']] as Pair[] : []),
+      ...(quote ? [['fields.validity', 'Validity in days', 'مدة العرض بالأيام'], ['owner.name', 'Salesperson', 'مندوب المبيعات'], ['owner.title', 'Salesperson title', 'وظيفة المندوب'], ['owner.email', 'Salesperson email', 'بريد المندوب']] as Pair[] : []),
+      ...(money ? [['invoice.currency', 'Currency', 'العملة'], ['invoice.subtotal', 'Subtotal', 'المجموع قبل الضريبة'], ['invoice.tax', 'Tax', 'الضريبة'], ['invoice.total', 'Total', 'الإجمالي']] as Pair[] : []),
+      ['invoice.notes', 'Notes', 'الملاحظات'],
+    ]),
+    group('Our company', 'شركتنا', [
+      ['company.name', 'Company name', 'اسم الشركة'],
+      ['company.address', 'Company address', 'عنوان الشركة'],
+      ['company.phone', 'Company phone', 'هاتف الشركة'],
+      ['company.email', 'Company email', 'بريد الشركة'],
+    ]),
+  ];
+}
+
+/** The plain name a piece of data is shown by on the sheet. */
+export function tokenName(token: string, docType: TemplateDocumentType, language: string, fieldLabels?: Record<string, string>): string {
+  if (fieldLabels?.[token]) return fieldLabels[token];
+  if (token.startsWith('field.')) return localizeLabel(fieldLabel(token), docStrings(language));
+  const groups = [...sheetTokenGroups(docType, language), ...localizedTokenGroups([...GENERIC_TOKEN_GROUPS, ...TOKEN_GROUPS, QUOTE_TOKEN_GROUP], language)];
+  return groups.flatMap((g) => g.tokens).find((t) => t.token === token)?.label ?? token;
+}
 
 /** Token groups with their labels in the reader's language. */
 export function localizedTokenGroups(groups: typeof TOKEN_GROUPS, language: string): typeof TOKEN_GROUPS {

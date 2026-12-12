@@ -54,6 +54,8 @@ export interface BaseBlock {
   type: string;
   style?: BlockStyle;
   visibleWhen?: VisibleWhen;
+  /** What the piece is for, so a look knows what to dress: the document's title, the company's name and logo. */
+  role?: 'title' | 'brand';
 }
 
 export interface ContainerBlock extends BaseBlock {
@@ -74,6 +76,8 @@ export interface HeadingBlock extends BaseBlock {
   type: 'heading';
   content: string;
   level: 1 | 2 | 3;
+  /** How a hand-made title was drawn before a look was chosen, to go back to. */
+  drawn?: { level: 1 | 2 | 3; style?: BlockStyle };
 }
 
 export interface ImageBlock extends BaseBlock {
@@ -106,10 +110,16 @@ export interface LineItemsBlock extends BaseBlock {
   trade?: boolean;
   /** A light header row (a line under the words) instead of a filled one. */
   plainHead?: boolean;
+  /** A grey header row with a thin line (the calm look). */
+  calmHead?: boolean;
 }
 
 export interface TotalsBlock extends BaseBlock {
   type: 'totals';
+  /** Wording of the rows; unset prints the standard words of the document's language. */
+  subtotalLabel?: string;
+  taxLabel?: string;
+  totalLabel?: string;
   showSubtotal?: boolean;
   showTax?: boolean;
   showTotal?: boolean;
@@ -138,6 +148,8 @@ export interface PaymentBlock extends BaseBlock {
 
 export interface SignatureBlock extends BaseBlock {
   type: 'signature';
+  /** Who signs: a name over a line for each. Unset prints the uploaded stamp and signature only. */
+  who?: string[];
 }
 
 export interface QrBlock extends BaseBlock {
@@ -207,6 +219,11 @@ export interface DocTheme {
   textColor: string;
 }
 
+/** A ready look: how the title, the table's header and the page's edge are drawn. */
+export type DocLook = 'simple' | 'formal' | 'band' | 'frame' | 'side' | 'calm';
+
+export type DocLanguage = 'ar' | 'en';
+
 export interface InvoiceDoc {
   version: 1;
   page: DocPageSetup;
@@ -217,6 +234,10 @@ export interface InvoiceDoc {
   direction?: 'rtl' | 'ltr';
   /** Labels for the fill-in boxes ({{field.*}}), in the document's language. */
   fieldLabels?: Record<string, string>;
+  /** Applied while drawing, never written into the pieces; unset prints them as drawn. */
+  look?: DocLook;
+  /** Wording that differs by language, by "pieceId:path" (see words.ts). Anything absent prints the piece's own text. */
+  words?: Partial<Record<DocLanguage, Record<string, string>>>;
   /** The choices of the easy setup this design was made from (easy-doc.ts). */
   easy?: EasyChoices;
   // overlay layer (repeating per-page elements) lands in P3.

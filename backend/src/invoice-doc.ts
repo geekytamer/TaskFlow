@@ -32,6 +32,7 @@ const visibleWhenValues = new Set([
   'lang:en',
 ]);
 
+const LOOKS = new Set(['simple', 'formal', 'band', 'frame', 'side', 'calm']);
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
@@ -174,6 +175,7 @@ function block(
   if (value.visibleWhen !== undefined && !visibleWhenValues.has(String(value.visibleWhen))) {
     errors.push(`${path}.visibleWhen is invalid.`);
   }
+  if (value.role !== undefined && value.role !== 'title' && value.role !== 'brand') errors.push(`${path}.role is invalid.`);
 
   switch (value.type) {
     case 'container':
@@ -192,6 +194,10 @@ function block(
     case 'heading':
       stringValue(value.content, `${path}.content`, errors, { max: 2_000, allowEmpty: true });
       if (![1, 2, 3].includes(Number(value.level))) errors.push(`${path}.level is invalid.`);
+      if (value.drawn !== undefined) {
+        if (!isRecord(value.drawn) || ![1, 2, 3].includes(Number(value.drawn.level))) errors.push(`${path}.drawn is invalid.`);
+        else style(value.drawn.style, `${path}.drawn.style`, errors);
+      }
       break;
     case 'image':
       stringValue(value.src, `${path}.src`, errors, { optional: true, max: 2_000_000 });
@@ -215,11 +221,12 @@ function block(
       break;
     case 'lineItems':
       columns(value.columns, `${path}.columns`, errors);
-      for (const key of ['trade', 'plainHead']) {
+      for (const key of ['trade', 'plainHead', 'calmHead']) {
         if (value[key] !== undefined && typeof value[key] !== 'boolean') errors.push(`${path}.${key} must be a boolean.`);
       }
       break;
     case 'totals':
+      for (const key of ['subtotalLabel', 'taxLabel', 'totalLabel']) stringValue(value[key], `${path}.${key}`, errors, { optional: true, max: 200, allowEmpty: true });
       for (const key of ['showSubtotal', 'showTax', 'showTotal']) {
         if (value[key] !== undefined && typeof value[key] !== 'boolean') errors.push(`${path}.${key} must be a boolean.`);
       }
@@ -245,11 +252,39 @@ function block(
     case 'payment':
       stringValue(value.title, `${path}.title`, errors, { optional: true, max: 200, allowEmpty: true });
       break;
+    case 'signature':
+      if (value.who !== undefined) {
+        if (!Array.isArray(value.who) || value.who.length > 4) errors.push(`${path}.who must be a list of at most 4 names.`);
+        else value.who.forEach((who, index) => stringValue(who, `${path}.who[${index}]`, errors, { max: 200, allowEmpty: true }));
+      }
+      break;
     case 'qr':
       stringValue(value.caption, `${path}.caption`, errors, { optional: true, max: 500, allowEmpty: true });
       break;
     default:
       break;
+  }
+}
+
+/** The look and the per-language wording the sheet editor adds. */
+function checkSheetParts(value: Record<string, unknown>, errors: string[]) {
+  if (value.look !== undefined && !LOOKS.has(String(value.look))) errors.push('look is invalid.');
+  if (value.words === undefined) return;
+  if (!isRecord(value.words)) {
+    errors.push('words must be an object.');
+    return;
+  }
+  for (const [language, words] of Object.entries(value.words)) {
+    if ((language !== 'ar' && language !== 'en') || !isRecord(words)) {
+      errors.push(`words.${language.slice(0, 20)} is invalid.`);
+      continue;
+    }
+    const entries = Object.entries(words);
+    if (entries.length > 1000) errors.push(`words.${language} has too many entries.`);
+    for (const [key, text] of entries) {
+      if (key.length > 250) errors.push(`words.${language} has a key that is too long.`);
+      stringValue(text, `words.${language}.${key.slice(0, 80)}`, errors, { max: 20_000, allowEmpty: true });
+    }
   }
 }
 
@@ -285,5 +320,6 @@ export function validateInvoiceDoc(value: unknown): string[] {
     const ids = new Set<string>();
     value.body.forEach((item, index) => block(item, `body[${index}]`, errors, ids, 0));
   }
+  checkSheetParts(value, errors);
   return errors.slice(0, 50);
 }
