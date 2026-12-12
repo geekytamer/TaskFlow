@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * npm run eval:assistant [-- --only id1,id2] [-- --lang en|ar] [-- --verbose]
- * Runs every case against the model in AI_BASE_URL / AI_MODEL on a fresh
+ * Runs every case against the model in AI_BASE_URL / AI_MODEL (or Claude, with
+ * AI_CLAUDE_API_KEY) on a fresh
  * fixture, prints a table and appends the score to history.jsonl. Changes are
  * never confirmed: a case checks what was proposed.
  */
@@ -13,6 +14,7 @@ const dist = process.env.EVAL_DIST ?? path.join(__dirname, '../../dist');
 const { createServer } = require(path.join(dist, 'server'));
 const { DataStore } = require(path.join(dist, 'data/store'));
 const { modelConfigFromEnv } = require(path.join(dist, 'assistant/model'));
+const { CLAUDE_MODEL, claudeConfigFromEnv, spendMonth } = require(path.join(dist, 'assistant/claude'));
 const { seedFixture } = require('./fixture');
 const cases = require('./cases');
 
@@ -25,8 +27,11 @@ const replyIsArabic = (text) => {
 const arg = (name) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : undefined; };
 
 async function main() {
-  const config = modelConfigFromEnv();
-  if (!config) { console.error('Set AI_BASE_URL and AI_MODEL (e.g. http://127.0.0.1:11434/v1 and qwen3:8b).'); process.exit(2); }
+  // With AI_CLAUDE_API_KEY the paid model is scored, alone: a fallback would mix two models in one score.
+  const claude = claudeConfigFromEnv();
+  if (claude) { delete process.env.AI_BASE_URL; delete process.env.AI_MODEL; }
+  const config = claude ? { model: CLAUDE_MODEL, toolMode: 'text' } : modelConfigFromEnv();
+  if (!config) { console.error('Set AI_BASE_URL and AI_MODEL (e.g. http://127.0.0.1:11434/v1 and qwen3:8b), or AI_CLAUDE_API_KEY.'); process.exit(2); }
   const only = arg('only')?.split(',');
   const langs = arg('lang') ? [arg('lang')] : ['en', 'ar'];
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'assistant-eval-'));
@@ -80,8 +85,9 @@ async function main() {
     at: new Date().toISOString(), model: config.model, mode: config.toolMode, passed, total: results.length,
     score: Math.round((passed / Math.max(1, results.length)) * 1000) / 10, medianMs: times[Math.floor(times.length / 2)] ?? 0,
     failed: results.filter((r) => !r.ok).map((r) => `${r.id}/${r.lang}`), filtered: Boolean(only || arg('lang')),
+    ...(claude ? { effort: claude.effort, costUsd: store.assistantSpendNano(spendMonth()) / 1e9 } : {}),
   };
-  console.log(`\n${passed}/${results.length} passed (${row.score}%), median ${Math.round(row.medianMs / 1000)}s per request, model ${config.model}`);
+  console.log(`\n${passed}/${results.length} passed (${row.score}%), median ${Math.round(row.medianMs / 1000)}s per request, model ${config.model}${claude ? `, cost $${row.costUsd.toFixed(4)}` : ''}`);
   fs.appendFileSync(path.join(__dirname, 'history.jsonl'), `${JSON.stringify(row)}\n`);
 }
 
