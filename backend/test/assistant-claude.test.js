@@ -150,3 +150,19 @@ test('spend is kept in the database and shown to a super admin only', async (t) 
   store.db.prepare('UPDATE users SET isSuperAdmin = 1 WHERE id = ?').run(admin.id);
   assert.deepEqual((await read(admin)).spend, { usedUsd: 1.5, limitUsd: 20 });
 });
+
+test('a script without its opening fence runs; a sentence that starts like one is an answer', async () => {
+  const { codeBlockOf, runAgent } = require('../dist/assistant/agent');
+  assert.equal(codeBlockOf("return await tf.createTasks([{ title: 'A' }]);\n```"), "return await tf.createTasks([{ title: 'A' }]);");
+  assert.equal(codeBlockOf('const res = await tf.createTasks([]);\nreturn res;'), 'const res = await tf.createTasks([]);\nreturn res;');
+  for (const answer of ['Return the goods to the supplier (then await tf.x).', 'Let me know if you await api.get(1);', 'return the item', 'const is a keyword.', 'You have 3 tasks.']) assert.equal(codeBlockOf(answer), undefined, answer);
+
+  const answers = ["const res = await tf.createTasks([{ title: 'Visited the bank', status: 'Done' }]);\nreturn res;", 'Let me know when the bank replies.'];
+  const ran = [];
+  const shown = [];
+  const chat = async (_m, _t, onDelta) => { const text = answers.shift(); for (const c of text) onDelta(c); return { content: text }; };
+  const out = await runAgent(chat, 'sys', [{ role: 'user', content: 'hi' }], { search: () => '', run: async (code) => { ran.push(code); return { ok: true, value: 1, logs: [] }; } }, 4, 'text', { onReply: (x) => shown.push(x) });
+  assert.equal(ran.length, 1);
+  assert.equal(out.reply, 'Let me know when the bank replies.');
+  assert.ok(!shown.some((x) => /const|await/.test(x)), JSON.stringify(shown.slice(0, 5)));
+});

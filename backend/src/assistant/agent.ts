@@ -154,8 +154,15 @@ export function cleanReply(content: string | null | undefined): string {
 /** The code of the first ```js block in a text answer, if any. */
 export function codeBlockOf(content: string): string | undefined {
   const m = /```(?:js|javascript|ts|typescript)?[^\S\n]*\n([\s\S]*?)```/i.exec(content);
-  return m?.[1]?.trim() || undefined;
+  if (m) return m[1].trim() || undefined;
+  // Claude Haiku now and then drops the opening fence (eval 2026-12-13): the script is still a script, not an answer.
+  const bare = content.replace(/```\s*$/, '').trim();
+  return opensAsCode(bare) && /\bawait\s+(?:tf\.|api\.|show\(|lookup\(|findApi\(|makeDocument\()/.test(bare) && /[;)}]$/.test(bare) ? bare : undefined;
 }
+
+const CODE_WORDS = ['const', 'let', 'var', 'return', 'await'];
+/** Starts the way a script does (`const x =`, `return await`), which no sentence to a person does. */
+const opensAsCode = (text: string): boolean => /^(?:(?:const|let|var)\s+[\w[{][^\n]*=|return\s+await\b|await\s+\w+[.(])/.test(text);
 
 const outcomeText = (outcome: SandboxResult) => toolText(outcome.ok
   ? { result: outcome.value, ...(outcome.logs.length ? { logs: outcome.logs } : {}) }
@@ -190,7 +197,9 @@ function answerGate(onReply?: (textSoFar: string) => void): ((piece: string) => 
     }
     if (state === 'deciding') {
       if (head.replace(/\s/g, '').length < 3) return;
-      state = head.startsWith('```') ? 'hidden' : 'shown';
+      // Might be a script without its fence: wait for the first line before showing any of it.
+      if (CODE_WORDS.some((w) => w.startsWith(head) || head.startsWith(`${w} `)) && !opensAsCode(head) && !/\n/.test(head) && head.length < 80) return;
+      state = head.startsWith('```') || opensAsCode(head) ? 'hidden' : 'shown';
       if (state === 'hidden') return;
     }
     const text = visibleAnswer(buf);

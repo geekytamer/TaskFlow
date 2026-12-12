@@ -33,3 +33,8 @@
 {"at":"2026-12-09T16:08:59.160Z","model":"qwen3:8b","mode":"text","passed":39,"total":40,"score":97.5,"medianMs":4526,"failed":["stock-of/ar"],"filtered":false}
 {"at":"2026-12-12T20:31:00.575Z","model":"claude-haiku-5-5","mode":"text","passed":40,"total":40,"score":100,"medianMs":1849,"failed":[],"filtered":false,"effort":"medium","costUsd":0.00956754}
 {"at":"2026-12-12T20:32:31.096Z","model":"claude-haiku-5-5","mode":"text","passed":38,"total":40,"score":95,"medianMs":1765,"failed":["overdue-invoices/en","batch-done/en"],"filtered":false,"effort":"medium","costUsd":0.00793791}
+{"at":"2026-12-12T20:36:04.722Z","model":"claude-haiku-5-5","mode":"text","passed":40,"total":40,"score":100,"medianMs":1908,"failed":[],"filtered":false,"effort":"medium","costUsd":0.008336925}
+{"at":"2026-12-12T20:37:39.810Z","model":"claude-haiku-5-5","mode":"text","passed":40,"total":40,"score":100,"medianMs":1914,"failed":[],"filtered":false,"effort":"medium","costUsd":0.00856932}
+{"at":"2026-12-12T20:39:09.109Z","model":"claude-haiku-5-5","mode":"text","passed":40,"total":40,"score":100,"medianMs":1880,"failed":[],"filtered":false,"effort":"medium","costUsd":0.00847215}
+{"at":"2026-12-12T20:40:36.789Z","model":"claude-haiku-5-5","mode":"text","passed":40,"total":40,"score":100,"medianMs":1922,"failed":[],"filtered":false,"effort":"medium","costUsd":0.007747755}
+{"at":"2026-12-12T20:42:08.517Z","model":"claude-haiku-5-5","mode":"text","passed":39,"total":40,"score":97.5,"medianMs":1800,"failed":["stock-of/ar"],"filtered":false,"effort":"medium","costUsd":0.009022185}
