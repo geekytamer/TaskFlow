@@ -867,6 +867,7 @@ export function createServer(options: CreateServerOptions = {}) {
         const lowStock = store.sweepLowStockNotifications();
         const expiring = store.sweepExpiryNotifications();
         store.sweepPaperExpiry();
+        store.sweepContracts();
         store.employeeFiles.sweepExpiry();
         sweepOverdueReadings(store);
         sweepShipments(store);

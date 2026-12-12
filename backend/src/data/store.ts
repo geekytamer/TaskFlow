@@ -7,7 +7,9 @@ import { kindFromGreenType } from '../services/whatsappKinds';
 import { slaOf } from '../conversations/sla';
 import { currentPapers, newestFirst, reminderStep, type PaperDetails } from '../documents/papers';
 import { DocumentTextStore } from '../documents/text-store';
-import { LibraryStore } from '../documents/library-store';
+import { LibraryStore, type FileRef } from '../documents/library-store';
+import { LibraryDetails } from '../documents/library-details';
+import { attachmentRef, documentRef } from '../documents/library-guard';
 import { childIds, sharedSubtreeIds, subtreeIds, topOf, wouldCycle } from '../companies/tree';
 import { workHomeOf as workHomeIn } from '../companies/work-home';
 import { BOOK_SHARED, bookMemberIds, bookOwnerOf, type BookNode } from '../companies/book';
@@ -774,6 +776,8 @@ export class DataStore {
   /** Text of attachments and generated documents, and its word index (documents hub stage 4). */
   readonly documentTexts: DocumentTextStore;
   readonly library: LibraryStore;
+  /** Contracts, reviews, small pictures, stars and recently opened files of the library. */
+  readonly libraryDetails: LibraryDetails;
   /** The shared message thread and files between staff and a portal contact. */
   readonly thread: PortalThreadStore;
   /** Conversations, threads and messages for every channel. */
@@ -840,6 +844,7 @@ export class DataStore {
     this.requests = new PortalRequestsStore(this.db);
     this.reviews = new DeliverableReviewsStore(this.db);
     this.documentTexts = new DocumentTextStore(this.db);
+    this.libraryDetails = new LibraryDetails(this.db);
     this.library = new LibraryStore(this.db, {
       groupsAbove: (companyId) => this.ancestorsOf(companyId),
       roleIn: (userId, companyId) => this.approvals.people?.roleOf(userId, companyId),
@@ -6430,6 +6435,11 @@ export class DataStore {
         // Library sections, who may use them, and private files (owner 2026-12-12).
         id: '195_library_sections',
         run: () => LibraryStore.migrate(this.db),
+      },
+      {
+        // Library stages 2 and 3: contract dates, design reviews, small pictures, stars and recently opened.
+        id: '196_library_details',
+        run: () => LibraryDetails.migrate(this.db),
       },
     ];
 
@@ -24554,7 +24564,7 @@ export class DataStore {
       for (const paper of currentPapers(this.listAttachmentPapers(companyId))) {
         const due = paper.expiresOn ? reminderStep(paper.expiresOn, now) : null;
         if (!due) continue;
-        const readers = recipients.filter((userId) => this.hearsOfPaper(userId, paper));
+        const readers = recipients.filter((userId) => this.hearsOfFile(userId, attachmentRef(paper)));
         if (!readers.length) continue;
         const expired = due.step === 'expired';
         // Reminders reach phones, emails and sessions opened in someone's name: a private file stays unnamed.
@@ -24573,13 +24583,76 @@ export class DataStore {
     return count;
   }
 
-  /** A paper that is private, or in a section with its own list, is only mentioned to people who may open it. */
-  private hearsOfPaper(userId: string, paper: RecordAttachment): boolean {
-    const file = { kind: 'attachment' as const, ...paper };
+  /** A file that is private, or in a section with its own list, is only mentioned to people who may open it. */
+  private hearsOfFile(userId: string, file: FileRef): boolean {
     if (this.library.isPrivate(file)) return this.library.privateLevel(userId, file) !== null;
-    return this.library.grantLevel(userId, paper.companyId, this.library.sectionOf(file)) !== null
-      || this.library.isOwner(userId, paper.companyId)
-      || this.approvals.people?.roleOf(userId, paper.companyId) === 'Admin';
+    return this.library.grantLevel(userId, file.companyId, this.library.sectionOf(file)) !== null
+      || this.library.isOwner(userId, file.companyId)
+      || this.approvals.people?.roleOf(userId, file.companyId) === 'Admin';
+  }
+
+  /** The file's name for a notification, or what it is when not everyone told may open it: private, or on a record with a rule of its own. */
+  private fileNameFor(file: FileRef, name: string, unnamed: string): string {
+    if (this.library.isPrivate(file)) return 'ملف خاص · Private file';
+    return file.kind === 'document' || file.entityType === 'company' ? name : unnamed;
+  }
+
+  /** Tells whoever keeps the documents that a contract in the library is ending: at 60, 30 and 7 days, and once it has. */
+  sweepContracts(now = new Date()): number {
+    let count = 0;
+    const keepers = new Map<string, string[]>();
+    for (const { kind, id, endsOn } of this.libraryDetails.ending()) {
+      const due = reminderStep(endsOn, now);
+      if (!due) continue;
+      const a = kind === 'attachment' ? this.getRecordAttachmentById(id) : undefined;
+      const d = kind === 'document' ? this.getDocumentById(id) : undefined;
+      const file = a ? attachmentRef(a) : d ? documentRef(d) : undefined;
+      // Moved out of Contracts, the dates no longer count; a private one is still a contract.
+      if (!file || !['contracts', 'private'].includes(this.library.sectionOf(file))) continue;
+      const { companyId } = file;
+      if (!keepers.has(companyId)) keepers.set(companyId, this.listUserIdsWithPermission(companyId, 'documents:write', ['Admin', 'Manager', 'Accountant']));
+      const userIds = keepers.get(companyId)!.filter((userId) => this.hearsOfFile(userId, file));
+      if (!userIds.length) continue;
+      const expired = due.step === 'expired';
+      const company = this.getCompanyById(companyId)?.name ?? '';
+      const name = this.fileNameFor(file, a?.fileName ?? d!.title, 'عقد · Contract');
+      count += this.notify({
+        companyId, userIds, type: 'paper_expiry',
+        title: `${expired ? 'Expired' : 'Expiring'}: ${name} (${company})`,
+        body: `${expired ? 'Expired on' : 'Expires on'} ${endsOn}.`,
+        data: { tKey: expired ? 'notif.paperExpired.t' : 'notif.paperExpiring.t', bKey: 'notif.paperExpiry.b', name, company, date: endsOn },
+        link: '/documents?tab=library&section=contracts', entityType: 'library_contract', entityId: `${id}:${endsOn}:${due.step}`,
+        dedupeWithinMs: 10 * 365 * 864e5,
+      }).length;
+    }
+    return count;
+  }
+
+  /** A design waits for a decision: tells the people who manage the library's files. */
+  notifyReviewAsked(file: FileRef, fileName: string, byName: string): void {
+    const listed = this.library.grants(file.companyId, this.library.sectionOf(file)).length > 0 || this.library.isPrivate(file);
+    const userIds = (listed ? this.getUsersByCompany(file.companyId).map((u) => u.id) : this.listUserIdsWithPermission(file.companyId, 'documents:delete', ['Admin', 'Manager', 'Accountant']))
+      .filter((userId) => (listed ? this.library.manages(userId, file) : this.hearsOfFile(userId, file)));
+    const name = this.fileNameFor(file, fileName, 'تصميم · Design');
+    this.notify({
+      companyId: file.companyId, userIds, type: 'library_review',
+      title: `Waiting for your approval: ${name}`, body: `Sent by ${byName}.`,
+      data: { tKey: 'notif.reviewAsked.t', bKey: 'notif.reviewAsked.b', name, by: byName },
+      link: '/documents?tab=library&section=design&review=waiting', entityType: 'library_review', entityId: `${file.id}:waiting`,
+    });
+  }
+
+  /** The decision on a design, to whoever asked for it. */
+  notifyReviewed(file: FileRef, fileName: string, askedById: string, approved: boolean, byName: string, note?: string): void {
+    // They may have lost the file since they asked.
+    if (!this.hearsOfFile(askedById, file)) return;
+    const name = this.library.isPrivate(file) ? 'ملف خاص · Private file' : fileName;
+    this.notify({
+      companyId: file.companyId, userIds: [askedById], type: 'library_review',
+      title: `${approved ? 'Approved' : 'Changes asked'}: ${name}`, body: note && !this.library.isPrivate(file) ? `${byName}: ${note}` : byName,
+      data: { tKey: approved ? 'notif.reviewApproved.t' : 'notif.reviewChanges.t', bKey: 'notif.reviewed.b', name, by: byName, note: note && !this.library.isPrivate(file) ? note : '' },
+      link: '/documents?tab=library&section=design', entityType: 'library_review', entityId: `${file.id}:decided`,
+    });
   }
 
   /** Rename an attachment, move it to a folder, or change its paper details (null clears one). */

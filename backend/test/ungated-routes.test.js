@@ -94,6 +94,11 @@ const KNOWN_UNGATED = new Set([
     'GET /library-files/:kind/:id/access',
     'PUT /library-files/:kind/:id/access',
     'PUT /library-files/:kind/:id/section',
+    'PUT /library-files/:kind/:id/contract',
+    'PUT /library-files/:kind/:id/review',
+    'GET /library-files/attachment/:id/thumb',
+    'PUT /library-files/:kind/:id/star',
+    'POST /library-files/:kind/:id/opened',
     'PUT /library-sections/:id',
     'DELETE /library-sections/:id',
     // My leave: a person's own requests on the HR record linked to their login (always Pending).

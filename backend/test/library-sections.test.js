@@ -78,7 +78,7 @@ for (const engine of ['legacy', 'shadow', 'v2']) {
     const asChosenByRoot = (await as(root).post(`/admin/impersonate/${chosen.id}`)).body.token;
     const outsiders = { admin: as(admin), root: as(root), employee: as(other), 'root as the owner': withToken(impersonated), 'root as a chosen person': withToken(asChosenByRoot), nobody: { get: (u) => request(server).get(u) } };
     const reads = [
-      `/companies/${co.id}/library`, `/companies/${co.id}/library?q=falcons`, `/companies/${co.id}/library?q=Zarqa`, `/companies/${co.id}/library?section=private`,
+      `/companies/${co.id}/library`, `/companies/${co.id}/library?q=falcons`, `/companies/${co.id}/library?q=Zarqa`, `/companies/${co.id}/library?section=private`, `/companies/${co.id}/library/invoices`, `/companies/${co.id}/library?mine=recent`,
       `/companies/${co.id}/papers`, `/companies/${co.id}/documents`,
       `/companies/${co.id}/records/task/${task.id}/attachments`, `/companies/${co.id}/records/company/${co.id}/attachments`,
       `/companies/${co.id}/records/task/${task.id}/timeline`, `/companies/${co.id}/records/company/${co.id}/timeline`,
@@ -86,7 +86,7 @@ for (const engine of ['legacy', 'shadow', 'v2']) {
       `/approvals/document/${doc.id}`, `/public/documents/${doc.id}`, `/public/resolve/${doc.id}`,
     ];
     const byId = [
-      ...[file.id, onTask.id].flatMap((id) => [`/record-attachments/${id}/content`, `/record-attachments/${id}/text`, `/library-files/attachment/${id}/access`]),
+      ...[file.id, onTask.id].flatMap((id) => [`/record-attachments/${id}/content`, `/record-attachments/${id}/text`, `/library-files/attachment/${id}/access`, `/library-files/attachment/${id}/thumb`]),
       `/documents/${doc.id}`, `/documents/${doc.id}/text`, `/documents/${doc.id}/pdf`, `/documents/${doc.id}/view-key`, `/library-files/document/${doc.id}/access`,
     ];
     for (const [who, api] of Object.entries(outsiders)) {

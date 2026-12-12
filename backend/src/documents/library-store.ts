@@ -259,6 +259,13 @@ export class LibraryStore {
     return best([own, shared].filter((l): l is Level => Boolean(l)));
   }
 
+  /** Whether someone manages this file by the library's own lists: a private file's managers, or the section's, its admins and the owners. */
+  manages(userId: string, file: FileRef): boolean {
+    if (this.isPrivate(file)) return this.privateLevel(userId, file) === 'manage';
+    return this.isOwner(userId, file.companyId) || this.people.roleIn(userId, file.companyId) === 'Admin'
+      || this.grantLevel(userId, file.companyId, this.sectionOf(file)) === 'manage';
+  }
+
   filePeople(kind: FileKind, id: string): FilePerson[] {
     return this.db.prepare('SELECT userId, level FROM library_file_people WHERE sourceKind = ? AND sourceId = ? ORDER BY userId').all(kind, id) as FilePerson[];
   }
@@ -282,6 +289,7 @@ export class LibraryStore {
 
   /** A private file's name leaves what others read: the activity trail and paper reminders already sent. */
   private forgetNames(file: FileRef): void {
+    this.db.prepare("DELETE FROM notifications WHERE entityType IN ('library_contract', 'library_review') AND substr(entityId, 1, ?) = ?").run(file.id.length + 1, `${file.id}:`);
     if (file.kind === 'document') {
       this.db.prepare("UPDATE activity_events SET summary = 'Private document.', metadata = NULL WHERE entityType = 'document' AND entityId = ?").run(file.id);
       return;

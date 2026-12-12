@@ -2033,6 +2033,7 @@ export type NotificationType =
   | 'response_overdue'
   | 'whatsapp_assigned'
   | 'paper_expiry'
+  | 'library_review'
   | 'employee_file';
 
 export interface Notification {
