@@ -224,7 +224,7 @@ export function registerApprovalRoutes(app: Express, ctx: RouteContext, { docSum
         steps: rules
           // A fallback to the group's policy shows its ordinary steps; its sign-off is listed below.
           .filter((r) => from === req.params.companyId || !r.alsoBelow)
-          .map((r) => ({ approvers: r.approvers.map((a) => ({ ...a, label: store.approvals.label(a) })), need: r.need, minAmount: r.minAmount || null, maxAmount: r.maxAmount, alsoBelow: r.alsoBelow, conditions: r.conditions })),
+          .map((r) => ({ approvers: r.approvers.map((a) => ({ ...a, label: store.approvals.label(a) })), need: r.need, minAmount: r.minAmount || null, maxAmount: r.maxAmount, alsoBelow: r.alsoBelow, conditions: r.conditions, alone: r.alone })),
         // Whether this company has companies below (its steps may be their group sign-off).
         hasCompaniesBelow: subtreeIds(store.companyTreeNodes(), req.params.companyId).length > 1,
         // What each group above adds after this company's own steps.
@@ -257,6 +257,7 @@ export function registerApprovalRoutes(app: Express, ctx: RouteContext, { docSum
         need: enumValue(st.need ?? 'any', `steps[${i}].need`, ['any', 'all'] as const),
         minAmount, maxAmount, alsoBelow: st.alsoBelow === true,
         conditions: parseConditions(req.params.companyId, docType, st.conditions, i, st.alsoBelow === true),
+        alone: st.alone === true,
       };
     });
     const hours = (v: unknown, fallback: number) => {

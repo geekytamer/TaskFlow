@@ -37,6 +37,8 @@ export interface PolicyStep {
   conditions?: StepCondition[];
   /** On a group company: also for every company below, after their own steps (group sign-off). */
   alsoBelow?: boolean;
+  /** Its people may decide the whole request alone, ahead of the earlier steps. */
+  alone?: boolean;
 }
 export interface ApprovalPolicy {
   steps: PolicyStep[]; allowSelf: boolean; reminderHours: number; escalateHours: number;

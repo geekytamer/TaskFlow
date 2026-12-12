@@ -1322,6 +1322,7 @@ test('health endpoint reports status and applied migrations', async () => {
     '191_group_contact_book',
     '192_email_summary',
     '193_hr_view_own',
+    '194_approval_alone',
   ]);
 });
 

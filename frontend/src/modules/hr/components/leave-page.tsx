@@ -45,6 +45,7 @@ import { mergeMissing, openCompanies } from '../lib/open-companies';
 import { companiesWithout, groupLeaveTypes, typeKey, type GroupLeaveType } from '../lib/group-leave';
 import { MyLeaveCard } from './my-leave-card';
 import { AttendancePermissions } from './attendance-permissions';
+import { useReasonPrompt } from '@/components/ui/reason-dialog';
 import { useApprovalStatuses } from '@/modules/approvals/hooks/use-approval-statuses';
 
 const STATUS_STYLES: Record<LeaveRequestStatus, string> = {
@@ -99,6 +100,7 @@ export function LeavePage() {
   const [types, setTypes] = React.useState<LeaveType[]>([]);
   const [requests, setRequests] = React.useState<LeaveRequest[]>([]);
   const approvalStatus = useApprovalStatuses('leave_request', requests);
+  const reasonPrompt = useReasonPrompt(tr);
   const [balances, setBalances] = React.useState<Record<string, LeaveBalance>>({});
   const [loading, setLoading] = React.useState(true);
 
@@ -221,8 +223,14 @@ export function LeavePage() {
   };
 
   const handleSetStatus = async (r: LeaveRequest, status: LeaveRequestStatus) => {
+    let note: string | undefined;
+    if (status === 'Rejected') {
+      const why = await reasonPrompt.ask(tr('Reject this leave', 'رفض الإجازة'));
+      if (!why) return;
+      note = why;
+    }
     try {
-      await setLeaveRequestStatus(r.id, status);
+      await setLeaveRequestStatus(r.id, status, note);
       await load();
       toast({ title: status === 'Approved' ? tr('Leave approved', 'تمت الموافقة') : tr('Leave rejected', 'تم الرفض') });
     } catch (error: any) {
@@ -299,6 +307,9 @@ export function LeavePage() {
                       <div className="mt-1"><ApprovalChip docType="leave_request" row={approvalStatus.statusOf(r.id)} onChanged={() => { void load(); }} /></div>
                       {r.reviewedByName && r.status !== 'Pending' && (
                         <div className="text-xs text-muted-foreground mt-0.5">{r.reviewedByName}</div>
+                      )}
+                      {r.reviewNote && r.status !== 'Pending' && (
+                        <div className="mt-0.5 max-w-[16rem] whitespace-pre-wrap break-words text-xs text-muted-foreground" dir="auto">{r.reviewNote}</div>
                       )}
                     </TableCell>
                     <TableCell className="text-end">
@@ -479,6 +490,7 @@ export function LeavePage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      {reasonPrompt.element}
     </div>
   );
 }
