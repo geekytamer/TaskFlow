@@ -96,6 +96,11 @@ export interface ApprovalTeam {
 }
 export interface ApprovalPolicy { allowSelf: boolean; reminderHours: number; escalateHours: number }
 
+/** The place a person takes on a waiting step, or why they have none. */
+type Seat =
+  | { ok: true; step: ApprovalStep; slot: number; onBehalfOf: string | null; companyId: string }
+  | { ok: false; reason: string };
+
 /** What the engine needs to know about people (supplied by the DataStore). */
 export interface ApprovalPeople {
   roleOf: (userId: string, companyId: string) => string | undefined;
@@ -104,6 +109,8 @@ export interface ApprovalPeople {
   /** Logins holding exactly this role in the company. */
   usersWithRole: (companyId: string, role: string) => string[];
   nameOf: (userId: string) => string;
+  /** A platform super admin may decide any request, in place of everyone it still waits for. */
+  decidesAnything?: (userId: string) => boolean;
   /** Whether this person can work in the company at all (only then can they decide its documents). */
   reaches: (userId: string, companyId: string) => boolean;
 }
@@ -443,9 +450,20 @@ export class ApprovalStore {
    * The slot this person (or someone who handed them their approvals) may
    * fill on the current step, or why not.
    */
-  private seat(docType: ApprovalDocType, docId: string, userId: string, decision: 'approve' | 'reject' | 'send_back' = 'approve'):
-    | { ok: true; step: ApprovalStep; slot: number; onBehalfOf: string | null; companyId: string }
-    | { ok: false; reason: string } {
+  private seat(docType: ApprovalDocType, docId: string, userId: string, decision: 'approve' | 'reject' | 'send_back' = 'approve'): Seat {
+    const own = this.ownSeat(docType, docId, userId, decision);
+    if (own.ok || !this.people?.decidesAnything?.(userId)) return own;
+    const req = this.request(docType, docId);
+    const steps = this.steps(docType, docId);
+    if (!req || req.status === 'changes_requested' || outcomeOf(steps) !== 'pending') return own;
+    const pending = steps.filter((s) => s.status === 'pending');
+    // An approval covers every step still waiting; a refusal is of the step it stands at.
+    const step = decision === 'approve' ? { ...pending[pending.length - 1], alone: true } : pending[0];
+    return { ok: true, step, slot: this.openSlots(step)[0] ?? 0, onBehalfOf: null, companyId: req.companyId };
+  }
+
+  /** The slot a person fills as a named approver (or for one): what waits for them in their inbox. */
+  private ownSeat(docType: ApprovalDocType, docId: string, userId: string, decision: 'approve' | 'reject' | 'send_back' = 'approve'): Seat {
     const req = this.request(docType, docId);
     const steps = this.steps(docType, docId);
     if (!req || req.status === 'changes_requested' || outcomeOf(steps) !== 'pending') return { ok: false, reason: 'Nothing is waiting for approval on this document.' };
@@ -547,7 +565,7 @@ export class ApprovalStore {
           OR EXISTS (SELECT 1 FROM approval_steps s WHERE s.docType = r.docType AND s.docId = r.docId AND s.status = 'pending' AND s.ownerCompanyId = ?))`,
     ).all(companyId, companyId) as Array<{ docType: ApprovalDocType; docId: string }>;
     return rows.flatMap((r) => {
-      const seat = this.seat(r.docType, r.docId, userId);
+      const seat = this.ownSeat(r.docType, r.docId, userId);
       return seat.ok ? [{ docType: r.docType, docId: r.docId, level: seat.step.level, onBehalfOf: seat.onBehalfOf }] : [];
     });
   }

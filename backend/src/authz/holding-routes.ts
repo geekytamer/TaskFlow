@@ -22,6 +22,7 @@
  * Group admin is not a company role, so these routes are declared
  * 'per_record' in route-registry.ts and decided here, on the group.
  */
+import { EDITABLE_STANDARD_ROLES } from './standard-roles';
 import type { Express } from 'express';
 import { HttpError } from '../http';
 import { topOf } from '../companies/tree';
@@ -348,6 +349,10 @@ export function registerHoldingRoutes(app: Express, ctx: RouteContext, deps: Hol
 
   app.put('/holding-groups/:id/templates/:key', authMiddleware, handler((req, res) => {
     requireGroupAdmin(req, req.params.id);
+    // Once there is a platform owner, what a standard role holds is theirs to decide, in a group too.
+    if ((EDITABLE_STANDARD_ROLES as readonly string[]).includes(req.params.key) && store.platformOwnerId() && !store.controlsPlatform(req.user!)) {
+      throw new HttpError(403, 'Only the platform owner can do this.', { code: 'PLATFORM_OWNER_ONLY' });
+    }
     const b = body(req);
     if (!Array.isArray(b.grants) || !Array.isArray(b.fields)) throw new HttpError(400, 'grants and fields must be lists.');
     run(() => validateRole(b.grants as TemplateGrant[], b.fields as TemplateField[]));

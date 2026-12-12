@@ -32,6 +32,8 @@ import type Database from 'better-sqlite3';
 import { v4 as uuid } from 'uuid';
 import { CATALOGUE, SCOPES, SENSITIVE_FIELDS, findAction, type Scope } from './catalogue';
 import { TEMPLATES, TEMPLATE_KEYS, type TemplateField, type TemplateGrant, type TemplateKey } from './templates';
+import { ADMIN_KEEPS, StandardRoles, isEditableStandardRole, type RoleContent, type StandardSource } from './standard-roles';
+import { NO_ROLE_KEY, PersonalStore, type PersonalPermissions } from './personal';
 import { OLD_RULE_SCOPES, OLD_TO_FIELDS, OLD_TO_NEW } from './legacy-map';
 import { DEFAULT_TIME_ZONE, boundaryOf, windowHolds } from './dates';
 import { HttpError } from '../http';
@@ -254,7 +256,15 @@ export class AuthzStore {
    * `actor`: who is acting when a caller passes no actor (store.runAsActor),
    * so every audit row names the person behind it (M-9).
    */
-  constructor(private readonly db: Database.Database, private readonly actor: () => string | null = () => null) {}
+  constructor(private readonly db: Database.Database, private readonly actor: () => string | null = () => null) {
+    this.standard = new StandardRoles(db);
+    this.personal = new PersonalStore(db);
+  }
+
+  /** The standard roles as the platform owner has them (standard-roles.ts). */
+  readonly standard: StandardRoles;
+  /** Permissions given to a person outside any role (personal.ts). */
+  readonly personal: PersonalStore;
 
   /** Whether migration 137 has created the v2 tables (false while older migrations run). */
   ready(): boolean {
@@ -380,7 +390,7 @@ export class AuthzStore {
       if (id && !existing) throw new Error('Role not found.');
       if (existing?.holdingGroupId) throw groupManaged();
       if (existing && existing.companyId !== companyId) throw new Error('That role belongs to another company.');
-      if (existing?.isSystem) throw systemRole();
+      if (existing?.isSystem || existing?.key === NO_ROLE_KEY) throw systemRole();
       const before = existing ? this.view(existing) : undefined;
       if (!existing) {
         id = uuid();
@@ -676,7 +686,8 @@ export class AuthzStore {
       const isTemplate = Boolean(row.isSystem) && (TEMPLATE_KEYS as readonly string[]).includes(row.key);
       if (isTemplate) {
         const template = TEMPLATES[row.key as TemplateKey];
-        this.writeGrants(row.id, template.grants, template.fields);
+        const content = this.standard.content(companyId, row.key as TemplateKey);
+        this.writeGrants(row.id, content.grants, content.fields);
         this.db
           .prepare('UPDATE permission_groups SET templateKey = ?, nameAr = COALESCE(nameAr, ?), needsReview = 0, convertedAt = ? WHERE id = ?')
           .run(row.key, template.label.ar, now, row.id);
@@ -708,7 +719,7 @@ export class AuthzStore {
    * already equal is left alone (no audit, no version bump). Returns the
    * number of roles changed.
    */
-  syncSystemRoles(): number {
+  syncSystemRoles(actorId: string | null = null): number {
     if (!this.ready()) return 0;
     return this.tx(() => {
       const rows = this.db
@@ -719,17 +730,118 @@ export class AuthzStore {
       let n = 0;
       for (const row of rows) {
         if (!(TEMPLATE_KEYS as readonly string[]).includes(row.key)) continue;
-        const template = TEMPLATES[row.key as TemplateKey];
+        const template = this.standard.content(row.companyId, row.key as TemplateKey);
         const before = this.view(row);
         if (contentSig(before.grants, before.fields) === contentSig(template.grants, template.fields)) continue;
         this.writeGrants(row.id, template.grants, template.fields);
         if (this.changed({
-          companyId: row.companyId, actorUserId: null, entity: 'role', entityId: row.id,
+          companyId: row.companyId, actorUserId: actorId, entity: 'role', entityId: row.id,
           before: this.auditShape(before), after: this.auditShape(this.getRole(row.id)),
         })) n += 1;
       }
       return n;
     });
+  }
+
+  /**
+   * Saves the platform owner's version of a standard role, for one company or
+   * (null) for every company without its own, and brings the roles in line.
+   * `content: null` puts back what would hold without it.
+   */
+  setStandardRole(companyId: string | null, key: string, content: RoleContent | null, actorId: string | null): StandardSource {
+    if (!isEditableStandardRole(key)) throw new HttpError(400, 'Only the Admin, Manager, Accountant and Employee roles can be changed here.');
+    if (content) {
+      validateRole(content.grants, content.fields);
+      if (key === 'admin' && ADMIN_KEEPS.some((k) => !content.grants.some((g) => g.key === k))) {
+        throw new HttpError(400, 'An Admin always manages the people and roles of their company.', { code: 'ADMIN_KEEPS_ROLES' });
+      }
+    }
+    return this.tx(() => {
+      const shape = () => {
+        const c = this.standard.content(companyId, key);
+        return { source: c.source, grants: normGrants(c.grants), fields: normFields(c.fields) };
+      };
+      const before = shape();
+      this.standard.remove(companyId, key);
+      if (content) {
+        const without = this.standard.content(companyId, key);
+        // Saved back to what it would be anyway: no version of its own to keep.
+        if (contentSig(without.grants, without.fields) !== contentSig(content.grants, content.fields)) {
+          this.standard.save(companyId, key, { grants: normGrants(content.grants), fields: normFields(content.fields) }, actorId);
+        }
+      }
+      const after = shape();
+      this.changed({ companyId, actorUserId: actorId, entity: 'standard_role', entityId: `${companyId ?? '*'}:${key}`, before, after });
+      this.syncSystemRoles(actorId);
+      if (companyId === null) this.refreshGroupCopies(key, before, after, actorId);
+      return after.source;
+    });
+  }
+
+  /** Group copies of a standard role nobody edited follow it, as the companies' own do. */
+  private refreshGroupCopies(key: string, before: RoleContent, after: RoleContent, actorId: string | null): void {
+    const copies = this.db.prepare('SELECT * FROM permission_groups WHERE companyId IS NOT NULL AND holdingGroupId IS NOT NULL AND key = ?')
+      .all(copyKey(key)) as RoleRow[];
+    for (const row of copies) {
+      if (this.groupRoleRow(row.holdingGroupId!, key)) continue;
+      const was = this.view(row);
+      if (contentSig(was.grants, was.fields) !== contentSig(before.grants, before.fields)) continue;
+      this.writeGrants(row.id, after.grants, after.fields);
+      this.changed({
+        companyId: row.companyId, holdingGroupId: row.holdingGroupId, actorUserId: actorId, entity: 'role', entityId: row.id,
+        before: this.auditShape(was), after: this.auditShape(this.getRole(row.id)),
+      });
+    }
+  }
+
+  /**
+   * How many people hold a standard role, and in how many companies, where a
+   * change would reach (null: everywhere but companies with their own version;
+   * `from`, the company it is made from, always follows).
+   */
+  standardRoleReach(companyId: string | null, key: string, from?: string): { people: number; companies: number } {
+    const own = new Set(companyId ? [] : this.standard.companiesWithOwn(key).filter((id) => id !== from));
+    const rows = (this.db.prepare(
+      `SELECT DISTINCT uga.userId, uga.companyId FROM user_group_assignments uga
+         JOIN permission_groups pg ON pg.id = uga.groupId
+         JOIN companies c ON c.id = uga.companyId AND c.isTraining = 0
+        WHERE pg.key = ? AND pg.isSystem = 1`,
+    ).all(key) as Array<{ userId: string; companyId: string }>).filter((r) => (companyId ? r.companyId === companyId : !own.has(r.companyId)));
+    return { people: new Set(rows.map((r) => r.userId)).size, companies: new Set(rows.map((r) => r.companyId)).size };
+  }
+
+  // ── A person's own permissions ─────────────────────────────────────
+
+  /** The company's "No role" main role: grants nothing, for people who hold only their own permissions. */
+  noRole(companyId: string): string {
+    const found = () => this.db.prepare('SELECT id FROM permission_groups WHERE companyId = ? AND key = ? AND isSystem = 0').get(companyId, NO_ROLE_KEY) as { id: string } | undefined;
+    const existing = found();
+    if (existing) return existing.id;
+    const now = new Date().toISOString();
+    this.db.prepare(
+      `INSERT INTO permission_groups (id, companyId, key, name, nameAr, isSystem, isActive, createdAt, needsReview, convertedAt)
+       VALUES (?, ?, ?, 'No role', 'بدون دور', 0, 1, ?, 0, ?)`,
+    ).run(uuid(), companyId, NO_ROLE_KEY, now, now);
+    return found()!.id;
+  }
+
+  /** Replaces what a person holds outside their roles in one company. */
+  setPersonal(userId: string, input: PersonalPermissions, actorId: string | null): void {
+    validateRole(input.grants, input.fields);
+    if (input.endsAt !== null && !isIsoDate(input.endsAt)) throw new Error('The last day must be a date.');
+    this.tx(() => {
+      const before = this.personal.get(userId, input.companyId) ?? null;
+      this.personal.write(userId, { ...input, grants: normGrants(input.grants) }, actorId);
+      this.changed({
+        companyId: input.companyId, actorUserId: actorId, entity: 'personal_permissions', entityId: userId,
+        before, after: this.personal.get(userId, input.companyId) ?? null,
+      });
+    });
+  }
+
+  /** Who became, or stopped being, a platform administrator, and who decided it. */
+  recordPlatformChange(userId: string, before: unknown, after: unknown, actorId: string | null): void {
+    this.changed({ actorUserId: actorId, entity: 'platform_admin', entityId: userId, before, after });
   }
 
   /**
@@ -1040,7 +1152,8 @@ export class AuthzStore {
     }
     if (!(TEMPLATE_KEYS as readonly string[]).includes(key)) return undefined;
     const t = TEMPLATES[key as TemplateKey];
-    return { key, source: 'system', roleId: null, name: t.label.en, nameAr: t.label.ar, description: null, grants: normGrants(t.grants), fields: normFields(t.fields) };
+    const content = this.standard.content(null, key as TemplateKey);
+    return { key, source: 'system', roleId: null, name: t.label.en, nameAr: t.label.ar, description: null, grants: normGrants(content.grants), fields: normFields(content.fields) };
   }
 
   /** The library: the system templates (as the group has them), then the group's own, by key. */
@@ -1104,7 +1217,10 @@ export class AuthzStore {
     const add = (c: { grants: TemplateGrant[]; fields: TemplateField[] } | null | undefined) => {
       if (c?.grants && c.fields) out.add(contentSig(c.grants, c.fields));
     };
-    if ((TEMPLATE_KEYS as readonly string[]).includes(key)) add(TEMPLATES[key as TemplateKey]);
+    if ((TEMPLATE_KEYS as readonly string[]).includes(key)) {
+      add(TEMPLATES[key as TemplateKey]);
+      add(this.standard.content(null, key as TemplateKey));
+    }
     const rows = this.db
       .prepare(`SELECT before, after FROM permission_audit WHERE entity = 'holding_template' AND entityId = ?`)
       .all(`${holdingGroupId}:${key}`) as Array<{ before: string | null; after: string | null }>;

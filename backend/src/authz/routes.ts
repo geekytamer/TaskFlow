@@ -34,6 +34,7 @@ import { TEMPLATES, TEMPLATE_KEYS, type TemplateField, type TemplateGrant } from
 import { SCOPE_LABELS, fieldsOut, grantsOut, levelPresets, permissionLabel, summaryLines } from './describe';
 import { validateRole, type RoleView } from './authz-store';
 import { roleGuards } from './guards';
+import { NO_ROLE_KEY } from './personal';
 import { MODULES } from '../permissions/catalogue';
 import { ALWAYS_ON_MODULES, FEATURE_MODULES, MODULE_AREAS, MODULE_PRESETS } from '../permissions/company-modules';
 
@@ -47,6 +48,8 @@ const ADMIN: UserRole[] = ['Admin'];
 /** The legacy role a main role stands for (users.companyRoles follows it while legacy decides). */
 const LEGACY_ROLE: Readonly<Record<string, UserRole>> = {
   owner: 'Admin', admin: 'Admin', manager: 'Manager', accountant: 'Accountant', employee: 'Employee',
+  // Someone with only their own permissions: the least the old roles know.
+  [NO_ROLE_KEY]: 'Employee',
 };
 
 /** Store validation errors (plain Error) become 400 (404 for "not found"); HttpErrors keep their status. */
@@ -86,6 +89,9 @@ export function registerAuthzRoutes(app: Express, ctx: RouteContext, extras: Aut
   const guards = roleGuards(store, engine);
   /** The Effective that answers for someone else, by the same rule as viewerOf (Ruling D). */
   const { effectiveOf, guarded } = guards;
+
+  const companyToday = (companyId: string) =>
+    new Intl.DateTimeFormat('en-CA', { timeZone: store.authz.companyTimeZone(companyId) }).format(new Date());
 
   const requireCompany = (companyId: string) => {
     if (!store.getCompanyById(companyId)) throw new HttpError(404, 'Company not found.');
@@ -227,7 +233,8 @@ export function registerAuthzRoutes(app: Express, ctx: RouteContext, extras: Aut
     const { companyId } = req.params;
     gate(req, companyId, 'people.view_roles');
     const counts = store.authz.rolePeopleCounts(companyId);
-    res.json(store.authz.listRoles(companyId).map((r) => roleOut(r, counts)));
+    // "No role" is a choice for a person, not a role to look after.
+    res.json(store.authz.listRoles(companyId).filter((r) => r.key !== NO_ROLE_KEY).map((r) => roleOut(r, counts)));
   }));
 
   app.post('/companies/:companyId/roles', authMiddleware, handler((req, res) => {
@@ -317,6 +324,12 @@ export function registerAuthzRoutes(app: Express, ctx: RouteContext, extras: Aut
     return { group, byUser };
   };
 
+  const personalOut = (userId: string, companyId: string, member: boolean) => {
+    const own = member ? store.authz.personal.get(userId, companyId) : undefined;
+    if (!own) return null;
+    return { grants: own.grants, fields: own.fields, endsAt: own.endsAt, ended: own.endsAt !== null && own.endsAt < companyToday(companyId) };
+  };
+
   const personOf = (
     companyId: string,
     userId: string,
@@ -340,6 +353,8 @@ export function registerAuthzRoutes(app: Express, ctx: RouteContext, extras: Aut
       groupRoles: context.groups.byUser.get(userId) ?? [],
       viaGroup: member ? null : (context.groups.group ? { id: context.groups.group.id, name: context.groups.group.name } : null),
       readOnly: !member,
+      // What they hold outside any role (null: nothing); `ended` once its last day has passed.
+      personal: personalOut(userId, companyId, member),
       linkedToHr: context.linked.has(userId),
       summary: summaryLines(company, { currency: store.getCompanyFinanceSettings(companyId)?.currencyCode || undefined }),
     };
@@ -391,9 +406,8 @@ export function registerAuthzRoutes(app: Express, ctx: RouteContext, extras: Aut
     });
   }));
 
-  app.put('/companies/:companyId/people/:userId/roles', authMiddleware, handler((req, res) => {
-    const { companyId, userId } = req.params;
-    gate(req, companyId, 'people.manage_roles');
+  /** A member whose roles may be changed here (404/403 otherwise). */
+  const requireMember = (companyId: string, userId: string) => {
     const context = peopleContext(companyId);
     if (!context.members.has(userId)) {
       if (peopleIds(companyId, context.members).includes(userId)) {
@@ -401,9 +415,50 @@ export function registerAuthzRoutes(app: Express, ctx: RouteContext, extras: Aut
       }
       throw new HttpError(404, 'Person not found in this company.');
     }
+  };
+
+  /** Nobody changes what someone above them holds (super admin exempt), and only the platform owner their own. */
+  const requireNotAbove = (req: AuthedRequest, companyId: string, userId: string) => {
+    const target = store.getUserById(userId);
+    if (target?.isPlatformOwner && req.user!.id !== userId) {
+      throw new HttpError(403, 'Only the platform owner can change their own account.', { code: 'PLATFORM_OWNER' });
+    }
+    if (req.user!.isSuperAdmin) return;
+    if (target?.isSuperAdmin) throw new HttpError(403, 'Only the super admin can change this user.', { code: 'SUPER_ADMIN_ONLY' });
+    const current = effectiveOf(userId).byCompany.get(companyId);
+    requireWithin(req, companyId, grantsOut(current), fieldsOut(current));
+  };
+
+  /** What one person holds outside any role: { grants, fields, endsAt }. Empty lists take it away. */
+  app.put('/companies/:companyId/people/:userId/personal', authMiddleware, handler((req, res) => {
+    const { companyId, userId } = req.params;
+    gate(req, companyId, 'people.manage_roles');
+    requireMember(companyId, userId);
     const b = body(req);
-    const mainRoleId = optionalText(b.mainRoleId, 'mainRoleId') || null;
-    if (!mainRoleId) throw new HttpError(400, 'mainRoleId is required.');
+    if (!Array.isArray(b.grants) || !Array.isArray(b.fields)) throw new HttpError(400, 'grants and fields must be lists.');
+    const grants = b.grants as TemplateGrant[];
+    const fields = b.fields as TemplateField[];
+    const endsAt = optionalText(b.endsAt, 'endsAt') || null;
+    if (!req.user!.isSuperAdmin && userId === req.user!.id) {
+      throw new HttpError(403, 'You can\'t change your own personal permissions.', { code: 'SELF_PERSONAL' });
+    }
+    requireWithin(req, companyId, grants, fields);
+    requireNotAbove(req, companyId, userId);
+    if (!req.user!.isSuperAdmin) guards.requireLasting(req.user!.id, companyId, grants, fields, endsAt);
+    if (endsAt && endsAt < companyToday(companyId)) throw new HttpError(400, 'The last day has already passed.', { code: 'ENDED' });
+    guarded(companyId, () => run(() => store.authz.setPersonal(userId, { companyId, grants, fields, endsAt }, req.user!.id)));
+    res.json(personOf(companyId, userId, peopleContext(companyId)));
+  }));
+
+  /** mainRoleId: a role of the company, or 'none' for someone with only their own permissions. */
+  app.put('/companies/:companyId/people/:userId/roles', authMiddleware, handler((req, res) => {
+    const { companyId, userId } = req.params;
+    gate(req, companyId, 'people.manage_roles');
+    requireMember(companyId, userId);
+    const b = body(req);
+    const asked = optionalText(b.mainRoleId, 'mainRoleId') || null;
+    if (!asked) throw new HttpError(400, 'mainRoleId is required.');
+    const mainRoleId = asked === 'none' ? store.authz.noRole(companyId) : asked;
     const addOnRoleIds = stringList(b.addOnRoleIds, 'addOnRoleIds');
     const roles = [mainRoleId, ...addOnRoleIds].map((id) => loadRole(companyId, id));
     const main = roles[0];
@@ -412,15 +467,17 @@ export function registerAuthzRoutes(app: Express, ctx: RouteContext, extras: Aut
     // No higher than me: the roles given, and the person's current access
     // (nobody changes the roles of someone above them).
     if (!req.user!.isSuperAdmin) {
-      for (const role of roles) requireWithin(req, companyId, role.grants, role.fields);
-      const current = effectiveOf(userId).byCompany.get(companyId);
-      requireWithin(req, companyId, grantsOut(current), fieldsOut(current));
+      for (const role of roles) {
+        requireWithin(req, companyId, role.grants, role.fields);
+        if (userId === req.user!.id) guards.requireLasting(userId, companyId, role.grants, role.fields, null);
+      }
     }
+    requireNotAbove(req, companyId, userId);
 
     guarded(companyId, () => {
       // While legacy decides, users.companyRoles follows a standard main role
       // (Owner stands for Admin); a custom main role leaves it as it is.
-      const legacyRole = main.isSystem ? LEGACY_ROLE[main.key] : undefined;
+      const legacyRole = main.isSystem || main.key === NO_ROLE_KEY ? LEGACY_ROLE[main.key] : undefined;
       const user = store.getUserById(userId)!;
       const companyRoles = user.companyRoles?.length
         ? user.companyRoles

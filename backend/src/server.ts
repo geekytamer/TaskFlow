@@ -159,6 +159,7 @@ import { registerAdminRoutes } from './routes/admin';
 import { registerHoldingRoutes } from './authz/holding-routes';
 import { registerGroupPeopleRoutes } from './companies/people-routes';
 import { registerAuthzRoutes } from './authz/routes';
+import { registerStandardRoleRoutes } from './authz/standard-routes';
 import { registerCustomFieldRoutes } from './routes/custom-fields';
 import { registerWarehouseRoutes } from './routes/warehouses';
 import { registerManufacturingRoutes } from './routes/manufacturing';
@@ -1399,8 +1400,10 @@ export function createServer(options: CreateServerOptions = {}) {
     const header = req.headers.authorization;
     if (!header) return next(new HttpError(401, 'Unauthorized'));
     const token = header.replace('Bearer ', '').trim();
-    const user = store.getUserByToken(token);
-    if (!user) return next(new HttpError(401, 'Unauthorized'));
+    const found = store.getUserByToken(token);
+    if (!found) return next(new HttpError(401, 'Unauthorized'));
+    // A super admin works in every company without being added to it.
+    const user = store.actingUser(found);
     req.user = user;
 
     // Refuse a switched-off module here, where the matched route and its
@@ -1762,7 +1765,8 @@ export function createServer(options: CreateServerOptions = {}) {
   /** Task assignees: the company's people or its group's. Someone already on the task stays, even after a split. */
   const ensureAssignable = (userIds: string[], companyId: string, already: readonly string[] = []) => {
     const own = new Set(store.getUsersByCompany(companyId).map((user) => user.id));
-    const fresh = userIds.filter((id) => !own.has(id) && !already.includes(id));
+    // A super admin can be given work in any company.
+    const fresh = userIds.filter((id) => !own.has(id) && !already.includes(id) && !store.platformReach(id).includes(companyId));
     if (!fresh.length) return;
     const group = new Set(store.groupPeople(companyId).map((user) => user.id));
     if (fresh.some((id) => !group.has(id))) throw new HttpError(400, 'assignedUserIds: choose people from this company or its group.');
@@ -1836,7 +1840,7 @@ export function createServer(options: CreateServerOptions = {}) {
   const ensureWorkMembers = (userIds: string[], companyId: string, fieldName: string) => {
     if (!userIds.length) return;
     const allowed = new Set(store.workCompaniesOf(companyId).flatMap((id) => store.getUsersByCompany(id).map((user) => user.id)));
-    const invalidUserId = userIds.find((userId) => !allowed.has(userId));
+    const invalidUserId = userIds.find((userId) => !allowed.has(userId) && !store.platformReach(userId).includes(companyId));
     if (invalidUserId) throw new HttpError(400, `${fieldName} contains user ${invalidUserId}, which does not belong to company ${companyId}.`);
   };
 
@@ -2012,6 +2016,20 @@ export function createServer(options: CreateServerOptions = {}) {
         400,
         `The ${unavailable.role} role is no longer offered in this company, because its built-in group was deleted.`,
       );
+    }
+  };
+
+  /** Who is a super admin, and what the standard roles hold: the platform owner's to decide. */
+  const requirePlatformControl = (req: AuthedRequest) => {
+    if (!store.controlsPlatform(req.user!)) {
+      throw new HttpError(403, 'Only the platform owner can do this.', { code: 'PLATFORM_OWNER_ONLY' });
+    }
+  };
+
+  /** The platform owner's account is theirs alone, whoever asks. */
+  const requireNotOwner = (req: AuthedRequest, existing: SanitizedUser) => {
+    if (existing.isPlatformOwner && req.user!.id !== existing.id) {
+      throw new HttpError(403, 'Only the platform owner can change their own account.', { code: 'PLATFORM_OWNER' });
     }
   };
 
@@ -2852,7 +2870,7 @@ export function createServer(options: CreateServerOptions = {}) {
         }
       }
       const token = store.issueToken(user.id);
-      res.json({ token, user: store.sanitizeUser(user) });
+      res.json({ token, user: store.actingUser(store.sanitizeUser(user)) });
     }),
   );
 
@@ -2883,7 +2901,7 @@ export function createServer(options: CreateServerOptions = {}) {
         avatar: body.avatar !== undefined ? uploadedImage(body.avatar, 'avatar') : undefined,
       });
       if (!user) throw new HttpError(404, 'User not found.');
-      res.json({ user });
+      res.json({ user: store.actingUser(user) });
     }),
   );
 
@@ -2906,6 +2924,8 @@ export function createServer(options: CreateServerOptions = {}) {
       ? []
       : academyLockedModules(store, user)),
   });
+
+  registerStandardRoleRoutes(app, routeContext);
 
   registerCustomFieldRoutes(app, routeContext);
 
@@ -3613,11 +3633,9 @@ export function createServer(options: CreateServerOptions = {}) {
       assertUserManagementPermission(req, payload.companyRoles!);
       assertRolesWithin(req, payload.companyRoles!);
       assertRolesAvailable(payload.companyRoles!);
-      // Only an existing super-admin may grant the super-admin flag.
-      const isSuperAdmin =
-        payload.isSuperAdmin === true && req.user?.isSuperAdmin === true
-          ? true
-          : false;
+      // Only the person who controls the platform may grant the super-admin flag.
+      const isSuperAdmin = payload.isSuperAdmin === true;
+      if (isSuperAdmin) requirePlatformControl(req);
       const user = withActor(req, () => store.createUser({
         id: userIdFromBody(asRecord(req.body, 'body').id),
         name: payload.name!,
@@ -3665,6 +3683,7 @@ export function createServer(options: CreateServerOptions = {}) {
         role: existing.role,
         positionId: existing.positionId,
       }));
+    requireNotOwner(req, existing);
     if (!req.user!.isSuperAdmin) {
       // A company admin edits only people already in a company they manage,
       // and never the platform's super admin. Sign-in details (name, email,
@@ -3779,11 +3798,17 @@ export function createServer(options: CreateServerOptions = {}) {
         .filter((a): a is CompanyRoleAssignment => Boolean(a));
       assertUserManagementPermission(req, [...assignmentsToAuthorize, ...managedRemovals, ...previousRoles]);
     }
-    // isSuperAdmin can only be toggled by an existing super-admin.
-    // For non-super-admin callers, drop the field entirely from the patch.
-    const safePayload = req.user?.isSuperAdmin === true
-      ? payload
-      : { ...payload, isSuperAdmin: undefined };
+    // Who is a super admin is decided by one person (the platform owner). A form
+    // sending the flag back unchanged is not a change.
+    const superChange = payload.isSuperAdmin !== undefined && payload.isSuperAdmin !== Boolean(existing.isSuperAdmin);
+    if (superChange && req.user!.isSuperAdmin) {
+      requirePlatformControl(req);
+      // Nobody left to run the platform.
+      if (!payload.isSuperAdmin && req.user!.id === existing.id) {
+        throw new HttpError(400, 'You can\'t take this from yourself.', { code: 'OWN_SUPER_ADMIN' });
+      }
+    }
+    const safePayload = superChange && req.user!.isSuperAdmin ? payload : { ...payload, isSuperAdmin: undefined };
     // Only a new or changed role must still be available; an unchanged one
     // stays, so a user can be edited after their role's group was deleted.
     const existingRoleByCompany = new Map(
@@ -3923,6 +3948,7 @@ export function createServer(options: CreateServerOptions = {}) {
       requireSuperAdmin(req);
       const person = store.getUserById(req.params.id);
       if (!person) throw new HttpError(404, 'User not found.');
+      requireNotOwner(req, person);
       const raw = asRecord(req.body, 'body').scope;
       let scope: WorkScope | null = null;
       if (raw !== null && raw !== undefined) {
@@ -3979,7 +4005,10 @@ export function createServer(options: CreateServerOptions = {}) {
           role: existing.role,
           positionId: existing.positionId,
         }));
+      if (existing.isPlatformOwner) throw new HttpError(403, 'The platform owner\'s account can\'t be deleted.', { code: 'PLATFORM_OWNER' });
       if (existing.isSuperAdmin && !req.user!.isSuperAdmin) throw new HttpError(403, 'Only the super admin can delete this user.', { code: 'SUPER_ADMIN_ONLY' });
+      // Deleting a super admin takes the flag away, so it is the platform owner's to do.
+      if (existing.isSuperAdmin) requirePlatformControl(req);
       assertUserManagementPermission(req, targetAssignments);
       const companyIds = targetAssignments.map((a) => a.companyId);
       requireTargetWithin(req, existing.id, companyIds);
@@ -5156,7 +5185,7 @@ export function createServer(options: CreateServerOptions = {}) {
       const body = asRecord(req.body, 'body');
       const userId = requiredString(body.userId, 'userId');
       const member = store.getUserById(userId);
-      if (!member || !member.companyIds?.includes(f.companyId)) {
+      if (!member || !(member.companyIds?.includes(f.companyId) || store.platformReach(userId).includes(f.companyId))) {
         throw new HttpError(400, 'User is not a member of this company.');
       }
       const updated = withActor(req, () => store.addFollowupAssignee(req.params.id, userId, req.user!.id));

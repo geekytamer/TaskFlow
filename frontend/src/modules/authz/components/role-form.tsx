@@ -67,6 +67,7 @@ export function RoleForm({
   nameError,
   me,
   groupScope,
+  hideNames = false,
 }: {
   catalogue: Catalogue;
   state: EditorState;
@@ -79,6 +80,8 @@ export function RoleForm({
   me: Holder | null;
   /** Offer the "group" scope (the company belongs to a holding group, or this is a group template). */
   groupScope: boolean;
+  /** Permissions only: the caller has no name to give (a standard role, a person's own permissions). */
+  hideNames?: boolean;
 }) {
   const { tr, lang } = useTr();
   const groups = GROUP_ORDER
@@ -88,7 +91,7 @@ export function RoleForm({
 
   return (
     <div className="space-y-8">
-      <section aria-labelledby="role-name-heading" className="space-y-4">
+      {!hideNames && <section aria-labelledby="role-name-heading" className="space-y-4">
         <h2 id="role-name-heading" className="sr-only">{tr('Name', 'الاسم')}</h2>
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-1.5">
@@ -125,7 +128,7 @@ export function RoleForm({
             onChange={(e) => dispatch({ type: 'text', field: 'description', value: e.target.value })}
           />
         </div>
-      </section>
+      </section>}
 
       {groups.map(({ group, areas }) => (
         <section key={group} aria-labelledby={`area-group-${group}`}>

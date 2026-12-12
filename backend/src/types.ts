@@ -184,6 +184,10 @@ export interface User {
   // Grants access to /admin (cross-company KPIs, impersonation, backups,
   // system tools). Default false. Only granted explicitly.
   isSuperAdmin?: boolean;
+  /** The one person who decides who is a super admin (set on the server only). */
+  isPlatformOwner?: boolean;
+  /** On the signed-in person: decides who is a super admin and what the standard roles hold. */
+  controlsPlatform?: boolean;
   // Commission profile (configured at user creation / by manager)
   commissionEligible?: boolean;
   defaultCommissionRate?: number;            // percentage 0–100

@@ -18,3 +18,8 @@ test('no person or no company is never a member', () => {
   assert.equal(isCompanyMember(null, 'peak'), false);
   assert.equal(isCompanyMember({ companyIds: ['peak'] }, undefined), false);
 });
+
+test('a super admin works in every company without being added to it', () => {
+  assert.equal(isCompanyMember({ companyIds: [], companyRoles: [], isSuperAdmin: true }, 'peak'), true);
+  assert.equal(isCompanyMember({ companyIds: [], isSuperAdmin: true }, undefined), false);
+});

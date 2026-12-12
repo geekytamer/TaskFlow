@@ -62,6 +62,8 @@ import { SocialStore } from '../social/social-store';
 import { DiscoverStore, DISCOVER_SCHEMA } from '../discover/discover-store';
 import { PortalStore } from '../portal/portal-store';
 import { AuthzStore } from '../authz/authz-store';
+import { PersonalStore } from '../authz/personal';
+import { StandardRoles } from '../authz/standard-roles';
 import { effective as effectiveV2, effectiveLegacy, type Effective } from '../authz/evaluate';
 import { scopeOf } from '../authz/can';
 import { AREAS, visible, visibleRecord, type VisibleArea, type VisibleOptions } from '../authz/visible';
@@ -898,6 +900,7 @@ export class DataStore {
       },
       usersWithRole: (companyId, role) => this.listUsersByCompany(companyId)
         .filter((u) => this.companyRolesOf(u).find((r) => r.companyId === companyId)?.role === role).map((u) => u.id),
+      decidesAnything: (userId) => Boolean(this.getUserById(userId)?.isSuperAdmin),
       nameOf: (userId) => this.getUserById(userId)?.name ?? 'Someone',
       reaches: (userId, companyId) => {
         const u = this.getUserById(userId);
@@ -6467,6 +6470,18 @@ export class DataStore {
         id: '198_company_identity',
         run: () => CompanyIdentityStore.migrate(this.db),
       },
+      {
+        // Owner 2026-12-13: one person decides who is a super admin; the standard roles
+        // can be changed; a person can hold permissions outside any role. Nobody's access changes here.
+        id: '199_platform_owner',
+        run: () => {
+          const cols = (this.db.prepare('PRAGMA table_info(users)').all() as any[]).map((c) => c.name);
+          if (!cols.includes('isPlatformOwner')) this.db.exec('ALTER TABLE users ADD COLUMN isPlatformOwner INTEGER NOT NULL DEFAULT 0;');
+          this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_platform_owner ON users (isPlatformOwner) WHERE isPlatformOwner = 1;');
+          StandardRoles.migrate(this.db);
+          PersonalStore.migrate(this.db);
+        },
+      },
     ];
 
     migrations.forEach((migration) => {
@@ -6538,6 +6553,63 @@ export class DataStore {
     })();
   }
 
+  /** The person who decides who is a super admin, when one is named. */
+  platformOwnerId(): string | null {
+    return (this.db.prepare('SELECT id FROM users WHERE isPlatformOwner = 1').get() as { id: string } | undefined)?.id ?? null;
+  }
+
+  /**
+   * Names the platform owner (a server command only: no screen or route gives
+   * this). They become a super admin; nobody else's access changes.
+   */
+  setPlatformOwner(userId: string): void {
+    const user = this.getUserById(userId);
+    if (!user) throw new HttpError(404, 'User not found.');
+    this.db.transaction(() => {
+      const before = this.platformOwnerId();
+      this.db.prepare('UPDATE users SET isPlatformOwner = 0 WHERE isPlatformOwner = 1').run();
+      this.db.prepare('UPDATE users SET isPlatformOwner = 1, isSuperAdmin = 1 WHERE id = ?').run(userId);
+      // Nobody keeps a way in that was opened before: sessions in their name, password links already sent.
+      this.db.prepare('DELETE FROM tokens WHERE userId = ? AND impersonatorId IS NOT NULL').run(userId);
+      this.db.prepare('UPDATE password_tokens SET usedAt = ? WHERE userId = ? AND usedAt IS NULL').run(new Date().toISOString(), userId);
+      this.authz.recordPlatformChange(userId, { owner: before, superAdmin: Boolean(user.isSuperAdmin) }, { owner: userId, superAdmin: true }, this.currentActor?.userId ?? null);
+    })();
+  }
+
+  /** Whether this person decides who is a super admin: the platform owner, or any super admin while none is named. */
+  controlsPlatform(user: { id: string; isSuperAdmin?: boolean }): boolean {
+    const owner = this.platformOwnerId();
+    return owner ? owner === user.id : Boolean(user.isSuperAdmin);
+  }
+
+  /**
+   * The companies a super admin works in without being added to them: every
+   * real company (someone's practice company is theirs alone). Empty for
+   * everyone else.
+   */
+  platformReach(userId: string): string[] {
+    const row = this.db.prepare('SELECT isSuperAdmin FROM users WHERE id = ?').get(userId) as { isSuperAdmin?: number } | undefined;
+    if (!row?.isSuperAdmin) return [];
+    return (this.db.prepare('SELECT id FROM companies WHERE COALESCE(isTraining, 0) = 0 ORDER BY id').all() as Array<{ id: string }>).map((r) => r.id);
+  }
+
+  /**
+   * The signed-in person as the server treats them: a super admin is an Admin
+   * of every company. Their stored memberships do not change, so they are not
+   * listed among a company's people and get no alerts for it. Use only for the
+   * person making the request, never for lists of people or recipients.
+   */
+  actingUser<T extends SanitizedUser>(user: T): T {
+    if (!user.isSuperAdmin) return user;
+    const reach = this.platformReach(user.id);
+    const own = this.companyRolesOf(user);
+    const real = new Set(reach);
+    const kept = own.map((r) => (real.has(r.companyId) ? { ...r, role: 'Admin' } : r));
+    const has = new Set(own.map((r) => r.companyId));
+    const companyRoles = [...kept, ...reach.filter((id) => !has.has(id)).map((companyId) => ({ companyId, role: 'Admin' }))] as CompanyRoleAssignment[];
+    return { ...user, role: 'Admin' as UserRole, companyRoles, companyIds: companyRoles.map((r) => r.companyId), controlsPlatform: this.controlsPlatform(user) };
+  }
+
   /** A person's role per company, read the way every other check reads it. */
   private companyRolesOf(user: { role: string; positionId?: string; companyIds?: string[]; companyRoles?: Array<{ companyId: string; role: string; positionId?: string }> }) {
     return user.companyRoles?.length
@@ -6560,6 +6632,7 @@ export class DataStore {
         userId,
       );
       this.db.prepare('DELETE FROM user_group_assignments WHERE userId = ? AND companyId = ?').run(userId, companyId);
+      this.authz.personal.keepOnly(userId, roles.map((r) => r.companyId).filter((id) => id !== companyId));
       this.bumpAuthzVersionInTrx();
     })();
   }
@@ -7424,10 +7497,19 @@ export class DataStore {
   }
 
   getUserByToken(token: string): SanitizedUser | undefined {
-    const row = this.db.prepare('SELECT userId, lastUsedAt FROM tokens WHERE token = ?').get(token) as
-      | { userId?: string; lastUsedAt?: string | null }
+    const row = this.db.prepare('SELECT userId, lastUsedAt, impersonatorId FROM tokens WHERE token = ?').get(token) as
+      | { userId?: string; lastUsedAt?: string | null; impersonatorId?: string | null }
       | undefined;
     if (!row?.userId) return undefined;
+    // A session opened in someone's name lasts only while its opener is a super
+    // admin, and never reaches the platform owner's account.
+    if (row.impersonatorId && (
+      !this.getUserById(row.impersonatorId)?.isSuperAdmin
+      || (row.userId === this.platformOwnerId() && row.impersonatorId !== row.userId)
+    )) {
+      this.revokeToken(token);
+      return undefined;
+    }
     const now = Date.now();
     const last = row.lastUsedAt ? Date.parse(row.lastUsedAt) : NaN;
     // A sign-in unused for 30 days ends; one in use is refreshed at most hourly.
@@ -7473,6 +7555,7 @@ export class DataStore {
       companyRoles,
       avatar: row.avatar || undefined,
       isSuperAdmin: Boolean(row.isSuperAdmin),
+      isPlatformOwner: Boolean(row.isPlatformOwner),
       commissionEligible: Boolean(row.commissionEligible),
       defaultCommissionRate:
         row.defaultCommissionRate === null || row.defaultCommissionRate === undefined
@@ -8056,6 +8139,8 @@ export class DataStore {
         .run(companyId);
     }
     this.db.prepare('DELETE FROM user_group_assignments WHERE companyId = ?').run(companyId);
+    this.authz.personal.forgetCompany(companyId);
+    this.authz.standard.forgetCompany(companyId);
     this.db.prepare('DELETE FROM permission_groups WHERE companyId = ?').run(companyId);
     this.bumpAuthzVersionInTrx();
   }
@@ -8863,7 +8948,11 @@ export class DataStore {
     const roleSignatureAfter = after
       ? `${after.role}|${after.companyRoles ?? after.companyIds}`
       : roleSignatureBefore;
+    if (Boolean(updated.isSuperAdmin) !== Boolean(existing.isSuperAdmin)) {
+      this.authz.recordPlatformChange(userId, { superAdmin: Boolean(existing.isSuperAdmin) }, { superAdmin: Boolean(updated.isSuperAdmin) }, this.currentActor?.userId ?? null);
+    }
     if (roleSignatureAfter !== roleSignatureBefore) {
+      this.authz.personal.keepOnly(userId, [...new Set([...updatedCompanyIds, ...nextCompanyRoles.map((r) => r.companyId)])]);
       // The companies whose legacy role itself changed (not just a position).
       // Read as the sync reads them: companyRoles, else companyIds with role.
       const roleOf = (row: { role: string; companyRoles: string | null; companyIds: string }) => {
@@ -8917,6 +9006,7 @@ export class DataStore {
     const trx = this.db.transaction(() => {
       this.authz.recordUserRemoval(userId, this.currentActor?.userId ?? null);
       this.db.prepare('DELETE FROM user_group_assignments WHERE userId = ?').run(userId);
+      this.authz.personal.keepOnly(userId, []);
       this.db.prepare('DELETE FROM holding_group_admins WHERE userId = ?').run(userId);
       this.db.prepare('DELETE FROM holding_group_assignments WHERE userId = ?').run(userId);
       this.db.prepare('DELETE FROM record_shares WHERE userId = ?').run(userId);
@@ -17763,7 +17853,7 @@ export class DataStore {
     const issueDate = new Date();
     // A salesperson who has left the company does not carry over: the copier becomes the owner.
     const owner = source.ownerUserId ? this.getUserById(source.ownerUserId) : undefined;
-    const ownerStays = !!owner && (owner.companyIds ?? []).includes(source.companyId);
+    const ownerStays = !!owner && ((owner.companyIds ?? []).includes(source.companyId) || this.platformReach(owner.id).includes(source.companyId));
     const copy = this.createQuotation({
       companyId: source.companyId, clientId: source.clientId, contactId: source.contactId, opportunityId: source.opportunityId,
       issueDate, validUntil: new Date(issueDate.getTime() + 30 * 86400000), items: source.items, taxRate: source.taxRate,
@@ -24944,7 +25034,7 @@ export class DataStore {
    * actions, conversation recipients); routes use the server's own gate.
    */
   reachesCompany(user: SanitizedUser, companyId: string): boolean {
-    if (canAccessCompany(user, companyId)) return true;
+    if (canAccessCompany(user, companyId) || this.platformReach(user.id).includes(companyId)) return true;
     return this.permissionHolders?.engine === 'v2' && this.authz.holdingCompanyIds(user.id).includes(companyId);
   }
 

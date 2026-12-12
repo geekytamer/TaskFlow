@@ -18,7 +18,7 @@ export interface ExplainedLine {
   kind: 'area' | 'limit' | 'hidden';
 }
 
-const KIND_ORDER: Record<GrantSource['kind'], number> = { main: 0, addon: 1, temporary: 2, holding: 3 };
+const KIND_ORDER: Record<GrantSource['kind'], number> = { platform: 0, main: 1, addon: 2, personal: 3, temporary: 4, holding: 5 };
 
 export function distinctSources(sources: GrantSource[]): GrantSource[] {
   const seen = new Map<string, GrantSource>();

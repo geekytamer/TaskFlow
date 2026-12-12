@@ -52,6 +52,10 @@ export function registerPasswordRoutes(
   app.post('/users/:id/password-reset', authMiddleware, handler(async (req, res) => {
     const target = store.getUserById(req.params.id);
     if (!target) throw new HttpError(404, 'User not found.');
+    // A reset link can come back on screen when email fails: the owner's account is reset only by them.
+    if (target.isPlatformOwner && req.user!.id !== target.id) {
+      throw new HttpError(403, 'Only the platform owner can reset their own password.', { code: 'PLATFORM_OWNER' });
+    }
     if (!req.user!.isSuperAdmin) {
       // Same rule as changing someone's sign-in details: their password covers every
       // company they work in, so only someone who manages all of them may reset it.
@@ -118,7 +122,8 @@ export function registerPasswordRoutes(
     store.updateUser(row.userId, { password });
     store.revokeUserTokens(row.userId);
     const token = store.issueToken(row.userId);
-    res.json({ token, user: store.getUserById(row.userId) });
+    const user = store.getUserById(row.userId);
+    res.json({ token, user: user && store.actingUser(user) });
   }));
 
   app.put('/auth/password', authMiddleware, handler((req, res) => {

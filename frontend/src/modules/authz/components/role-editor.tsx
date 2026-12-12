@@ -20,6 +20,7 @@ import { useI18n } from '@/context/i18n-context';
 import { useToast } from '@/hooks/use-toast';
 import { useCompanyCurrency } from '@/lib/currency';
 import {
+  EDITABLE_STANDARD_ROLES,
   activateRole,
   deleteRole,
   duplicateRole,
@@ -30,6 +31,7 @@ import {
 } from '@/services/authzService';
 import { draftFrom, editorReducer, initialEditor, isDirty, toInput } from '../lib/role-draft';
 import { RoleForm } from './role-form';
+import { StandardRoleEditor } from './standard-role-editor';
 import {
   AccessHeader,
   EngineNotice,
@@ -109,7 +111,7 @@ export function RoleEditorPage({ roleId }: { roleId: string }) {
   const router = useRouter();
   const confirm = useConfirm();
   const { toast } = useToast();
-  const { selectedCompany } = useCompany();
+  const { selectedCompany, currentUser } = useCompany();
   const companyId = selectedCompany?.id ?? null;
   const { canAdmin, holdingGroupId } = usePermissions();
   const canManage = canAdmin('people.manage_roles');
@@ -149,6 +151,8 @@ export function RoleEditorPage({ roleId }: { roleId: string }) {
   // The server refuses any save, copy or activation of a role that gives more
   // than the editor holds (HIGHER_THAN_YOU): such a role opens read-only.
   const aboveMe = role ? beyondMe(me, role.grants, role.fields).length > 0 : false;
+  // The platform owner changes a standard role in place (standard-role-editor.tsx).
+  const changesStandard = role?.kind === 'system' && EDITABLE_STANDARD_ROLES.includes(role.key) && Boolean(currentUser?.controlsPlatform);
   const readOnly = !role || role.readOnly || !canManage || aboveMe;
   const aboveReason = tr('Has access you don\'t have yourself.', 'فيه وصول لا تملكه أنت.');
 
@@ -288,8 +292,19 @@ export function RoleEditorPage({ roleId }: { roleId: string }) {
               {countLabel(role.peopleCount, 'people', lang)}
             </span>
           </div>
-          <ReadOnlyReason role={role} canManage={canManage} aboveMe={aboveMe} />
-          <RoleForm
+          {!changesStandard && <ReadOnlyReason role={role} canManage={canManage} aboveMe={aboveMe} />}
+          {changesStandard && companyId ? (
+            <StandardRoleEditor
+              key={`${companyId}:${role.key}`}
+              companyId={companyId}
+              companyName={selectedCompany?.name ?? ''}
+              roleKey={role.key}
+              catalogue={catalogue}
+              currency={currencyCode}
+              groupScope={Boolean(holdingGroupId)}
+              onSaved={() => { getRole(companyId, roleId).then(setRole).catch(() => undefined); }}
+            />
+          ) : <RoleForm
             catalogue={catalogue as Catalogue}
             state={state}
             dispatch={dispatch}
@@ -298,7 +313,7 @@ export function RoleEditorPage({ roleId }: { roleId: string }) {
             me={me}
             groupScope={Boolean(holdingGroupId)}
             nameError={nameError}
-          />
+          />}
           <Holders role={role} />
           {!readOnly && (
             <SaveBar
