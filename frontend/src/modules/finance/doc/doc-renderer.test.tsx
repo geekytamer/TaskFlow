@@ -448,3 +448,10 @@ test('an edited block replaces the one on the sheet even when the page split sta
   const split = [[text], [items]];
   assert.equal(keepOrReplacePages(before, split), split);
 });
+
+test('the totals are printed on one page, never cut between two', async () => {
+  const { DocRenderer } = await import('./doc-renderer');
+  const doc = { ...peakQuoteDoc, body: [{ id: 'sum', type: 'totals' }] };
+  const html = renderToStaticMarkup(<DocRenderer doc={doc as never} invoice={peakQuote as never} template={{ id: 't', docType: 'invoice' } as never} direction="ltr" />);
+  assert.match(html.split('doc-print-flow relative')[1], /<div style="[^"]*break-inside:avoid[^"]*"><div style="[^"]*max-width:280px/);
+});
