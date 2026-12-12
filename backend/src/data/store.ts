@@ -9,6 +9,7 @@ import { currentPapers, newestFirst, reminderStep, type PaperDetails } from '../
 import { DocumentTextStore } from '../documents/text-store';
 import { LibraryStore, type FileRef } from '../documents/library-store';
 import { LibraryDetails } from '../documents/library-details';
+import { CompanyIdentityStore, suggestIdentity, withIdentity } from '../finance/company-identity';
 import { attachmentRef, documentRef } from '../documents/library-guard';
 import { childIds, sharedSubtreeIds, subtreeIds, topOf, wouldCycle } from '../companies/tree';
 import { workHomeOf as workHomeIn } from '../companies/work-home';
@@ -195,6 +196,7 @@ import {
   ContributionSourceType,
   contributionRoles,
   Invoice,
+  CompanyIdentity,
   InvoiceTemplate,
   TemplateDocType,
   templateDocTypes,
@@ -778,6 +780,8 @@ export class DataStore {
   readonly library: LibraryStore;
   /** Contracts, reviews, small pictures, stars and recently opened files of the library. */
   readonly libraryDetails: LibraryDetails;
+  /** Made before the migrations: reading a template looks at its company's identity. */
+  readonly identity: CompanyIdentityStore;
   /** The shared message thread and files between staff and a portal contact. */
   readonly thread: PortalThreadStore;
   /** Conversations, threads and messages for every channel. */
@@ -836,6 +840,7 @@ export class DataStore {
     // Built before the migrations: 137 and the legacy group seeding call into
     // it (it does nothing until 137 has created its tables).
     this.authz = new AuthzStore(this.db, () => this.currentActor?.userId ?? null);
+    this.identity = new CompanyIdentityStore(this.db);
     this.applyMigrations();
     // Ruling Q: standard roles follow the system templates on every start.
     this.authz.syncSystemRoles();
@@ -6457,6 +6462,10 @@ export class DataStore {
             );
           `);
         },
+      },
+      {
+        id: '198_company_identity',
+        run: () => CompanyIdentityStore.migrate(this.db),
       },
     ];
 
@@ -15876,10 +15885,48 @@ export class DataStore {
     return this.getCompanyFinanceSettings(companyId);
   }
 
+  /** A template as it prints: one that follows its company's identity is drawn with it. */
   private decodeInvoiceTemplate(row: any): InvoiceTemplate {
+    const template = this.ownInvoiceTemplate(row);
+    const identity = template.followsIdentity ? this.identity.get(template.companyId) : undefined;
+    return identity ? withIdentity(template, identity) : template;
+  }
+
+  /** The company's templates of every kind by name, and which of them follow its identity. */
+  templatesAndIdentity(companyId: string): { templates: Array<{ id: string; name: string; docType: TemplateDocType; followsIdentity: boolean }>; suggested: CompanyIdentity } {
+    this.ensureInvoiceTemplateDefaults();
+    const rows = (this.db.prepare('SELECT * FROM invoice_templates WHERE companyId = ? ORDER BY docType, name').all(companyId) as any[]).map((row) => this.ownInvoiceTemplate(row));
+    return {
+      templates: rows.map((t) => ({ id: t.id, name: t.name, docType: t.docType ?? 'invoice', followsIdentity: t.followsIdentity === true })),
+      suggested: suggestIdentity(rows, this.getCompanyById(companyId)?.logoUrl),
+    };
+  }
+
+  /**
+   * Saves what the company prints with. A template that stops following keeps
+   * the papers it was printing with until now as its own.
+   */
+  saveCompanyIdentity(companyId: string, identity: CompanyIdentity, follows: string[] | undefined, userId: string | null): void {
+    this.db.transaction(() => {
+      if (follows) {
+        for (const t of this.templatesAndIdentity(companyId).templates) {
+          if (t.followsIdentity && !follows.includes(t.id)) this.updateInvoiceTemplate(t.id, { followsIdentity: false });
+        }
+      }
+      this.identity.save(companyId, identity, userId);
+      if (follows) {
+        const follow = this.db.prepare('UPDATE invoice_templates SET followsIdentity = 1, updatedAt = ? WHERE id = ? AND companyId = ? AND followsIdentity = 0');
+        for (const id of follows) follow.run(new Date().toISOString(), id, companyId);
+      }
+    })();
+  }
+
+  private ownInvoiceTemplate(row: any): InvoiceTemplate {
     return {
       id: row.id,
       companyId: row.companyId,
+      followsIdentity: Boolean(row.followsIdentity),
+      ...(row.pageSpace ? { pageSpace: JSON.parse(row.pageSpace) } : {}),
       name: row.name,
       docType: templateDocTypes.includes(row.docType) ? row.docType : 'invoice',
       layout: invoiceTemplateLayouts.includes(row.layout) ? row.layout : 'classic',
@@ -15971,13 +16018,13 @@ export class DataStore {
       this.db
         .prepare(
           `INSERT INTO invoice_templates (
-            id, companyId, name, docType, layout, isDefault, primaryColor, accentColor,
+            id, companyId, followsIdentity, name, docType, layout, isDefault, primaryColor, accentColor,
             logoUrl, headerImageUrl, footerImageUrl, letterheadPdfUrl, letterheadImageUrl,
             stampUrl, signatureUrl, signatureLabel, invoiceColumns, bankAccounts, qrEnabled, qrPosition, sectionBreaks, doc,
             paymentInstructions, terms, footerNote, watermarkEnabled, watermarkText, watermarkOpacity, showCompanyAddress, showTaxId,
             createdAt, updatedAt
           ) VALUES (
-            @id, @companyId, @name, @docType, @layout, @isDefault, @primaryColor, @accentColor,
+            @id, @companyId, @followsIdentity, @name, @docType, @layout, @isDefault, @primaryColor, @accentColor,
             @logoUrl, @headerImageUrl, @footerImageUrl, @letterheadPdfUrl, @letterheadImageUrl,
             @stampUrl, @signatureUrl, @signatureLabel, @invoiceColumns, @bankAccounts, @qrEnabled, @qrPosition, @sectionBreaks, @doc,
             @paymentInstructions, @terms, @footerNote, @watermarkEnabled, @watermarkText, @watermarkOpacity, @showCompanyAddress, @showTaxId,
@@ -15990,6 +16037,7 @@ export class DataStore {
             ? newTemplate.docType
             : 'invoice',
           isDefault: newTemplate.isDefault ? 1 : 0,
+          followsIdentity: newTemplate.followsIdentity ? 1 : 0,
           logoUrl: newTemplate.logoUrl ?? null,
           headerImageUrl: newTemplate.headerImageUrl ?? null,
           footerImageUrl: newTemplate.footerImageUrl ?? null,
@@ -16053,7 +16101,7 @@ export class DataStore {
       this.db
         .prepare(
           `UPDATE invoice_templates SET
-            name=@name, layout=@layout, isDefault=@isDefault, primaryColor=@primaryColor,
+            name=@name, layout=@layout, isDefault=@isDefault, followsIdentity=@followsIdentity, pageSpace=@pageSpace, primaryColor=@primaryColor,
             accentColor=@accentColor, logoUrl=@logoUrl, headerImageUrl=@headerImageUrl,
             footerImageUrl=@footerImageUrl, letterheadPdfUrl=@letterheadPdfUrl, letterheadImageUrl=@letterheadImageUrl,
             stampUrl=@stampUrl, signatureUrl=@signatureUrl, signatureLabel=@signatureLabel,
@@ -16067,6 +16115,8 @@ export class DataStore {
           ...merged,
           id,
           isDefault: merged.isDefault ? 1 : 0,
+          followsIdentity: merged.followsIdentity ? 1 : 0,
+          pageSpace: merged.pageSpace ? JSON.stringify(merged.pageSpace) : null,
           logoUrl: merged.logoUrl ?? null,
           headerImageUrl: merged.headerImageUrl ?? null,
           footerImageUrl: merged.footerImageUrl ?? null,

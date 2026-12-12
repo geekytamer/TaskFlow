@@ -228,9 +228,13 @@ export function sheetTokenGroups(docType: TemplateDocumentType, language: string
   ];
 }
 
+/** Other names the ready designs use for the same data. */
+const SAME_TOKEN: Record<string, string> = { 'doc.number': 'invoice.number', 'doc.date': 'invoice.issueDate', 'to.name': 'client.name', 'fields.validUntil': 'invoice.dueDate' };
+
 /** The plain name a piece of data is shown by on the sheet. */
-export function tokenName(token: string, docType: TemplateDocumentType, language: string, fieldLabels?: Record<string, string>): string {
-  if (fieldLabels?.[token]) return fieldLabels[token];
+export function tokenName(given: string, docType: TemplateDocumentType, language: string, fieldLabels?: Record<string, string>): string {
+  const token = SAME_TOKEN[given] ?? given;
+  if (fieldLabels?.[given]) return fieldLabels[given];
   if (token.startsWith('field.')) return commonFieldName(token, language) ?? localizeLabel(fieldLabel(token), docStrings(language));
   const groups = [...sheetTokenGroups(docType, language), ...localizedTokenGroups([...GENERIC_TOKEN_GROUPS, ...TOKEN_GROUPS, QUOTE_TOKEN_GROUP], language)];
   return groups.flatMap((g) => g.tokens).find((t) => t.token === token)?.label ?? token;

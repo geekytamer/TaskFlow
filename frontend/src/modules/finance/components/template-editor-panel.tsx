@@ -54,10 +54,56 @@ function LookSketch({ look, color, mirrored }: { look?: DocLook; color: string; 
 
 const SWATCHES = ['#0f4c5c', '#1d3a6e', '#7a2433', '#8f6718', '#1f5c3a', '#22282f'];
 
-export function LookPanel({ doc, drawn, onLook, onColour }: {
+export function ColourPick({ colour, onColour }: { colour: string; onColour: (colour: string) => void }) {
+  const tr = useTr();
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      {SWATCHES.map((c) => (
+        <button key={c} type="button" aria-label={`${tr('Colour', 'اللون')} ${c}`} aria-pressed={colour.toLowerCase() === c} onClick={() => onColour(c)} className={cn('h-9 w-9 rounded-lg border-2 border-background ring-1 ring-border', colour.toLowerCase() === c && 'ring-2 ring-primary')} style={{ background: c }} />
+      ))}
+      <Input type="color" aria-label={tr('Another colour', 'لون آخر')} className="h-9 w-12 p-1" value={/^#[0-9a-f]{6}$/i.test(colour) ? colour : '#111827'} onChange={(event) => onColour(event.target.value)} />
+    </div>
+  );
+}
+
+/** How far the text keeps from the edges of the paper, in mm. */
+export function SpaceSliders({ margin, onSpace }: { margin: InvoiceDoc['page']['margin']; onSpace: (patch: Partial<InvoiceDoc['page']['margin']>) => void }) {
+  const tr = useTr();
+  const { language } = useI18n();
+  const spaces = [
+    ['top', tr('Space at the top', 'المسافة من فوق'), margin.top ?? 15, MAX_SPACE_MM],
+    ['bottom', tr('Space at the bottom', 'المسافة من تحت'), margin.bottom ?? 15, MAX_SPACE_MM],
+    ['sides', tr('Space at the sides', 'المسافة من الجوانب'), margin.left ?? 15, 40],
+  ] as const;
+  return (
+    <>
+      {spaces.map(([key, label, value, max]) => (
+        <div key={key} className="space-y-2">
+          <div className="flex justify-between text-xs"><span>{label}</span><span dir="ltr">{value} mm</span></div>
+          <Slider dir={language === 'ar' ? 'rtl' : 'ltr'} aria-label={label} min={5} max={max} step={1} value={[value]} onValueChange={([v]) => onSpace(key === 'sides' ? { left: v, right: v } : { [key]: v })} />
+        </div>
+      ))}
+    </>
+  );
+}
+
+/** Said in place of a choice that the company identity makes. */
+function FromIdentity({ children, onEdit }: { children: React.ReactNode; onEdit: () => void }) {
+  const tr = useTr();
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-muted px-3 py-2 text-[13px]">
+      <span>{children}</span>
+      <Button type="button" variant="link" size="sm" className="h-auto p-0" onClick={onEdit}>{tr('Change the identity', 'تعديل الهوية')}</Button>
+    </div>
+  );
+}
+
+export function LookPanel({ doc, drawn, onIdentity, onLook, onColour }: {
   doc: InvoiceDoc;
   /** The design came drawn by hand and can be printed that way. */
   drawn: boolean;
+  /** Opens the company identity, while the colour comes from it. */
+  onIdentity?: () => void;
   onLook: (look: DocLook | undefined) => void;
   onColour: (colour: string) => void;
 }) {
@@ -86,12 +132,9 @@ export function LookPanel({ doc, drawn, onLook, onColour }: {
       </section>
       <section className="space-y-3">
         <Title>{tr('Colour', 'اللون')}</Title>
-        <div className="flex flex-wrap items-center gap-2">
-          {SWATCHES.map((c) => (
-            <button key={c} type="button" aria-label={`${tr('Colour', 'اللون')} ${c}`} aria-pressed={colour.toLowerCase() === c} onClick={() => onColour(c)} className={cn('h-9 w-9 rounded-lg border-2 border-background ring-1 ring-border', colour.toLowerCase() === c && 'ring-2 ring-primary')} style={{ background: c }} />
-          ))}
-          <Input type="color" aria-label={tr('Another colour', 'لون آخر')} className="h-9 w-12 p-1" value={/^#[0-9a-f]{6}$/i.test(colour) ? colour : '#111827'} onChange={(event) => onColour(event.target.value)} />
-        </div>
+        {onIdentity
+          ? <FromIdentity onEdit={onIdentity}>{tr('The colour comes from the company identity.', 'اللون من هوية الشركة.')}</FromIdentity>
+          : <ColourPick colour={colour} onColour={onColour} />}
       </section>
     </div>
   );
@@ -165,7 +208,7 @@ export function FilePick({ label, value, accept, busy, onPick, onClear, big }: {
   );
 }
 
-export function PaperPanel({ form, doc, docType, reading, header, onForm, onNoLetterhead, onSpace, onTurn, onUpload }: {
+export function PaperPanel({ form, doc, docType, reading, header, identity, onForm, onNoLetterhead, onSpace, onTurn, onUpload }: {
   form: InvoiceTemplateInput;
   doc: InvoiceDoc;
   docType: TemplateDocumentType;
@@ -173,6 +216,8 @@ export function PaperPanel({ form, doc, docType, reading, header, onForm, onNoLe
   reading: TemplateAsset | null;
   /** The issuing company, for a group. */
   header?: React.ReactNode;
+  /** The company's papers kept once: whether there are any, and whether this template follows them. */
+  identity?: { exists: boolean; follows: boolean; onFollow: (on: boolean) => void; onEdit: () => void };
   onForm: (patch: Partial<InvoiceTemplateInput>, tag?: string) => void;
   /** Take the letterhead away, with the room left for it. */
   onNoLetterhead: () => void;
@@ -182,20 +227,34 @@ export function PaperPanel({ form, doc, docType, reading, header, onForm, onNoLe
   onUpload: (field: TemplateAsset, file: File) => void;
 }) {
   const tr = useTr();
-  const { language } = useI18n();
-  const margin = doc.page.margin;
   const banks = form.bankAccounts ?? [];
   const setBank = (id: string, patch: Partial<InvoiceBankAccount>) => onForm({ bankAccounts: banks.map((b) => (b.id === id ? { ...b, ...patch } : b)) }, `bank:${id}`);
-  const spaces = [
-    ['top', tr('Space at the top', 'المسافة من فوق'), margin.top ?? 15, MAX_SPACE_MM],
-    ['bottom', tr('Space at the bottom', 'المسافة من تحت'), margin.bottom ?? 15, MAX_SPACE_MM],
-    ['sides', tr('Space at the sides', 'المسافة من الجوانب'), margin.left ?? 15, 40],
-  ] as const;
+  const follows = Boolean(identity?.follows);
+  const unwritten = (blocks: InvoiceDoc['body']): boolean => blocks.some((b) => (b.type === 'signature' && !b.who?.length) || (b.type === 'container' && unwritten(b.children)));
   return (
     <div className="space-y-5">
       {header}
+      {identity && (
+        <section className="space-y-2">
+          <Title>{tr('Company identity', 'هوية الشركة')}</Title>
+          {identity.exists ? (
+            <>
+              <label className="flex min-h-11 items-center justify-between gap-3 text-sm">{tr('Use the company identity', 'استخدم هوية الشركة')}<Switch checked={follows} onCheckedChange={identity.onFollow} /></label>
+              {follows
+                ? <FromIdentity onEdit={identity.onEdit}>{tr('Letterhead, logo, colour, stamp and signature come from it.', 'منها الورقة والشعار واللون والختم والتوقيع.')}</FromIdentity>
+                : <Hint>{tr('This template has papers of its own, below.', 'هذا القالب له ورقته الخاصة بالأسفل.')}</Hint>}
+            </>
+          ) : (
+            <>
+              <Hint>{tr('Keep the letterhead, stamp and colour in one place, for all the templates.', 'احفظ الورقة والختم واللون في مكان واحد لكل القوالب.')}</Hint>
+              <Button type="button" variant="outline" size="sm" onClick={identity.onEdit}>{tr('Set it up', 'جهّزها')}</Button>
+            </>
+          )}
+        </section>
+      )}
       <section className="space-y-3">
-        <Title>{tr('Our letterhead', 'ورقتنا الرسمية')}</Title>
+        <Title>{follows ? tr('The paper', 'الورقة') : tr('Our letterhead', 'ورقتنا الرسمية')}</Title>
+        {!follows && <>
         <FilePick big label={tr('Upload the letterhead (PDF or picture)', 'ارفع الورقة الرسمية (ملف أو صورة)')} value={form.letterheadImageUrl} accept="image/*,application/pdf" busy={reading === 'letterheadPdfUrl'} onPick={(f) => onUpload('letterheadPdfUrl', f)} onClear={onNoLetterhead} />
         {!form.letterheadImageUrl && (
           <>
@@ -203,6 +262,7 @@ export function PaperPanel({ form, doc, docType, reading, header, onForm, onNoLe
             <FilePick label={tr('Upload the logo', 'ارفع الشعار')} value={form.logoUrl} accept="image/*" busy={reading === 'logoUrl'} onPick={(f) => onUpload('logoUrl', f)} onClear={() => onForm({ logoUrl: '' })} />
           </>
         )}
+        </>}
         {onTurn && (
           <div role="group" aria-label={tr('Paper', 'اتجاه الورقة')} className="grid grid-cols-2 gap-2">
             {([['portrait', tr('Upright', 'طولية')], ['landscape', tr('Sideways', 'عرضية')]] as const).map(([value, label]) => (
@@ -212,19 +272,19 @@ export function PaperPanel({ form, doc, docType, reading, header, onForm, onNoLe
             ))}
           </div>
         )}
-        {spaces.map(([key, label, value, max]) => (
-          <div key={key} className="space-y-2">
-            <div className="flex justify-between text-xs"><span>{label}</span><span dir="ltr">{value} mm</span></div>
-            <Slider dir={language === 'ar' ? 'rtl' : 'ltr'} aria-label={label} min={5} max={max} step={1} value={[value]} onValueChange={([v]) => onSpace(key === 'sides' ? { left: v, right: v } : { [key]: v })} />
-          </div>
-        ))}
+        {follows && form.letterheadImageUrl
+          ? <Hint>{tr('The text keeps inside the letterhead, as set in the identity.', 'الكلام داخل الورقة الرسمية كما هو محدد في الهوية.')}</Hint>
+          : <SpaceSliders margin={doc.page.margin} onSpace={onSpace} />}
       </section>
       <section className="space-y-3">
-        <div><Title>{tr('Stamp and signature', 'الختم والتوقيع')}</Title><Hint>{tr('They print where the signature piece is.', 'يُطبعان في مكان جزء التوقيع.')}</Hint></div>
-        <div className="grid grid-cols-2 gap-2">
+        <div><Title>{tr('Stamp and signature', 'الختم والتوقيع')}</Title><Hint>{tr('They print where the signature piece is. Drag the stamp on the sheet to put it anywhere.', 'يُطبعان في مكان جزء التوقيع. واسحب الختم على الورقة لتحطه في أي مكان.')}</Hint></div>
+        {form.signatureUrl && unwritten(doc.body) && (
+          <div className="space-y-1"><Label htmlFor="sheet-signature-label">{tr('Words under the signature', 'الكلام تحت التوقيع')}</Label><Input id="sheet-signature-label" dir="auto" placeholder={tr('Authorized signature', 'التوقيع المعتمد')} value={form.signatureLabel || ''} onChange={(e) => onForm({ signatureLabel: e.target.value }, 'signature-label')} /></div>
+        )}
+        {!follows && <div className="grid grid-cols-2 gap-2">
           <FilePick label={tr('Upload the stamp', 'ارفع الختم')} value={form.stampUrl} accept="image/*" busy={reading === 'stampUrl'} onPick={(f) => onUpload('stampUrl', f)} onClear={() => onForm({ stampUrl: '' })} />
           <FilePick label={tr('Upload the signature', 'ارفع التوقيع')} value={form.signatureUrl} accept="image/*" busy={reading === 'signatureUrl'} onPick={(f) => onUpload('signatureUrl', f)} onClear={() => onForm({ signatureUrl: '' })} />
-        </div>
+        </div>}
       </section>
       {(docType === 'invoice' || docType === 'statement') && (
         <section className="space-y-3">

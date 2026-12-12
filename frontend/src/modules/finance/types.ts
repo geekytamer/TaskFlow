@@ -288,9 +288,24 @@ export interface InvoiceBankAccount {
   currency?: string;
 }
 
+/** What a company puts on its papers, kept once (backend finance/company-identity.ts). */
+export interface CompanyIdentity {
+  logoUrl?: string;
+  letterheadImageUrl?: string;
+  stampUrl?: string;
+  signatureUrl?: string;
+  primaryColor: string;
+  /** Room the letterhead leaves for the text, in mm. */
+  space: { top: number; right: number; bottom: number; left: number };
+}
+
 export interface InvoiceTemplate {
   id: string;
   companyId: string;
+  /** Drawn with its company's identity instead of papers of its own. */
+  followsIdentity?: boolean;
+  /** Set by the server on a template with no design of its own that follows the identity. */
+  pageSpace?: CompanyIdentity['space'];
   name: string;
   layout: InvoiceTemplateLayout;
   isDefault: boolean;

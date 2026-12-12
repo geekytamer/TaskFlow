@@ -1,5 +1,6 @@
 import type { InvoiceTemplate, InvoiceColumn, TemplateDocumentType } from '../types';
 import { buildEasyDoc, defaultEasyChoices, easyChoicesOf, type EasyChoices } from './easy-doc';
+import { QUOTE_DESIGNS } from './presets';
 import { buildSheetStarter, sheetStarters } from './sheet-starters';
 import { templateToDoc } from './template-to-doc';
 import { cloneInvoiceDoc, isInvoiceDoc } from './validation';
@@ -65,6 +66,8 @@ export function starterDoc(docType: TemplateDocumentType, template: TemplateLike
     const of = (...names: string[]) => around.filter((b) => names.includes(b.id));
     return buildSheetStarter(key ?? sheetStarters(docType)[0].key, language, template, { before: of('e-header-image', 'e-company'), after: of('e-footer-image') });
   }
+  const ready = docType === 'quote' && key ? QUOTE_DESIGNS[key] : undefined;
+  if (ready) return openDoc({ ...template, docType, doc: ready({ ...template, docType, doc: undefined } as InvoiceTemplate) });
   const choices = defaultEasyChoices(docType);
   const doc = fromEasy(choices, { ...template, docType, qrEnabled: docType === 'invoice' && template.qrEnabled !== false });
   const signers: Record<string, [en: string[], ar: string[]]> = {
