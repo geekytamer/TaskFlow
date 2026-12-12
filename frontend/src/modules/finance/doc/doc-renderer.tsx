@@ -156,6 +156,8 @@ function isVisible(block: Block, ctx: DocDataContext, template?: InvoiceTemplate
 
 export interface PreviewBlockMeasurement {
   height: number;
+  /** How far a stamp put by hand reaches below the piece. */
+  hang?: number;
   rowHeights?: number[];
 }
 
@@ -224,7 +226,7 @@ export function paginatePreviewContent(
     }
 
     const currentPage = pages[pages.length - 1];
-    if (currentPage.length > 0 && currentHeight + measurement.height > pageContentHeight) {
+    if (currentPage.length > 0 && currentHeight + measurement.height + (measurement.hang ?? 0) > pageContentHeight) {
       pages.push([]);
       currentHeight = 0;
     }
@@ -534,15 +536,20 @@ export function DocRenderer({
   };
 
   const stamp = template?.stampUrl ? stampSpot(doc) : undefined;
-  /** Nothing is drawn under this piece, so the paper has to leave room for a stamp hanging from it. */
+  /** Nothing is drawn under this piece, so the paper has to leave room for a stamp hanging from it; elsewhere it stays on one page with what it hangs over. */
   const isLast = (block: Block) => doc.body.slice(doc.body.indexOf(block) + 1)
     .every((b) => !isVisible(b, ctx, template) || (b.type === 'image' && (b.binding === 'footer' ? !template?.footerImageUrl : !b.binding && !b.src)));
   const withStamp = (block: Block, node: React.ReactNode): React.ReactNode => {
     if (!stamp || stamp.piece !== block.id) return node;
+    // Put a little above its piece, over words this document leaves out (no terms, no notes):
+    // that room is gone, so it stays under what is printed there now, usually the total.
+    const above = doc.body[doc.body.indexOf(block) - 1];
+    const closedUp = !editor && (node === null || (above !== undefined && renderBlock(above) === null));
+    const y = closedUp ? Math.max(0, stamp.y) : stamp.y;
     return (
-      <div key={block.id} style={{ position: 'relative', breakInside: 'avoid', ...(isLast(block) ? { minHeight: Math.max(0, stamp.y + stamp.w) } : {}) }}>
+      <div key={block.id} style={{ position: 'relative', breakInside: 'avoid', ...(isLast(block) ? { minHeight: Math.max(0, y + stamp.w) } : { breakAfter: 'avoid' as const }) }}>
         {node}
-        <div data-doc-stamp="free" style={{ position: 'absolute', insetInlineStart: `${stamp.x}%`, top: stamp.y, width: stamp.w, height: stamp.w, zIndex: 2 }}>
+        <div data-doc-stamp="free" style={{ position: 'absolute', insetInlineStart: `${stamp.x}%`, top: y, width: stamp.w, height: stamp.w, zIndex: 2 }}>
           <img src={template!.stampUrl!} alt="" style={{ display: 'block', width: '100%', height: '100%', maxWidth: 'none', objectFit: 'contain', mixBlendMode: 'multiply' }} />
         </div>
       </div>
@@ -609,6 +616,7 @@ export function DocRenderer({
         - (Number.parseFloat(computed.paddingTop) + Number.parseFloat(computed.paddingBottom)) * zoom;
       const blockMeasurements = Array.from(measuredBlocks, (element) => ({
         height: element.getBoundingClientRect().height,
+        hang: Math.max(0, (element.querySelector('[data-doc-stamp="free"]')?.getBoundingClientRect().bottom ?? -Infinity) - element.getBoundingClientRect().bottom),
         rowHeights: Array.from(
           element.querySelectorAll<HTMLElement>('.doc-line-items tbody tr'),
           (row) => row.getBoundingClientRect().height,
@@ -617,6 +625,7 @@ export function DocRenderer({
       const scale = editor ? 1 : fitToOnePage(blockMeasurements.map((m) => m.height), contentHeight);
       const scaled = scale === 1 ? blockMeasurements : blockMeasurements.map((m) => ({
         height: m.height * scale,
+        hang: m.hang * scale,
         rowHeights: m.rowHeights.map((h) => h * scale),
       }));
       setFitScale((current) => (Math.abs(current - scale) < 0.001 ? current : scale));

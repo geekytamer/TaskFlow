@@ -343,7 +343,3 @@ export function mergeSpacing(current: BoxSpacing | undefined, patch: Partial<Box
 export function mergeBlockStyle(current: BlockStyle | undefined, patch: BlockStyle): BlockStyle {
   return { ...current, ...patch };
 }
-
-export function countBlocks(blocks: Block[]): number {
-  return blocks.reduce((total, block) => total + 1 + (block.type === 'container' ? countBlocks(block.children) : 0), 0);
-}

@@ -80,3 +80,21 @@ test('both checks take a stamp put by hand and refuse a broken one', () => {
     }
   }
 });
+
+test('when the words beside it are left out of a document, the stamp does not climb onto the total', async () => {
+  const doc = starterDoc('quote', {});
+  const top = async (d: InvoiceDoc) => /data-doc-stamp="free" style="[^"]*?top:(-?\d+)(?:px)?;/.exec(await print(d))![1];
+  // The quotation has no notes, so that piece prints nothing.
+  assert.equal(await top(freeStamp(doc, { piece: 'e-notes', x: 60, y: -23, w: 88 })), '0');
+  assert.equal(await top(freeStamp(doc, { piece: 'e-sign', x: 60, y: -23, w: 88 })), '0', 'nor when the piece above is the one left out');
+  assert.equal(await top(freeStamp(doc, { piece: 'e-notes', x: 60, y: 14, w: 88 })), '14');
+  assert.equal(await top(freeStamp(doc, { piece: 'e-totals', x: 60, y: -23, w: 88 })), '-23', 'over something that is printed it stays where it was put');
+});
+
+test('on the screen a stamp that would hang off the page goes to the next one with its piece', async () => {
+  const { paginatePreviewContent } = await import('./doc-renderer');
+  const blocks = ['a', 'b', 'c'].map((id) => ({ id, type: 'text' as const, content: id }));
+  const pages = (hang: number) => paginatePreviewContent(blocks, [{ height: 80 }, { height: 10, hang }, { height: 5 }], 100).map((p) => p.map((e) => e.block.id).join(''));
+  assert.deepEqual(pages(0), ['abc']);
+  assert.deepEqual(pages(40), ['a', 'bc']);
+});
