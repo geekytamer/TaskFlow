@@ -20,7 +20,7 @@ The owner asked for a chatbot that does things in TaskFlow, without MCP, using w
   - The model never gets a TaskFlow login. Reach a remote model over Tailscale, WireGuard, or a tunnel with a key. Never expose Ollama's port to the internet.
   - No model set means the assistant is off: the menu entry is hidden and the page says so.
   - A model that can't be reached returns 503 `ASSISTANT_OFFLINE`.
-  - Paid APIs are not used (owner's standing rule).
+  - Paid APIs are not used (owner's standing rule). Changed 2026-12-13 by the owner: Claude Haiku 5.5 answers first within a monthly limit ($20), the local model is the fallback. See backend/src/assistant/claude.ts.
 - **Sandbox.** QuickJS compiled to WebAssembly (`quickjs-emscripten-core`, release-sync variant).
   - There is no fetch, require, process, timer or file access.
   - Limits: 30 s wall clock, 40 API calls and 64 MB memory per script. Endless loops are interrupted.

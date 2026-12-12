@@ -136,7 +136,11 @@ export const undoAssistantAction = (threadId: string, actionId: string) =>
 
 /** How far the assistant may go in a company (Settings → Assistant). */
 export interface AssistantSettings { enabled: boolean; roles: string[]; changeAreas: string[] | null; maxChanges: number; learn: boolean }
-export interface AssistantSettingsView { settings: AssistantSettings; areas: string[]; roles: string[] }
+export interface AssistantSettingsView {
+  settings: AssistantSettings; areas: string[]; roles: string[];
+  /** The paid model's cost this month for the whole server; sent to super admins only. */
+  spend?: { usedUsd: number; limitUsd: number };
+}
 export const getAssistantSettings = (companyId: string) => apiFetch<AssistantSettingsView>(`/companies/${companyId}/assistant/settings`);
 export const saveAssistantSettings = (companyId: string, settings: Partial<AssistantSettings>) =>
   apiFetch<AssistantSettingsView>(`/companies/${companyId}/assistant/settings`, { method: 'PUT', body: JSON.stringify(settings) });
