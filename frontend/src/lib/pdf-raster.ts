@@ -1,6 +1,7 @@
 'use client';
 
 import * as pdfjsLib from 'pdfjs-dist';
+import { letterheadSpace } from '@/modules/finance/doc/easy-doc';
 
 // Bundle the worker with the app so rasterization works offline.
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
@@ -86,4 +87,17 @@ export async function rasterizeImageToBackground(
   const { canvas, ctx } = prepareCanvas(image.naturalWidth * scale, image.naturalHeight * scale);
   ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
   return encodeWithinBudget(canvas);
+}
+
+/** Where the printing on a letterhead picture ends (top) and starts again (bottom), in mm. */
+export async function measureLetterhead(dataUrl: string): Promise<{ top: number; bottom: number }> {
+  const image = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('The image could not be read.'));
+    el.src = dataUrl;
+  });
+  const { canvas, ctx } = prepareCanvas(420, (420 * image.naturalHeight) / Math.max(1, image.naturalWidth));
+  ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+  return letterheadSpace(ctx.getImageData(0, 0, canvas.width, canvas.height));
 }

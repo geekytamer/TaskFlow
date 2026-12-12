@@ -130,6 +130,7 @@ export function SalesLineItemsEditor({
   onSaveAsService,
   documentLanguage,
   quoteLines,
+  priceList,
   otherItems,
   onPickOther,
 }: {
@@ -144,6 +145,8 @@ export function SalesLineItemsEditor({
   documentLanguage?: 'ar' | 'en';
   /** Quotations: adds section headings, optional lines, a unit and details. */
   quoteLines?: boolean;
+  /** A quote of prices to choose from: no line totals, and no single line is marked optional. */
+  priceList?: boolean;
   /** A group open whole: items kept only by other companies, offered after the document company's own. */
   otherItems?: Array<{ item: InventoryItem; companyName: string }>;
   /** Brings an item of another company into the document's company; null when it couldn't. */
@@ -200,14 +203,14 @@ export function SalesLineItemsEditor({
               <TableHead className="w-20 text-end">{t('sales.qty')}</TableHead>
               <TableHead className="w-28 text-end">{t('sales.unitPrice')}</TableHead>
               <TableHead className="w-36 text-end">{t('sales.discount', 'Discount')}</TableHead>
-              <TableHead className="w-28 text-end">{t('sales.lineTotal', 'Total')}</TableHead>
+              {!priceList && <TableHead className="w-28 text-end">{t('sales.lineTotal', 'Total')}</TableHead>}
               <TableHead className="w-16 text-end">{t('sales.remove')}</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {rows.map((item, index) => item.lineType === 'section' ? (
               <TableRow key={index} className="bg-muted/40">
-                <TableCell colSpan={7}>
+                <TableCell colSpan={priceList ? 6 : 7}>
                   <div className="flex items-center gap-2">
                     <Input dir="auto" className="max-w-md font-semibold" value={item.description} onChange={(event) => update(index, { description: event.target.value })} placeholder={tr('Section heading', 'عنوان القسم')} />
                     <Button type="button" variant="ghost" size="sm" onClick={() => onChange(rows.filter((_, i) => i !== index))}>{t('sales.remove')}</Button>
@@ -294,7 +297,7 @@ export function SalesLineItemsEditor({
                     </Select>
                   </div>
                 </TableCell>
-                <TableCell className={`text-end font-medium${item.optional ? ' text-muted-foreground' : ''}`}>
+                {!priceList && <TableCell className={`text-end font-medium${item.optional ? ' text-muted-foreground' : ''}`}>
                   {money(lineNet(Number(item.quantity || 0), Number(item.unitPrice || 0), Number(item.discount || 0), item.discountType))}
                   {quoteLines && (
                     <label className="mt-1 flex items-center justify-end gap-1 text-xs font-normal text-foreground">
@@ -302,7 +305,7 @@ export function SalesLineItemsEditor({
                       {tr('Optional', 'اختياري')}
                     </label>
                   )}
-                </TableCell>
+                </TableCell>}
                 <TableCell className="text-end">
                   <Button type="button" variant="ghost" size="sm" onClick={() => onChange(rows.filter((_, i) => i !== index))} disabled={rows.filter((r) => r.lineType !== 'section').length === 1}>{t('sales.remove')}</Button>
                 </TableCell>

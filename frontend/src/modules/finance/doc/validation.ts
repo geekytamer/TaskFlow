@@ -26,6 +26,10 @@ const VISIBLE_WHEN = new Set([
   'hasSignature',
   'hasDiscount',
   'hasOptionalLines',
+  'oneLine',
+  'manyLines',
+  'noStamp',
+  'noLetterhead',
   'lang:ar',
   'lang:en',
 ]);
@@ -260,7 +264,7 @@ export function validateInvoiceDoc(value: unknown): string[] {
     } else {
       checkSpacing(value.page.margin, 'page.margin', errors);
       for (const side of ['top', 'right', 'bottom', 'left'] as const) {
-        checkNumber(value.page.margin[side], `page.margin.${side}`, errors, { min: 0, max: 50 });
+        checkNumber(value.page.margin[side], `page.margin.${side}`, errors, { min: 0, max: 100 });
       }
     }
   }

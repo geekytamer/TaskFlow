@@ -23,6 +23,18 @@ const parseIncludeOptional = (value: unknown): number[] => {
   return value as number[];
 };
 
+/** `{ "<line number>": quantity }`: how much of each price-list line the customer takes. */
+const parseQuantities = (value: unknown): Record<number, number> => {
+  if (value === undefined) return {};
+  const out: Record<number, number> = {};
+  for (const [key, raw] of Object.entries(asRecord(value, 'quantities'))) {
+    const quantity = typeof raw === 'number' ? raw : NaN;
+    if (!/^\d{1,3}$/.test(key) || !Number.isFinite(quantity) || quantity < 0.0001 || quantity > 1e9) throw new HttpError(400, 'quantities must give each line number a quantity above zero.');
+    out[Number(key)] = quantity;
+  }
+  return out;
+};
+
 /** Quotation lines: a section row needs only a description; other rows parse as sales lines. */
 const parseQuotationItems = (value: unknown, parseSalesOrderItems: (v: unknown) => SalesOrderLineItem[]): SalesOrderLineItem[] => {
   if (!Array.isArray(value) || value.length === 0) throw new HttpError(400, 'items must contain at least one line item.');
@@ -292,9 +304,13 @@ export function registerQuotationRoutes(app: Express, ctx: RouteContext): void {
       }
       if (quote.invoiceId) throw new HttpError(409, 'This quotation was already invoiced directly.');
       if (quote.status !== 'Accepted') throw new HttpError(400, 'Only an accepted quotation becomes a sales order.');
+      // A sales order is kept in the company's own currency; a dollar price must not become the same number of rials.
+      if (quote.currency !== store.getCompanyFinanceSettings(quote.companyId).currencyCode) {
+        throw new HttpError(400, `This quotation is in ${quote.currency}. Invoice it directly: sales orders are kept in the company currency.`);
+      }
       // Items archived since the quote was written cannot be sold again until restored.
       const body = asRecord(req.body ?? {}, 'body');
-      const sale = asBadRequest(() => store.quoteSaleLines(quote, parseIncludeOptional(body.includeOptional)));
+      const sale = asBadRequest(() => store.quoteSaleLines(quote, parseIncludeOptional(body.includeOptional), parseQuantities(body.quantities)));
       ensureSalesItemsBelongToCompany(sale.items, quote.companyId);
       const expectedDate = optionalDateInput(body.expectedDate);
       const order = asBadRequest(() => withActor(req, () => {
@@ -331,7 +347,7 @@ export function registerQuotationRoutes(app: Express, ctx: RouteContext): void {
       if (quote.salesOrderId) throw new HttpError(409, 'This quotation became a sales order. Invoice the sales order instead.');
       if (quote.status !== 'Accepted') throw new HttpError(400, 'Only an accepted quotation can be invoiced.');
       const body = asRecord(req.body ?? {}, 'body');
-      const sale = asBadRequest(() => store.quoteSaleLines(quote, parseIncludeOptional(body.includeOptional)));
+      const sale = asBadRequest(() => store.quoteSaleLines(quote, parseIncludeOptional(body.includeOptional), parseQuantities(body.quantities)));
       const templateId = optionalString(body.templateId);
       if (templateId) {
         const template = store.getInvoiceTemplateById(templateId);

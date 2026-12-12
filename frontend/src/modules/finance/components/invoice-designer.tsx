@@ -453,7 +453,9 @@ export function InvoiceDesigner({ template, company, onClose, onSaved }: Invoice
     }
     setSaving(true);
     try {
-      await updateInvoiceTemplate(template.id, { doc });
+      // Changed by hand: the easy setup's choices no longer describe it.
+      const { easy: _easy, ...drawn } = doc;
+      await updateInvoiceTemplate(template.id, { doc: drawn });
       savedSnapshot.current = JSON.stringify(doc);
       setHistory([]);
       setFuture([]);
@@ -964,10 +966,14 @@ function BlockProperties({
               <SelectItem value="hasBankAccounts">{tr('Bank accounts exist', 'توجد حسابات بنكية')}</SelectItem>
               <SelectItem value="hasLogo">{tr('Logo exists', 'يوجد شعار')}</SelectItem>
               <SelectItem value="hasStamp">{tr('Stamp exists', 'يوجد ختم')}</SelectItem>
+              <SelectItem value="noLetterhead">{tr('No letterhead uploaded', 'ما فيه ورقة رسمية مرفوعة')}</SelectItem>
+              <SelectItem value="noStamp">{tr('No stamp uploaded', 'ما فيه ختم مرفوع')}</SelectItem>
               <SelectItem value="hasSignature">{tr('Signature exists', 'يوجد توقيع')}</SelectItem>
               {docType === 'quote' && <>
                 <SelectItem value="hasDiscount">{tr('Quote has a discount', 'العرض فيه خصم')}</SelectItem>
                 <SelectItem value="hasOptionalLines">{tr('Quote has optional lines', 'العرض فيه بنود اختيارية')}</SelectItem>
+                <SelectItem value="oneLine">{tr('Quote sells one product', 'العرض فيه منتج واحد')}</SelectItem>
+                <SelectItem value="manyLines">{tr('Quote has several products or prices only', 'العرض فيه عدة منتجات أو أسعار فقط')}</SelectItem>
               </>}
               <SelectItem value="lang:ar">{tr('Printed in Arabic', 'مطبوع بالعربي')}</SelectItem>
               <SelectItem value="lang:en">{tr('Printed in English', 'مطبوع بالإنجليزي')}</SelectItem>

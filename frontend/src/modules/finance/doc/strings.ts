@@ -44,6 +44,8 @@ export interface DocStrings {
   amount: string;
   optional: string;
   optionalExtras: string;
+  pricesBeforeVat: string;
+  pricePerUnit: string;
 }
 
 const EN: DocStrings = {
@@ -85,6 +87,8 @@ const EN: DocStrings = {
   amount: 'Amount',
   optional: 'Optional',
   optionalExtras: 'Optional extras',
+  pricesBeforeVat: 'Prices do not include VAT',
+  pricePerUnit: 'Price per unit',
 };
 
 const AR: DocStrings = {
@@ -126,6 +130,8 @@ const AR: DocStrings = {
   amount: 'المبلغ',
   optional: 'اختياري',
   optionalExtras: 'إضافات اختيارية',
+  pricesBeforeVat: 'الأسعار لا تشمل ضريبة القيمة المضافة',
+  pricePerUnit: 'سعر الوحدة',
 };
 
 export function isRtlLocale(locale: string = getCurrentLocale()): boolean {
@@ -170,11 +176,21 @@ const DEFAULT_SENTENCES: Array<[string, string]> = [
   ['Attention', 'عناية'],
   ['Prepared by', 'أعدّه'],
   ['Scope of work', 'نطاق العمل'],
+  ['Number', 'الرقم'],
+  ['Destination', 'الوجهة'],
+  ['Origin', 'المنشأ'],
+  ['Delivery terms', 'شروط التسليم'],
+  ['Packaging', 'التعبئة'],
+  ['Inspection', 'الفحص'],
+  ['Certificate of origin', 'شهادة المنشأ'],
   ['Quotation no.', 'رقم عرض السعر'],
   ['Unit of measure', 'الوحدة'],
   ['Thank you for the opportunity. Please find our offer below.', 'شكرًا لإتاحة الفرصة. تجدون عرضنا أدناه.'],
   ['Prices are valid until the date above.', 'الأسعار سارية حتى التاريخ المذكور أعلاه.'],
   ['Accepted by: ____________________   Date: ____________', 'تمت الموافقة من: ____________________   التاريخ: ____________'],
+  ['Irrevocable Documentary Letter of Credit (DLC), subject to agreed contractual terms.', 'اعتماد مستندي غير قابل للإلغاء، حسب الشروط المتفق عليها في العقد.'],
+  ['1. Commercial invoice\n2. Packing list\n3. Certificate of origin\n4. SGS / Intertek certificate\n5. Bill of lading', '1. فاتورة تجارية\n2. قائمة تعبئة\n3. شهادة منشأ\n4. شهادة فحص من SGS أو Intertek\n5. بوليصة شحن'],
+  ['Subject to final confirmation, mutual agreement, and execution of the Sales and Purchase Agreement (SPA).', 'يخضع هذا العرض للتأكيد النهائي واتفاق الطرفين وتوقيع عقد البيع والشراء.'],
 ];
 const SENTENCES = new Map<string, [string, string]>();
 for (const pair of DEFAULT_SENTENCES) {

@@ -32,7 +32,10 @@ import { templateSlots, templateFields, fieldLabel } from '@/modules/finance/doc
 import { docStrings, localizeLabel } from '@/modules/finance/doc/strings';
 import { getCompanyMembers } from '@/services/userService';
 import { quoteMatches } from '../lib/quote-search';
-import { OptionalLinesPicker, optionalIndexes } from './optional-lines-picker';
+import { OptionalLinesPicker, optionalIndexes, takenPayload, type TakenLines } from './optional-lines-picker';
+import { isPriceList } from '@/modules/finance/doc/quote-lines';
+import { currencyLabel, formatCurrency, supportedCurrencies } from '@/lib/currency';
+import { Switch } from '@/components/ui/switch';
 import { isModuleOn } from '@/modules/companies/lib/company-modules';
 import type { InventoryItem } from '@/modules/operations/types';
 import { getContacts, type Contact } from '@/services/contactService';
@@ -82,6 +85,11 @@ type QuoteForm = {
   templateId: string;
   /** '' follows whoever opens the quote. */
   language: '' | 'ar' | 'en';
+  /** '' is the company's own currency; another one needs its rate. */
+  currency: string;
+  exchangeRate: string;
+  /** Prices to choose from: every line is optional and nothing is added up. */
+  priceList: boolean;
   notes: string;
   items: SalesItemForm[];
   ownerUserId: string;
@@ -114,6 +122,9 @@ const blankForm = (): QuoteForm => ({
   taxRate: String(STANDARD_VAT_RATE),
   templateId: '',
   language: '',
+  currency: '',
+  exchangeRate: '',
+  priceList: false,
   notes: '',
   items: [emptyItemRow()],
   ownerUserId: '',
@@ -138,7 +149,7 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
   const multi = inTree && !opportunityId;
   const { accessOf } = useCompanyAccess();
   const skipOff = useModuleSkip();
-  const { money: moneyIn, amountIn } = useRowMoney();
+  const { amountIn, currencyOf } = useRowMoney();
   // On a group: the quotation template chosen decides the company (its numbering, tax and bank).
   const createTarget = useTemplateTarget('quote', 'sales.create');
   const ownId = selectedCompany?.id || '';
@@ -149,7 +160,11 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
   const [formCompany, setFormCompany] = React.useState('');
   const companyId = multi ? formCompany : ownId;
   const canAddClient = canIn(companyId, 'contacts.create');
-  const money = (value: number) => moneyIn(value, companyId);
+  const [form, setForm] = React.useState<QuoteForm>(blankForm);
+  const baseCurrency = currencyOf(companyId);
+  const foreignCurrency = form.currency && form.currency !== baseCurrency ? form.currency : '';
+  const formCurrency = foreignCurrency || baseCurrency;
+  const money = (value: number) => (formCurrency ? formatCurrency(value, formCurrency) : value.toFixed(3));
   // Inventory can be switched off for a company (agencies): its route is refused then, so don't ask.
   const inventoryOnIn = (id: string) => isModuleOn(companies.find((c) => c.id === id) ?? null, 'inventory');
 
@@ -176,13 +191,12 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
   const [search, setSearch] = React.useState('');
   const [statusFilter, setStatusFilter] = React.useState<'all' | QuotationStatus>('all');
   const [editing, setEditing] = React.useState<Quotation | 'new' | null>(null);
-  const [form, setForm] = React.useState<QuoteForm>(blankForm);
   const [saving, setSaving] = React.useState(false);
   const [invoicing, setInvoicing] = React.useState<Quotation | null>(null);
   const [invoiceTemplateId, setInvoiceTemplateId] = React.useState('');
   // Quotes with optional lines ask which ones the client took before converting.
   const [ordering, setOrdering] = React.useState<Quotation | null>(null);
-  const [taken, setTaken] = React.useState<number[]>([]);
+  const [taken, setTaken] = React.useState<TakenLines>({});
 
   /** What the form needs from one company: its items, quote templates and people. */
   const formFor = React.useRef('');
@@ -390,6 +404,9 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
       taxRate: String(quote.taxRate),
       templateId: quote.templateId || '',
       language: quote.language ?? '',
+      currency: quote.currency,
+      exchangeRate: quote.exchangeRate ? String(quote.exchangeRate) : '',
+      priceList: isPriceList(quote.items),
       notes: quote.notes || '',
       items: itemsToForm(quote.items),
       ownerUserId: full.ownerUserId || '',
@@ -413,13 +430,17 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
   const vat = Math.round(subtotal * (Number(form.taxRate) || 0)) / 100;
 
   const save = async () => {
-    const items = prepareItems(form.items, inventoryMap);
+    const items = prepareItems(form.items, inventoryMap).map((item) => (form.priceList && item.lineType !== 'section' ? { ...item, optional: true } : item));
     if ((!opportunityId && !form.contactId) || !items.length) {
       toast({ variant: 'destructive', title: t('quotes.missingClient') });
       return;
     }
-    if (!items.some((item) => item.lineType !== 'section' && !item.optional)) {
+    if (!items.some((item) => item.lineType !== 'section' && (form.priceList || !item.optional))) {
       toast({ variant: 'destructive', title: tr('Add at least one priced line', 'أضف بندًا واحدًا على الأقل بسعر') });
+      return;
+    }
+    if (foreignCurrency && !(Number(form.exchangeRate) > 0)) {
+      toast({ variant: 'destructive', title: tr('Enter the exchange rate', 'أدخل سعر الصرف'), description: tr(`How many ${baseCurrency} is one ${foreignCurrency} worth?`, `كم يساوي 1 ${foreignCurrency} بعملة ${baseCurrency}؟`) });
       return;
     }
     // A written box: text when filled, null when emptied (back to the template's own); untouched rich text is not sent.
@@ -442,6 +463,8 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
       validUntil: new Date(form.validUntil),
       items,
       taxRate: Number(form.taxRate) || 0,
+      currency: formCurrency,
+      exchangeRate: foreignCurrency ? Number(form.exchangeRate) : undefined,
       notes: form.notes || undefined,
       templateId: form.templateId || undefined,
       language: form.language || undefined,
@@ -511,12 +534,12 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
   };
 
   const move = (quote: Quotation, status: QuotationStatus) => run(() => setQuotationStatus(quote.id, status));
-  const makeOrder = (quote: Quotation, includeOptional?: number[]) => run(async () => {
-    const order = await convertQuotationToSalesOrder(quote.id, includeOptional ? { includeOptional } : {});
+  const makeOrder = (quote: Quotation, choice: ReturnType<typeof takenPayload> = undefined) => run(async () => {
+    const order = await convertQuotationToSalesOrder(quote.id, choice ?? {});
     toast({ title: t('quotes.orderCreated', undefined, { number: order.orderNumber }) });
   });
   const toOrder = (quote: Quotation) => {
-    if (optionalIndexes(quote).length) { setTaken([]); setOrdering(quote); return; }
+    if (optionalIndexes(quote).length) { setTaken({}); setOrdering(quote); return; }
     return makeOrder(quote);
   };
   const askInvoice = async (quote: Quotation) => {
@@ -526,7 +549,7 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
       templates = await getInvoiceTemplates(quote.companyId, 'invoice').catch(() => []);
       setInvoiceTemplates(templates);
     }
-    setInvoiceTemplateId(chooseTemplateId(templates)); setTaken([]); setInvoicing(quote);
+    setInvoiceTemplateId(chooseTemplateId(templates)); setTaken({}); setInvoicing(quote);
   };
   const remove = async (quote: Quotation) => {
     if (!(await confirm({
@@ -544,13 +567,15 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
     await run(async () => {
       const created = await convertQuotationToInvoice(quote.id, {
         templateId: invoiceTemplateId || undefined,
-        ...(optionalIndexes(quote).length ? { includeOptional: taken } : {}),
+        ...(optionalIndexes(quote).length ? takenPayload(quote, taken) : {}),
       });
       toast({ title: t('quotes.invoiceCreated', undefined, { number: created.invoiceNumber }) });
     });
     setInvoicing(null);
   };
 
+  /** Sales orders are kept in the company's currency: a quote in another one is invoiced directly. */
+  const isForeign = (quote: Quotation) => { const base = currencyOf(quote.companyId); return Boolean(base && quote.currency && quote.currency !== base); };
   const converted = (quote: Quotation) => Boolean(quote.salesOrderId || quote.invoiceId);
 
   return (
@@ -610,7 +635,9 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
                     <div className="text-xs text-muted-foreground">{dateLabel(quote.issueDate)}</div>
                   </TableCell>
                   <TableCell className="text-end tabular-nums">
-                    {amountIn(quote.totalAmount, quote.currency, quote.companyId)}
+                    {isPriceList(quote.items)
+                      ? <span className="text-muted-foreground">{tr('Prices only', 'أسعار فقط')}</span>
+                      : amountIn(quote.totalAmount, quote.currency, quote.companyId)}
                   </TableCell>
                   <TableCell>
                     <Badge variant="outline" className={statusStyles[quote.status]}>{statusLabel(quote.status)}</Badge>
@@ -622,7 +649,9 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
                   <TableCell className="text-end">
                     <div className="flex justify-end gap-2">
                       {quote.status === 'Accepted' && !converted(quote) && canIn(quote.companyId, 'sales.edit') && (
-                        <Button size="sm" onClick={() => toOrder(quote)}>{t('quotes.toOrder')}</Button>
+                        isForeign(quote)
+                          ? <Button size="sm" onClick={() => void askInvoice(quote)}>{t('quotes.toInvoice')}</Button>
+                          : <Button size="sm" onClick={() => toOrder(quote)}>{t('quotes.toOrder')}</Button>
                       )}
                       {(quote.status === 'Draft' || quote.status === 'Sent') && canIn(quote.companyId, 'sales.edit') && (
                         <Button size="sm" variant="outline" onClick={() => move(quote, 'Accepted')}>{t('quotes.accept')}</Button>
@@ -794,6 +823,26 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
               </Select>
             </div>
             <div className="space-y-1">
+              <Label htmlFor="quote-currency">{tr('Currency', 'العملة')}</Label>
+              <Select
+                value={formCurrency ?? ''}
+                // The rial is fixed to the dollar, so that rate is filled in; any other is typed.
+                onValueChange={(value) => setForm((prev) => ({ ...prev, currency: value, exchangeRate: value === 'USD' && baseCurrency === 'OMR' ? '0.3845' : '' }))}
+              >
+                <SelectTrigger id="quote-currency"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {formCurrency && !supportedCurrencies.some((c) => c.code === formCurrency) && <SelectItem value={formCurrency}>{formCurrency}</SelectItem>}
+                  {supportedCurrencies.map((c) => <SelectItem key={c.code} value={c.code}>{c.code} · {currencyLabel(c, language)}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            {foreignCurrency && (
+              <div className="space-y-1">
+                <Label htmlFor="quote-rate">{tr(`1 ${foreignCurrency} in ${baseCurrency}`, `1 ${foreignCurrency} بعملة ${baseCurrency}`)}</Label>
+                <Input id="quote-rate" type="number" inputMode="decimal" min="0" step="any" className="text-end" value={form.exchangeRate} onChange={(e) => setForm((prev) => ({ ...prev, exchangeRate: e.target.value }))} />
+              </div>
+            )}
+            <div className="space-y-1">
               <Label>{tr('Salesperson', 'مسؤول المبيعات')}</Label>
               <Combobox
                 options={members.map((m) => ({ value: m.id, label: displayName(m, language), keywords: allNames(m) }))}
@@ -804,11 +853,21 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
               />
             </div>
           </div>
+          <label className="flex items-center gap-2 rounded-md border p-3 text-sm">
+            <Switch
+              checked={form.priceList}
+              onCheckedChange={(on) => setForm((prev) => ({ ...prev, priceList: on, items: prev.items.map(({ optional: _o, ...row }) => row) }))}
+            />
+            <span>
+              <span className="font-medium">{tr('Prices only, no total', 'أسعار فقط بدون إجمالي')}</span>
+              <span className="block text-xs text-muted-foreground">{tr('Each product prints with its own price and the client chooses.', 'كل منتج يطلع بسعره، والعميل يختار منها.')}</span>
+            </span>
+          </label>
           {/* The line table is wider than the dialog: it scrolls on its own instead of stretching the form. */}
           <div className="min-w-0 overflow-x-auto">
-            <SalesLineItemsEditor rows={form.items} onChange={(rows) => setForm((prev) => ({ ...prev, items: rows }))} inventory={inventory} onSaveAsService={canCreate ? setServiceLine : undefined} documentLanguage={form.language || undefined} quoteLines otherItems={otherItems} onPickOther={pickOtherItem} />
+            <SalesLineItemsEditor rows={form.items} onChange={(rows) => setForm((prev) => ({ ...prev, items: rows }))} inventory={inventory} onSaveAsService={canCreate ? setServiceLine : undefined} documentLanguage={form.language || undefined} quoteLines priceList={form.priceList} currencyCode={formCurrency} otherItems={otherItems} onPickOther={pickOtherItem} />
           </div>
-          <dl className="ms-auto grid w-full max-w-xs grid-cols-2 gap-y-1 text-sm">
+          {!form.priceList && <dl className="ms-auto grid w-full max-w-xs grid-cols-2 gap-y-1 text-sm">
             {disc.discount > 0 && <>
               <dt className="text-muted-foreground">{tr('Total before discount', 'الإجمالي قبل الخصم')}</dt><dd className="text-end tabular-nums">{money(disc.gross)}</dd>
               <dt className="text-muted-foreground">{tr('Discount', 'الخصم')}</dt><dd className="text-end tabular-nums text-destructive">{money(-disc.discount)}</dd>
@@ -819,7 +878,7 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
             {optionalTotal > 0 && <>
               <dt className="text-muted-foreground">{tr('Optional extras', 'إضافات اختيارية')}</dt><dd className="text-end tabular-nums">{money(optionalTotal)}</dd>
             </>}
-          </dl>
+          </dl>}
           <div className="space-y-1">
             <Label htmlFor="quote-notes">{t('quotes.notes')}</Label>
             <Textarea id="quote-notes" dir="auto" value={form.notes} onChange={(e) => setForm((prev) => ({ ...prev, notes: e.target.value }))} />
@@ -987,7 +1046,7 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setInvoicing(null)}>{t('common.cancel')}</Button>
-            <Button onClick={invoice}>{t('quotes.toInvoice')}</Button>
+            <Button onClick={invoice} disabled={Boolean(invoicing && isPriceList(invoicing.items) && !takenPayload(invoicing, taken))}>{t('quotes.toInvoice')}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -1000,7 +1059,7 @@ export function QuotationsPanel({ opportunityId, compact = false }: { opportunit
           {ordering && <OptionalLinesPicker quote={ordering} value={taken} onChange={setTaken} />}
           <DialogFooter>
             <Button variant="outline" onClick={() => setOrdering(null)}>{t('common.cancel')}</Button>
-            <Button onClick={() => { const quote = ordering; setOrdering(null); if (quote) void makeOrder(quote, taken); }}>{t('quotes.toOrder')}</Button>
+            <Button disabled={!ordering || !takenPayload(ordering, taken)} onClick={() => { const quote = ordering; setOrdering(null); if (quote) void makeOrder(quote, takenPayload(quote, taken)); }}>{t('quotes.toOrder')}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
