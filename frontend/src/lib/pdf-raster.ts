@@ -89,6 +89,24 @@ export async function rasterizeImageToBackground(
   return encodeWithinBudget(canvas);
 }
 
+/** A logo, stamp or signature made smaller, keeping what is see-through in it. */
+export async function shrinkPicture(dataUrl: string, longestPx = 900): Promise<string> {
+  const image = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('The image could not be read.'));
+    el.src = dataUrl;
+  });
+  const scale = Math.min(1, longestPx / Math.max(1, image.naturalWidth, image.naturalHeight));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+  canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Canvas not supported.');
+  ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL('image/png');
+}
+
 /** Where the printing on a letterhead picture ends (top) and starts again (bottom), in mm. */
 export async function measureLetterhead(dataUrl: string): Promise<{ top: number; bottom: number }> {
   const image = await new Promise<HTMLImageElement>((resolve, reject) => {

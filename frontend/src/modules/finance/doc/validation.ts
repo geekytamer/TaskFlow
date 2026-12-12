@@ -265,6 +265,11 @@ function checkBlock(
 /** The look and the per-language wording the sheet editor adds. */
 function checkSheetParts(value: Record<string, unknown>, errors: string[]) {
   if (value.look !== undefined && !LOOKS.has(String(value.look))) errors.push('look is invalid.');
+  if (value.stamp !== undefined) {
+    const { piece, x, y, w } = isRecord(value.stamp) ? value.stamp : ({} as Record<string, unknown>);
+    const within = (n: unknown, low: number, high: number) => typeof n === 'number' && Number.isFinite(n) && n >= low && n <= high;
+    if (typeof piece !== 'string' || !piece || piece.length > 200 || !within(x, -100, 200) || !within(y, -5_000, 20_000) || !within(w, 20, 600)) errors.push('stamp is invalid.');
+  }
   if (value.words === undefined) return;
   if (!isRecord(value.words)) {
     errors.push('words must be an object.');

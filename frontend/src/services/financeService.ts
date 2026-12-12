@@ -744,6 +744,23 @@ export async function deleteWorkTemplate(templateId: string): Promise<void> {
   await apiFetch(`/work-templates/${templateId}`, { method: 'DELETE' });
 }
 
+/** A company's papers, and which of its templates follow them. */
+export interface DocumentIdentity {
+  identity: import('@/modules/finance/types').CompanyIdentity | null;
+  /** Put together from the papers already on its templates, while nothing was saved. */
+  suggested: import('@/modules/finance/types').CompanyIdentity | null;
+  templates: Array<{ id: string; name: string; docType: import('@/modules/finance/types').TemplateDocumentType; followsIdentity: boolean }>;
+  canEdit: boolean;
+}
+
+export async function getDocumentIdentity(companyId: string): Promise<DocumentIdentity> {
+  return apiFetch<DocumentIdentity>(`/companies/${companyId}/document-identity`);
+}
+
+export async function saveDocumentIdentity(companyId: string, data: { identity: import('@/modules/finance/types').CompanyIdentity; follows?: string[] }): Promise<DocumentIdentity> {
+  return apiFetch<DocumentIdentity>(`/companies/${companyId}/document-identity`, { method: 'PUT', body: JSON.stringify(data) });
+}
+
 /** Another issuing company in the group, while nothing was made from the template. */
 export async function moveTemplateIssuer(templateId: string, companyId: string): Promise<InvoiceTemplate> {
   return mapInvoiceTemplate(await apiFetch<InvoiceTemplate>(`/invoice-templates/${templateId}/issuer`, { method: 'PUT', body: JSON.stringify({ companyId }) }));

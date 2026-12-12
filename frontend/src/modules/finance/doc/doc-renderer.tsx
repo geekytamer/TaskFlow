@@ -26,6 +26,7 @@ import type {
 import { resolveToken, resolveTokens, type DocDataContext, type DocExtras } from './tokens';
 import { RichNodeView } from './rich-text';
 import { BODY_KEY, withWrittenBody } from '@/modules/documents/written-body';
+import { stampSpot } from './free-stamp';
 import { applyLook, hasEdge } from './looks';
 import { applyWords, hasWord, localizeDocLabels } from './words';
 import { docStrings, isRtlLocale, localizeLabel, type DocStrings } from './strings';
@@ -66,17 +67,10 @@ interface DocRendererProps {
   fields?: Record<string, string>;
   /** Where the QR code points. Defaults to the public invoice page; an empty string hides the code. */
   publicUrl?: string;
-  /** Designer-only: make top-level blocks selectable and drag-reorderable on the canvas. */
-  editable?: boolean;
-  selectedId?: string | null;
-  onSelectBlock?: (id: string) => void;
-  onReorderBlock?: (draggedId: string, targetId: string, place: 'before' | 'after') => void;
   /** The language this one document prints in (a quotation's own); overrides the design's. */
   direction?: 'rtl' | 'ltr';
   /** Template editor only: write on the sheet. */
   editor?: SheetEditor;
-  /** Designer-only: show the labels exactly as typed, so editing them is not confusing. */
-  rawLabels?: boolean;
   /** Record data beyond the invoice shape (quote data), by token name. */
   extras?: DocExtras;
   /** Text written for this document, by slot. */
@@ -295,12 +289,7 @@ export function DocRenderer({
   template,
   publicUrl,
   fields,
-  editable,
-  selectedId,
-  onSelectBlock,
-  onReorderBlock,
   direction,
-  rawLabels,
   extras,
   content,
   editor,
@@ -311,11 +300,10 @@ export function DocRenderer({
     const plain = withWrittenBody(designDoc, writtenBody);
     const written = plain.look ? { ...plain, body: applyLook(plain) } : plain;
     const directed = direction ? { ...written, direction } : written;
-    if (rawLabels) return directed;
     const locale = directed.direction === 'rtl' ? 'ar' : directed.direction === 'ltr' ? 'en' : undefined;
     const body = localizeDocLabels(directed.body, docStrings(locale), template?.docType === 'quote');
     return { ...directed, body: applyWords(body, directed.words, isRtlLocale(locale) ? 'ar' : 'en') };
-  }, [designDoc, writtenBody, direction, rawLabels, template?.docType]);
+  }, [designDoc, writtenBody, direction, template?.docType]);
   // Only standard-rated lines carry VAT (the same rule the server totals and posts with).
   const vat = invoiceVat(countedLines(invoice.lineItems), invoice.taxRate || 0);
   const subtotal = vat.net;
@@ -448,7 +436,7 @@ export function DocRenderer({
         if (!src) return null;
         return (
           <div key={block.id} style={{ textAlign: swapAlign(block.style?.align, isRtl) ?? (isRtl ? 'right' : 'left'), ...base }}>
-            <img src={src} alt="" style={{ height: px(img.height ?? 56), width: img.fit === 'cover' ? '100%' : undefined, objectFit: img.fit ?? 'contain', display: 'inline-block', maxWidth: '100%' }} />
+            <img src={src} alt="" data-doc-stamp={img.binding === 'stamp' ? block.id : undefined} style={{ height: px(img.height ?? 56), width: img.fit === 'cover' ? '100%' : undefined, objectFit: img.fit ?? 'contain', display: 'inline-block', maxWidth: '100%' }} />
           </div>
         );
       }
@@ -509,13 +497,13 @@ export function DocRenderer({
       case 'payment':
         // A quotation is an offer, not a demand for money: no payment details
         // until it is accepted (the generated quote layouts leave it out too).
-        if (template?.docType === 'quote' && !editable) return null;
+        if (template?.docType === 'quote') return null;
         return <PaymentView key={block.id} block={block as PaymentBlock} theme={theme} template={template} style={base} s={s} words={editor ? words : undefined} />;
       case 'signature':
-        if ((block as SignatureBlock).who?.length) return <SignersView key={block.id} block={block as SignatureBlock} template={template} style={base} words={words} />;
-        return template?.stampUrl || template?.signatureUrl ? (
+        if ((block as SignatureBlock).who?.length) return <SignersView key={block.id} block={block as SignatureBlock} template={template} stampHere={!doc.stamp} style={base} words={words} />;
+        return (template?.stampUrl && !doc.stamp) || template?.signatureUrl ? (
           <div key={block.id} style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'flex-end', gap: 48, ...base }}>
-            {template?.stampUrl && <img src={template.stampUrl} alt="" style={{ height: 96, width: 96, objectFit: 'contain' }} />}
+            {template?.stampUrl && !doc.stamp && <img data-doc-stamp="" src={template.stampUrl} alt="" style={{ height: 96, width: 96, objectFit: 'contain' }} />}
             {template?.signatureUrl && (
               <div style={{ textAlign: 'center' }}>
                 <img src={template.signatureUrl} alt="" style={{ height: 64, objectFit: 'contain', margin: '0 auto' }} />
@@ -545,50 +533,25 @@ export function DocRenderer({
     }
   };
 
-  const renderTopLevelBlock = (
-    block: Block,
-    isEditable: boolean,
-    lineItemStart?: number,
-    lineItemEnd?: number,
-  ) => {
-    const node = renderBlock(block, lineItemStart, lineItemEnd, true);
-    if (editor) return editor.piece(block, node);
-    if (!isEditable) return node;
-
-    // Designer canvas: wrap each top-level block so it can be selected and
-    // dragged to reorder. The drop point (before/after) follows the cursor.
+  const stamp = template?.stampUrl ? stampSpot(doc) : undefined;
+  /** Nothing is drawn under this piece, so the paper has to leave room for a stamp hanging from it. */
+  const isLast = (block: Block) => doc.body.slice(doc.body.indexOf(block) + 1)
+    .every((b) => !isVisible(b, ctx, template) || (b.type === 'image' && (b.binding === 'footer' ? !template?.footerImageUrl : !b.binding && !b.src)));
+  const withStamp = (block: Block, node: React.ReactNode): React.ReactNode => {
+    if (!stamp || stamp.piece !== block.id) return node;
     return (
-      <div
-        key={block.id}
-        data-doc-block={block.id}
-        draggable
-        onClick={(e) => {
-          e.stopPropagation();
-          onSelectBlock?.(block.id);
-        }}
-        onDragStart={(e) => {
-          e.dataTransfer.setData('text/plain', block.id);
-          e.dataTransfer.effectAllowed = 'move';
-        }}
-        onDragOver={(e) => e.preventDefault()}
-        onDrop={(e) => {
-          e.preventDefault();
-          const draggedId = e.dataTransfer.getData('text/plain');
-          if (!draggedId || draggedId === block.id) return;
-          const rect = e.currentTarget.getBoundingClientRect();
-          const place = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
-          onReorderBlock?.(draggedId, block.id, place);
-        }}
-        style={{
-          outline: selectedId === block.id ? '2px solid #6366f1' : '1px dashed transparent',
-          outlineOffset: 2,
-          cursor: 'grab',
-          borderRadius: 4,
-        }}
-      >
+      <div key={block.id} style={{ position: 'relative', breakInside: 'avoid', ...(isLast(block) ? { minHeight: Math.max(0, stamp.y + stamp.w) } : {}) }}>
         {node}
+        <div data-doc-stamp="free" style={{ position: 'absolute', insetInlineStart: `${stamp.x}%`, top: stamp.y, width: stamp.w, height: stamp.w, zIndex: 2 }}>
+          <img src={template!.stampUrl!} alt="" style={{ display: 'block', width: '100%', height: '100%', maxWidth: 'none', objectFit: 'contain', mixBlendMode: 'multiply' }} />
+        </div>
       </div>
     );
+  };
+
+  const renderTopLevelBlock = (block: Block, lineItemStart?: number, lineItemEnd?: number) => {
+    const node = withStamp(block, renderBlock(block, lineItemStart, lineItemEnd, true));
+    return editor ? editor.piece(block, node) : node;
   };
 
   const renderWatermark = () => template?.watermarkEnabled && template?.watermarkText ? (
@@ -651,7 +614,7 @@ export function DocRenderer({
           (row) => row.getBoundingClientRect().height,
         ),
       }));
-      const scale = editable || editor ? 1 : fitToOnePage(blockMeasurements.map((m) => m.height), contentHeight);
+      const scale = editor ? 1 : fitToOnePage(blockMeasurements.map((m) => m.height), contentHeight);
       const scaled = scale === 1 ? blockMeasurements : blockMeasurements.map((m) => ({
         height: m.height * scale,
         rowHeights: m.rowHeights.map((h) => h * scale),
@@ -675,7 +638,7 @@ export function DocRenderer({
       observer.disconnect();
       measurement.querySelectorAll('img').forEach((image) => image.removeEventListener('load', schedulePagination));
     };
-  }, [client, company, doc.body, editable, sheetEditing, invoice, pageHeight, pagePadding, pageWidth, template]);
+  }, [client, company, doc.body, sheetEditing, invoice, pageHeight, pagePadding, pageWidth, template]);
   const fitStyle: React.CSSProperties | undefined = fitScale < 1 ? { zoom: fitScale } : undefined;
 
   return (
@@ -744,7 +707,6 @@ export function DocRenderer({
                 >
                   {renderTopLevelBlock(
                     entry.block,
-                    Boolean(editable),
                     entry.lineItemStart,
                     entry.lineItemEnd,
                   )}
@@ -781,7 +743,7 @@ export function DocRenderer({
             data-doc-measure-block={index}
             style={{ display: 'flow-root' }}
           >
-            {renderBlock(block)}
+            {withStamp(block, renderBlock(block))}
           </div>
         ))}
       </div>
@@ -799,7 +761,7 @@ export function DocRenderer({
         {renderWatermark()}
         <div className="doc-render-content">
           <div style={fitStyle}>
-            {doc.body.map((block) => renderTopLevelBlock(block, false))}
+            {doc.body.map((block) => renderTopLevelBlock(block))}
           </div>
         </div>
       </div>}
@@ -986,7 +948,7 @@ function PaymentView({ block, theme, template, style, s, words }: { block: Payme
 }
 
 /** A name over a line for each person who signs; the company's own signature and stamp go on the first. */
-function SignersView({ block, template, style, words }: { block: SignatureBlock; template?: InvoiceTemplate; style: React.CSSProperties; words: (path: string, value: string) => React.ReactNode }) {
+function SignersView({ block, template, stampHere, style, words }: { block: SignatureBlock; template?: InvoiceTemplate; stampHere: boolean; style: React.CSSProperties; words: (path: string, value: string) => React.ReactNode }) {
   // One signer may take part of the line, at its start, middle or end; with more they share all of it.
   const { width, ...rest } = style;
   const place: React.CSSProperties = block.who!.length > 1 || !width ? {}
@@ -998,7 +960,7 @@ function SignersView({ block, template, style, words }: { block: SignatureBlock;
           <div style={{ color: '#475569' }}>{words(`who.${i}`, who)}</div>
           <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: 12, height: i === 0 && template?.stampUrl ? 96 : 64, borderBottom: '1px solid #94a3b8' }}>
             {i === 0 && template?.signatureUrl ? <img src={template.signatureUrl} alt="" style={{ height: 56, maxWidth: '55%', objectFit: 'contain' }} /> : <span />}
-            {i === 0 && template?.stampUrl && <img src={template.stampUrl} alt="" style={{ height: 88, maxWidth: '45%', objectFit: 'contain' }} />}
+            {i === 0 && stampHere && template?.stampUrl && <img data-doc-stamp="" src={template.stampUrl} alt="" style={{ height: 88, maxWidth: '45%', objectFit: 'contain' }} />}
           </div>
         </div>
       ))}

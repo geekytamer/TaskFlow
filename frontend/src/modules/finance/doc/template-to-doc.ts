@@ -58,7 +58,7 @@ export function templateToDoc(template?: InvoiceTemplate): InvoiceDoc {
 
     return {
       version: 1,
-      page: { size: 'A4', orientation: 'portrait', margin: { top: 20, right: 20, bottom: 20, left: 20 } },
+      page: { size: 'A4', orientation: 'portrait', margin: template?.pageSpace ?? { top: 20, right: 20, bottom: 20, left: 20 } },
       theme: { fontFamily: 'inherit', primaryColor: primary, accentColor: accent, textColor: '#0f172a' },
       body: genericBody,
     };
@@ -209,7 +209,7 @@ export function templateToDoc(template?: InvoiceTemplate): InvoiceDoc {
 
   return {
     version: 1,
-    page: { size: 'A4', orientation: 'portrait', margin: { top: 10, right: 10, bottom: 10, left: 10 } },
+    page: { size: 'A4', orientation: 'portrait', margin: template?.pageSpace ?? { top: 10, right: 10, bottom: 10, left: 10 } },
     theme: { fontFamily: 'inherit', primaryColor: primary, accentColor: accent, textColor: '#0f172a' },
     body,
   };

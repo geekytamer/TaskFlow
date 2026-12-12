@@ -260,17 +260,13 @@ test("a quote design's typed labels read as a quote, in the quote's language", a
   assert.match(arabic, /INCLUDES INSTALLMENTS VIA PEAK FLEXI/);
 });
 
-test('an invoice design keeps invoice wording, and the designer shows labels as typed', async () => {
+test('an invoice design keeps invoice wording', async () => {
   const { DocRenderer } = await import('./doc-renderer');
   const invoice = renderToStaticMarkup(
     <DocRenderer doc={peakQuoteDoc as never} invoice={peakQuote as never} template={{ id: 't', docType: 'invoice' } as never} direction="ltr" />,
   );
   assert.match(invoice, /Bill To/);
   assert.match(invoice, /Due date/);
-  const designer = renderToStaticMarkup(
-    <DocRenderer doc={peakQuoteDoc as never} invoice={peakQuote as never} template={{ id: 't', docType: 'quote' } as never} direction="rtl" rawLabels />,
-  );
-  assert.match(designer, /Bill To/);
 });
 
 test('a document a little over one page is shrunk to fit; a long one is not', async () => {

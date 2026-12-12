@@ -14,20 +14,22 @@ import { cn } from '@/lib/utils';
 import type { Company } from '@/modules/companies/types';
 import { newFieldToken } from '@/modules/documents/written-body';
 import type { InvoiceTemplateInput } from '@/services/financeService';
-import type { InvoiceTemplate, TemplateDocumentType } from '../types';
+import type { CompanyIdentity, InvoiceTemplate, TemplateDocumentType } from '../types';
 import { DocRenderer, type SheetEditor } from '../doc/doc-renderer';
 import { addPiece, findBlock, makePiece, nudge, patchBlock, pieceIndex, placePiece, recolour, removeBlock, type PieceKind } from '../doc/edit-doc';
+import { freeStamp, holdsStamp, placeStamp, resizeStamp, settleStamp, stampSpot } from '../doc/free-stamp';
+import { withIdentity } from '../doc/identity';
 import { chooseLook } from '../doc/looks';
 import { sampleDocument } from '../doc/sample-document';
 import { docStrings, localizeLabel } from '../doc/strings';
 import { templateFields, tokenName } from '../doc/tokens';
-import type { Block, DocLanguage, InvoiceDoc } from '../doc/types';
+import type { Block, DocLanguage, FreeStamp, InvoiceDoc } from '../doc/types';
 import { sheetWidthPx, useSheetZoom } from '../doc/use-sheet-zoom';
 import { isWrittenKind } from '../doc/written-kinds';
 import { applyWords, getText, hasWord, textPaths, writeText } from '../doc/words';
 import { letterheadRoom, readSheetPicture, readTemplateAsset, type TemplateAsset } from './template-assets';
 import { AddPanel, LookPanel, PaperPanel } from './template-editor-panel';
-import { SheetToolbar } from './template-editor-toolbar';
+import { SheetToolbar, StampToolbar } from './template-editor-toolbar';
 import { SHEET_TEXT_CSS, SheetNames, SheetText, SheetWriting, type Caret } from './sheet-text';
 import { TemplateSheetPreview } from './template-sheet-preview';
 
@@ -75,6 +77,12 @@ const SHEET_CSS = `
 .sheet-grip:focus-visible { opacity: 1; outline: 2px solid #c8963e; }
 @media (hover: hover) { [data-piece]:hover > .sheet-grip { opacity: 1; background: #e2e8f0; } }
 .sheet-empty { display: block; width: 100%; min-height: 56px; padding: 10px; border: 1px dashed #94a3b8; border-radius: 6px; color: #64748b; font-size: 13px; text-align: center; }
+[data-sheet] [data-doc-stamp] { cursor: grab; touch-action: none; user-select: none; -webkit-user-drag: none; }
+[data-sheet] [data-doc-stamp] img { -webkit-user-drag: none; }
+@media (hover: hover) { [data-sheet] [data-doc-stamp]:hover { outline: 1px dashed #c8963e; outline-offset: 2px; } }
+[data-sheet][data-held] [data-doc-stamp] { cursor: grabbing; }
+[data-sheet][data-stamp-on] [data-doc-stamp="free"] { outline: 2px solid #c8963e; outline-offset: 2px; }
+[data-sheet][data-stamp-on] [data-doc-stamp="free"]::after { content: ''; position: absolute; right: -10px; bottom: -10px; width: 18px; height: 18px; border: 2px solid #fff; border-radius: 50%; background: #c8963e; cursor: nwse-resize; }
 .sheet-page-break { border-top: 2px dashed #94a3b8; padding: 4px; color: #64748b; font-size: 12px; text-align: center; cursor: pointer; }
 `;
 
@@ -91,6 +99,9 @@ export interface TemplateEditorProps {
   isNew: boolean;
   /** The issuing company, for a group. */
   header?: React.ReactNode;
+  /** The issuing company's papers kept once; null while it has none. */
+  identity?: CompanyIdentity | null;
+  onIdentity?: () => void;
   onSave: (draft: TemplateDraft) => void;
   onClose: () => void;
 }
@@ -99,7 +110,7 @@ export interface TemplateEditorProps {
  * The template is written on the sheet itself: press any words and type there,
  * add data by name, drag a piece, try a look. What prints is the same sheet.
  */
-export function TemplateEditor({ start, docType, company, currency, saving, isNew, header, onSave, onClose }: TemplateEditorProps) {
+export function TemplateEditor({ start, docType, company, currency, saving, isNew, header, identity, onIdentity, onSave, onClose }: TemplateEditorProps) {
   const { language } = useI18n();
   const ar = language === 'ar';
   const tr = (en: string, arabic: string) => (ar ? arabic : en);
@@ -108,7 +119,14 @@ export function TemplateEditor({ start, docType, company, currency, saving, isNe
   const phone = useIsMobile();
 
   const { draft, canUndo, canRedo, change, undo, redo } = useDraft(start);
-  const { form, doc } = draft;
+  const follows = Boolean(identity && draft.form.followsIdentity);
+  // A template that follows the identity is drawn with it; papers of its own stay in the draft, as they were.
+  const shown = React.useMemo((): TemplateDraft => {
+    if (!follows || !identity) return draft;
+    const { doc: drawn, ...rest } = withIdentity({ ...draft.form, doc: draft.doc } as Partial<InvoiceTemplate>, identity);
+    return { form: rest as InvoiceTemplateInput, doc: drawn! };
+  }, [draft, follows, identity]);
+  const { form, doc } = shown;
   const changeDoc = React.useCallback((edit: (doc: InvoiceDoc) => InvoiceDoc, tag?: string) => change((d) => {
     const next = edit(d.doc);
     return next === d.doc ? d : { ...d, doc: next };
@@ -131,6 +149,12 @@ export function TemplateEditor({ start, docType, company, currency, saving, isNe
   const [reading, setReading] = React.useState<TemplateAsset | null>(null);
   const [drop, setDrop] = React.useState<{ id: string; top: number; left: number; width: number } | null>(null);
 
+  /** The stamp, while it is dragged; the design takes it when it is let go. */
+  const [held, setHeld] = React.useState<{ stamp: FreeStamp; from?: string } | null>(null);
+  const [stampOn, setStampOn] = React.useState(false);
+  /** Letting go of the stamp is not a press on what is under it. */
+  const moved = React.useRef(false);
+
   const caret = React.useRef<Caret>({});
   const written = React.useRef<InvoiceDoc>(doc);
   const editor = React.useRef<Editor | null>(null);
@@ -152,10 +176,13 @@ export function TemplateEditor({ start, docType, company, currency, saving, isNe
     return tokenName(token, docType, language, doc.fieldLabels);
   }, [docType, language, doc.fieldLabels, company]);
 
-  const pick = React.useCallback((id: string | null) => { setWriting(null); setSelected(id); }, []);
+  const pick = React.useCallback((id: string | null) => { setWriting(null); setSelected(id); setStampOn(false); }, []);
+  const pickStamp = () => { setWriting(null); setSelected(null); setStampOn(true); };
+  const stampPicked = stampOn && Boolean(form.stampUrl) && Boolean(stampSpot(doc));
   const write = React.useCallback((id: string, path: string, from: Caret = {}) => {
     caret.current = from;
     setSelected(id);
+    setStampOn(false);
     setWriting({ id, path });
     setReread((n) => n + 1);
   }, []);
@@ -174,7 +201,7 @@ export function TemplateEditor({ start, docType, company, currency, saving, isNe
     caret.current = {};
   };
   /** An older design without a language takes the one it was written in. */
-  const ready = (): TemplateDraft => (byHand && !doc.direction ? { ...draft, doc: { ...doc, direction: sheet === 'ar' ? 'rtl' : 'ltr' } } : draft);
+  const ready = (): TemplateDraft => (byHand && !doc.direction ? { ...shown, doc: { ...doc, direction: sheet === 'ar' ? 'rtl' : 'ltr' } } : shown);
 
   // A piece taken away (or undone) is no longer selected.
   React.useEffect(() => {
@@ -230,7 +257,12 @@ export function TemplateEditor({ start, docType, company, currency, saving, isNe
       setReading(null);
     }
   };
-  const choosePicture = (of: Block) => { pictureFor.current = of.id; picture.current?.click(); };
+  const choosePicture = (of: Block) => {
+    // The company's own pictures are changed in its identity, for every template that uses it.
+    if (follows && of.type === 'image' && ['logo', 'stamp', 'signature'].includes(of.binding ?? '')) { onIdentity?.(); return; }
+    pictureFor.current = of.id;
+    picture.current?.click();
+  };
   const placePicture = async (file: File) => {
     const of = findBlock(doc.body, pictureFor.current);
     if (of?.type !== 'image') return;
@@ -261,7 +293,8 @@ export function TemplateEditor({ start, docType, company, currency, saving, isNe
   };
   const add = (kind: PieceKind) => {
     const piece = makePiece(kind, docType);
-    changeDoc((d) => addPiece(d, piece, selected));
+    // A stamp piece has a place of its own: the one put by hand goes back to it.
+    changeDoc((d) => addPiece(kind === 'stamp' ? { ...d, stamp: undefined } : d, piece, selected));
     setOpen(false);
     const path = textPaths(piece)[0];
     if (path && kind !== 'totals' && kind !== 'lineItems' && kind !== 'payment' && kind !== 'qr' && kind !== 'notes' && kind !== 'supply') write(piece.id, kind === 'intro' || kind === 'terms' ? 'fallback' : kind === 'details' ? 'fields.0.label' : path);
@@ -283,6 +316,7 @@ export function TemplateEditor({ start, docType, company, currency, saving, isNe
       if (b.binding === 'header' || b.binding === 'footer') return null;
       return b.binding === 'stamp' ? tr('The stamp: press to upload it', 'الختم: اضغط لترفعه') : b.binding === 'signature' ? tr('The signature: press to upload it', 'التوقيع: اضغط لترفعه') : tr('A picture: press to upload it', 'صورة: اضغط لترفعها');
     }
+    if (b.type === 'signature' && doc.stamp && form.stampUrl) return tr('The signature: press to upload it', 'التوقيع: اضغط لترفعه');
     if (b.type === 'signature') return tr('Stamp and signature: press to upload them', 'الختم والتوقيع: اضغط لترفعهما');
     if (b.type === 'pageBreak') return null;
     return null;
@@ -341,6 +375,8 @@ export function TemplateEditor({ start, docType, company, currency, saving, isNe
   // ─── Pressing the sheet ───────────────────────────────────────────────────
   const press = (event: React.MouseEvent) => {
     const target = event.target as HTMLElement;
+    if (moved.current) { moved.current = false; return; }
+    if (target.closest('[data-doc-stamp="free"]')) { pickStamp(); return; }
     if (target.closest('.sheet-writing') || target.closest('[data-grip]')) return;
     const up = target.closest<HTMLElement>('[data-upload]');
     if (up) {
@@ -397,6 +433,15 @@ export function TemplateEditor({ start, docType, company, currency, saving, isNe
       return;
     }
     const onSheet = loose || Boolean(frame.current?.contains(target));
+    if (stampPicked && onSheet && !typing && event.key.startsWith('Arrow')) {
+      event.preventDefault();
+      const by = event.shiftKey ? 10 : 1;
+      const across = stampAcross();
+      const side = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0;
+      const down = event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0;
+      changeStamp((s) => ({ ...s, x: Number((s.x + ((sheet === 'ar' ? -side : side) * by * 100) / across).toFixed(2)), y: s.y + down * by }));
+      return;
+    }
     if (event.key === 'Escape' && onSheet) pick(writing ? writing.id : null);
     if ((event.key === 'Delete' || event.key === 'Backspace') && selected && onSheet && !typing && !writing) {
       event.preventDefault();
@@ -412,8 +457,76 @@ export function TemplateEditor({ start, docType, company, currency, saving, isNe
     return () => window.removeEventListener('keydown', listen, true);
   }, []);
 
+  // ─── The stamp, put anywhere ──────────────────────────────────────────────
+  /** The width of the text, in the sheet's own pixels. */
+  const stampAcross = () => (frame.current?.querySelector('[data-doc-stamp="free"]')?.parentElement?.getBoundingClientRect().width ?? 0) / zoom || 600;
+  const changeStamp = (next: (stamp: FreeStamp) => FreeStamp) => changeDoc((d) => {
+    const now = stampSpot(d);
+    return now ? { ...d, stamp: next(now) } : d;
+  }, 'stamp');
+  const dragStamp = (event: React.PointerEvent, at: HTMLElement) => {
+    const box = frame.current;
+    if (!box || event.button) return;
+    event.preventDefault();
+    moved.current = false;
+    const { pointerId } = event;
+    const r = at.getBoundingClientRect();
+    const kind = at.dataset.docStamp;
+    const from = kind && kind !== 'free' ? kind : undefined;
+    const began = { x: event.clientX, y: event.clientY };
+    const middle = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    const size = Math.max(r.width, r.height) / zoom;
+    const growing = stampPicked && kind === 'free' && event.clientX > r.right - 12 && event.clientY > r.bottom - 12;
+    let now: FreeStamp | undefined;
+    const move = (e: PointerEvent) => {
+      if (e.pointerId !== pointerId) return;
+      if (!now && Math.hypot(e.clientX - began.x, e.clientY - began.y) < 4) return;
+      if (growing) {
+        const spot = stampSpot(doc)!;
+        const by = Math.max(e.clientX - began.x, e.clientY - began.y) / zoom;
+        const grown = resizeStamp(spot, Math.round(by), stampAcross());
+        // The corner follows the pointer, so the opposite one stays.
+        now = sheet === 'ar' ? { ...grown, x: Number((spot.x - ((grown.w - spot.w) / stampAcross()) * 100).toFixed(2)), y: spot.y } : { ...grown, x: spot.x, y: spot.y };
+      } else {
+        const pieces = [...box.querySelectorAll<HTMLElement>('[data-piece]')]
+          .filter((el) => { const b = doc.body.find((x) => x.id === el.dataset.piece); return b && b.id !== from && holdsStamp(b) && el.offsetHeight > 0; })
+          .map((el) => ({ id: el.dataset.piece!, box: el.getBoundingClientRect() }));
+        now = placeStamp({ x: middle.x + e.clientX - began.x, y: middle.y + e.clientY - began.y }, size, pieces, zoom, sheet === 'ar') ?? now;
+        const edge = box.getBoundingClientRect();
+        const scroll = e.clientY > edge.bottom - 48 ? 14 : e.clientY < edge.top + 48 ? -14 : 0;
+        if (scroll) { const before = box.scrollTop; box.scrollBy(0, scroll); began.y -= box.scrollTop - before; middle.y -= box.scrollTop - before; }
+      }
+      if (now) setHeld({ stamp: now, from });
+    };
+    const stop = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', done);
+      window.removeEventListener('pointercancel', cancel);
+      window.removeEventListener('keydown', escape, true);
+      setHeld(null);
+    };
+    const done = (e: PointerEvent) => {
+      if (e.pointerId !== pointerId) return;
+      stop();
+      if (!now) return;
+      const stamp = now;
+      changeDoc((d) => freeStamp(d, stamp, from));
+      pickStamp();
+      moved.current = true;
+      window.setTimeout(() => { moved.current = false; }, 50);
+    };
+    const cancel = (e: PointerEvent) => { if (e.pointerId === pointerId) stop(); };
+    const escape = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); stop(); } };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', done);
+    window.addEventListener('pointercancel', cancel);
+    window.addEventListener('keydown', escape, true);
+  };
+
   // ─── Dragging a piece ─────────────────────────────────────────────────────
   const drag = (event: React.PointerEvent) => {
+    const stamp = (event.target as HTMLElement).closest<HTMLElement>('[data-doc-stamp]');
+    if (stamp) { dragStamp(event, stamp); return; }
     const grip = (event.target as HTMLElement).closest<HTMLElement>('[data-grip]');
     const box = frame.current;
     if (!grip || !box || event.button) return;
@@ -462,7 +575,7 @@ export function TemplateEditor({ start, docType, company, currency, saving, isNe
     const bar = tools.current;
     const box = frame.current;
     if (!bar || !box) return;
-    const part = box.querySelector<HTMLElement>('[data-part][data-selected]');
+    const part = box.querySelector<HTMLElement>(stampPicked ? '[data-doc-stamp="free"]' : '[data-part][data-selected]');
     if (!part) { bar.style.visibility = 'hidden'; return; }
     const edge = box.getBoundingClientRect();
     const r = part.getBoundingClientRect();
@@ -473,7 +586,7 @@ export function TemplateEditor({ start, docType, company, currency, saving, isNe
     const side = ar ? r.right - edge.left - bar.offsetWidth : r.left - edge.left;
     bar.style.visibility = r.bottom < edge.top || r.top > edge.bottom ? 'hidden' : 'visible';
     bar.style.transform = `translate(${Math.max(6, Math.min(edge.width - bar.offsetWidth - 6, side))}px, ${top}px)`;
-  }, [ar, frame]);
+  }, [ar, frame, stampPicked]);
   React.useLayoutEffect(() => {
     place();
     const later = window.requestAnimationFrame(place);
@@ -484,7 +597,14 @@ export function TemplateEditor({ start, docType, company, currency, saving, isNe
     return () => window.removeEventListener('resize', place);
   }, [place]);
 
-  const toolbar = block && !preview && !drop && (
+  const toolbar = stampPicked && !preview && !held ? (
+    <StampToolbar
+      ar={ar}
+      onSize={(by) => changeStamp((s) => resizeStamp(s, by, stampAcross()))}
+      onSettle={() => { changeDoc((d) => settleStamp(d, docType)); pick(null); }}
+      onPicture={follows && onIdentity ? onIdentity : () => { setTab('paper'); setOpen(true); }}
+    />
+  ) : block && !preview && !drop && !held && (
     <SheetToolbar
       key={block.id}
       doc={doc}
@@ -550,6 +670,7 @@ export function TemplateEditor({ start, docType, company, currency, saving, isNe
                 <LookPanel
                   doc={doc}
                   drawn={!start.doc.look}
+                  onIdentity={follows ? onIdentity : undefined}
                   onLook={(look) => changeDoc((d) => chooseLook(d, look))}
                   onColour={(colour) => change((d) => {
                     const doc = recolour(d.doc, 'primaryColor', colour);
@@ -568,6 +689,13 @@ export function TemplateEditor({ start, docType, company, currency, saving, isNe
                   docType={docType}
                   reading={reading}
                   header={header}
+                  identity={onIdentity && {
+                    exists: Boolean(identity),
+                    follows,
+                    onEdit: onIdentity,
+                    // Turned off, the template keeps what it shows now as papers of its own.
+                    onFollow: (on) => change((d) => (on ? { ...d, form: { ...d.form, followsIdentity: true } } : { form: { ...form, followsIdentity: false }, doc })),
+                  }}
                   onForm={changeForm}
                   onNoLetterhead={() => change((d) => ({
                     form: { ...d.form, letterheadImageUrl: '', letterheadPdfUrl: '' },
@@ -581,15 +709,15 @@ export function TemplateEditor({ start, docType, company, currency, saving, isNe
             </div>
           </aside>
           <div className="relative min-h-0 min-w-0 flex-1">
-            <div ref={frame} className="h-full overflow-auto bg-muted/40 px-3 pb-24 pt-3" onScroll={place} onClick={press} onPointerDown={drag}>
+            <div ref={frame} className="h-full overflow-auto bg-muted/40 px-3 pb-24 pt-3" onScroll={place} onClick={press} onPointerDown={drag} onDragStart={(event) => event.preventDefault()}>
               <div className="mb-3 flex items-center justify-center gap-2 text-center text-[13px] text-muted-foreground">
                 <span>{tr('Press any words on the sheet and write in their place', 'اضغط على أي كلام في الورقة واكتب مكانه')}</span>
                 {phone && <button type="button" className="inline-flex h-8 items-center gap-1 rounded-md border bg-background px-2 text-xs" onClick={(event) => { event.stopPropagation(); setNear((v) => !v); }}>{near ? <ZoomOut className="h-3.5 w-3.5" /> : <ZoomIn className="h-3.5 w-3.5" />}{near ? tr('Whole sheet', 'الورقة كاملة') : tr('Closer', 'أقرب')}</button>}
               </div>
               <SheetNames.Provider value={nameOf}>
-                <div dir={sheet === 'ar' ? 'rtl' : 'ltr'} style={{ zoom, width, marginInline: 'auto' }} data-sheet>
+                <div dir={sheet === 'ar' ? 'rtl' : 'ltr'} style={{ zoom, width, marginInline: 'auto' }} data-sheet data-held={held ? '' : undefined} data-stamp-on={stampPicked ? '' : undefined}>
                   <DocRenderer
-                    doc={doc}
+                    doc={held ? freeStamp(doc, held.stamp, held.from) : doc}
                     editor={sheetEditor}
                     direction={sheet === 'ar' ? 'rtl' : 'ltr'}
                     publicUrl="https://example.com"
