@@ -401,6 +401,7 @@ const userIdFromBody = (value: unknown): string | undefined => {
 
 const recordEntityTypes = [
   ...activityEntityTypes,
+  'expense',
   'company',
   'ledger_account',
   'journal_entry',

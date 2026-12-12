@@ -196,3 +196,17 @@ test('an expense keeps the three decimals of the rial, two of the dollar', (t) =
     assert.equal(debit(), edited);
   }
 });
+
+test('an expense keeps its receipt, and the library lists it with the bills', async (t) => {
+  const { store, app, admin, employee, companyId } = setup(t);
+  const e = store.createExpense({ companyId, category: 'Fuel', vendor: 'Sohar Station', amount: 10.5 });
+  const as = (user, req) => req.set('authorization', `Bearer ${store.issueToken(user.id)}`);
+  const url = `/companies/${companyId}/records/expense/${e.id}/attachments`;
+  const body = { fileName: 'receipt.jpg', mimeType: 'image/jpeg', contentBase64: JPG.toString('base64') };
+  assert.equal((await as(employee, request(app).post(url)).send(body)).status, 403);
+  const saved = await as(admin, request(app).post(url)).send(body);
+  assert.equal(saved.status, 201, JSON.stringify(saved.body));
+  assert.equal((await as(admin, request(app).get(url))).body.length, 1);
+  const item = (await as(admin, request(app).get(`/companies/${companyId}/library`))).body.items.find((i) => i.id === saved.body.id);
+  assert.equal(item?.sectionId, 'invoices');
+});

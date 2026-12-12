@@ -1353,6 +1353,13 @@ export async function getExpenses(companyId: string): Promise<Expense[]> {
   return rows.map(mapExpense);
 }
 
+/** Reads a supplier bill or receipt; saves nothing. */
+export const readSupplierPaper = (kind: 'vendor_bill' | 'expense', companyId: string, contentBase64: string) =>
+  apiFetch<import('@/modules/finance/lib/paper-form').Paper>(`/companies/${companyId}/${kind === 'expense' ? 'expenses' : 'finance/vendor-bills'}/read-paper`, {
+    method: 'POST',
+    body: JSON.stringify({ contentBase64 }),
+  });
+
 export async function createExpense(companyId: string, data: CreateExpenseInput): Promise<Expense> {
   const created = await apiFetch<Expense>(`/companies/${companyId}/expenses`, {
     method: 'POST',

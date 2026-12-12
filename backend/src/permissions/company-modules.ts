@@ -134,5 +134,5 @@ export const RECORD_ENTITY_MODULES: Readonly<Record<string, string>> = {
   client: 'contacts', supplier: 'contacts', contact: 'contacts',
   opportunity: 'crm', campaign: 'campaigns', commission: 'commissions',
   employee: 'hr', payroll_run: 'payroll', document: 'documents',
-  ledger_account: 'finance', journal_entry: 'finance',
+  ledger_account: 'finance', journal_entry: 'finance', expense: 'finance',
 };

@@ -2096,6 +2096,7 @@ export type NotificationPrefs = Record<NotificationCategory, NotificationChannel
 
 export type RecordEntityType =
   | ActivityEvent['entityType']
+  | 'expense'
   | 'company'
   | 'ledger_account'
   | 'journal_entry'
