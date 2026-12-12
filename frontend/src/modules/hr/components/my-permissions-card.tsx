@@ -80,7 +80,12 @@ export function MyPermissionsCard({ onChanged }: { onChanged?: () => void }) {
               <ul className="divide-y rounded-md border text-sm">
                 {r.permissions.slice(0, 8).map((p) => (
                   <li key={p.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
-                    <span className="tabular-nums">{p.date} · {kindText(p.kind, p.time)}</span>
+                    <span className="min-w-0">
+                      <span className="tabular-nums">{p.date} · {kindText(p.kind, p.time)}</span>
+                      {p.reviewNote && p.status === 'Rejected' && (
+                        <span className="block whitespace-pre-wrap break-words text-xs text-destructive" dir="auto">{tr('Why rejected: ', 'سبب الرفض: ')}{p.reviewNote}</span>
+                      )}
+                    </span>
                     <span className="flex items-center gap-2">
                       <Badge variant={p.status === 'Approved' ? 'default' : 'outline'}>{tr(...PERMISSION_STATUS[p.status])}</Badge>
                       {p.status === 'Pending' && <Button size="sm" variant="ghost" className="h-7" onClick={() => cancel(p.id)}>{tr('Cancel', 'إلغاء')}</Button>}

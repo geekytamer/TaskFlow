@@ -6404,6 +6404,16 @@ export class DataStore {
           if (changed) this.db.prepare('UPDATE authz_version SET version = version + 1 WHERE id = 1').run();
         },
       },
+      {
+        // Owner 2026-12-12: a step whose people may decide the whole request alone (HR on leave).
+        id: '194_approval_alone',
+        run: () => {
+          for (const table of ['approval_rules', 'approval_steps']) {
+            const cols = (this.db.prepare(`PRAGMA table_info(${table})`).all() as any[]).map((c) => c.name);
+            if (!cols.includes('alone')) this.db.exec(`ALTER TABLE ${table} ADD COLUMN alone INTEGER NOT NULL DEFAULT 0;`);
+          }
+        },
+      },
     ];
 
     migrations.forEach((migration) => {

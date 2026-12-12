@@ -68,11 +68,18 @@ export interface ApprovalRule {
   alsoBelow: boolean;
   /** Besides the amount band, every condition must hold for the step to apply. */
   conditions: StepCondition[];
+  /**
+   * Whoever decides this step may also decide the whole request on their own,
+   * before the earlier steps (owner 2026-12-12: HR may approve leave alone).
+   */
+  alone: boolean;
 }
 export type StepStatus = 'pending' | 'approved' | 'rejected';
 export interface ApprovalStep {
   docType: ApprovalDocType; docId: string; level: number; minAmount: number; approverRole: ApproverRole;
   approvers: Approver[]; need: Need;
+  /** Its people may decide the whole request alone, before the earlier steps. */
+  alone: boolean;
   /** Whose people decide this step: the document's company, or the group whose sign-off it is. */
   ownerCompanyId: string;
   status: StepStatus; decidedByUserId: string | null; decidedByName: string | null; decidedAt: string | null; note: string | null;
@@ -131,12 +138,12 @@ export function rolesActingAs(companyRole: string | undefined): ApproverRole[] {
 }
 
 /** The steps a document of this amount needs, in order. */
-export type ApprovalLevel = { minAmount: number; approverRole: ApproverRole; approvers: Approver[]; need: Need; ownerCompanyId?: string; alsoBelow?: boolean };
+export type ApprovalLevel = { minAmount: number; approverRole: ApproverRole; approvers: Approver[]; need: Need; ownerCompanyId?: string; alsoBelow?: boolean; alone?: boolean };
 export function levelsFor(rules: ApprovalRule[], amount: number, facts: ApprovalFacts = {}): ApprovalLevel[] {
   return [...rules]
     .sort((a, b) => a.position - b.position || a.minAmount - b.minAmount)
     .filter((r) => amount >= r.minAmount && (r.maxAmount === null || amount <= r.maxAmount) && conditionsHold(r.conditions ?? [], facts))
-    .map((r) => ({ minAmount: r.minAmount, approverRole: r.approverRole, approvers: r.approvers, need: r.need, alsoBelow: r.alsoBelow }));
+    .map((r) => ({ minAmount: r.minAmount, approverRole: r.approverRole, approvers: r.approvers, need: r.need, alsoBelow: r.alsoBelow, alone: Boolean(r.alone) }));
 }
 
 export function outcomeOf(steps: ApprovalStep[]): ApprovalOutcome {
@@ -148,7 +155,7 @@ export function outcomeOf(steps: ApprovalStep[]): ApprovalOutcome {
 /** A stored step as the engine reads it (approvers parsed, the old single-role column understood). */
 function stepFromRow(r: Record<string, any>): ApprovalStep {
   const approvers = legacyApprovers(r as { approvers?: string; approverRole: string });
-  return { ...(r as ApprovalStep), approvers, need: r.need === 'all' ? 'all' : 'any', approverRole: firstRole(approvers), ownerCompanyId: r.ownerCompanyId ?? r.companyId };
+  return { ...(r as ApprovalStep), approvers, need: r.need === 'all' ? 'all' : 'any', approverRole: firstRole(approvers), ownerCompanyId: r.ownerCompanyId ?? r.companyId, alone: Boolean(r.alone) };
 }
 
 export class ApprovalStore {
@@ -173,7 +180,7 @@ export class ApprovalStore {
         id: r.id, companyId: r.companyId, docType: r.docType, minAmount: Number(r.minAmount) || 0,
         maxAmount: r.maxAmount === null || r.maxAmount === undefined ? null : Number(r.maxAmount),
         approverRole: firstRole(approvers), approvers, need: r.need === 'all' ? 'all' : 'any', position: Number(r.position) || 0,
-        alsoBelow: Boolean(r.alsoBelow), conditions: parse<StepCondition[]>(r.conditions, []),
+        alsoBelow: Boolean(r.alsoBelow), conditions: parse<StepCondition[]>(r.conditions, []), alone: Boolean(r.alone),
       };
     });
   }
@@ -194,7 +201,7 @@ export class ApprovalStore {
 
   /** Replaces a document type's policy. No steps: the company has none (and uses its group's, if any). */
   setPolicy(companyId: string, docType: ApprovalDocType, input: {
-    steps: Array<{ approvers: Approver[]; need: Need; minAmount?: number | null; maxAmount?: number | null; alsoBelow?: boolean; conditions?: StepCondition[] }>;
+    steps: Array<{ approvers: Approver[]; need: Need; minAmount?: number | null; maxAmount?: number | null; alsoBelow?: boolean; conditions?: StepCondition[]; alone?: boolean }>;
     allowSelf?: boolean; reminderHours?: number; escalateHours?: number;
   }): void {
     this.db.transaction(() => {
@@ -202,11 +209,11 @@ export class ApprovalStore {
       this.db.prepare('DELETE FROM approval_policies WHERE companyId = ? AND docType = ?').run(companyId, docType);
       if (!input.steps.length) return;
       const insert = this.db.prepare(
-        'INSERT INTO approval_rules (id, companyId, docType, minAmount, maxAmount, approverRole, approvers, need, position, alsoBelow, conditions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO approval_rules (id, companyId, docType, minAmount, maxAmount, approverRole, approvers, need, position, alsoBelow, conditions, alone) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       );
       input.steps.forEach((s, i) => insert.run(
         uuid(), companyId, docType, s.minAmount ?? 0, s.maxAmount ?? null, firstRole(s.approvers), JSON.stringify(s.approvers), s.need, i, s.alsoBelow ? 1 : 0,
-        s.conditions?.length ? JSON.stringify(s.conditions) : null,
+        s.conditions?.length ? JSON.stringify(s.conditions) : null, s.alone ? 1 : 0,
       ));
       this.db.prepare('INSERT INTO approval_policies (companyId, docType, allowSelf, reminderHours, escalateHours) VALUES (?, ?, ?, ?, ?)')
         .run(companyId, docType, input.allowSelf ? 1 : 0, input.reminderHours ?? 24, input.escalateHours ?? 72);
@@ -306,7 +313,7 @@ export class ApprovalStore {
    */
   start(
     companyId: string, docType: ApprovalDocType, docId: string,
-    levels: Array<{ minAmount: number; approverRole: ApproverRole; approvers?: Approver[]; need?: Need; ownerCompanyId?: string; note?: string }>,
+    levels: Array<{ minAmount: number; approverRole: ApproverRole; approvers?: Approver[]; need?: Need; ownerCompanyId?: string; note?: string; alone?: boolean }>,
     requesterId: string | null = null, policyCompanyId: string | null = null,
     /** A fixed manager for this request ('' for none); leave it out to use the requester's. */
     managerUserId?: string | null,
@@ -326,11 +333,11 @@ export class ApprovalStore {
         return true;
       });
       const insert = this.db.prepare(
-        "INSERT INTO approval_steps (companyId, docType, docId, level, minAmount, approverRole, approvers, need, ownerCompanyId, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')",
+        "INSERT INTO approval_steps (companyId, docType, docId, level, minAmount, approverRole, approvers, need, ownerCompanyId, status, alone) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
       );
       kept.forEach((l, i) => {
         const approvers = l.approvers ?? [{ kind: 'role', id: l.approverRole } as Approver];
-        insert.run(companyId, docType, docId, i + 1, l.minAmount, firstRole(approvers), JSON.stringify(approvers), l.need ?? 'any', l.ownerCompanyId ?? companyId);
+        insert.run(companyId, docType, docId, i + 1, l.minAmount, firstRole(approvers), JSON.stringify(approvers), l.need ?? 'any', l.ownerCompanyId ?? companyId, l.alone ? 1 : 0);
       });
       const status: ApprovalOutcome = kept.length ? 'pending' : 'not_required';
       this.db.prepare('INSERT OR REPLACE INTO approval_requests (docType, docId, companyId, requesterId, status, policyCompanyId, startedAt, managerUserId) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
@@ -449,6 +456,20 @@ export class ApprovalStore {
     // One person, one approval: having approved an earlier step, they may still refuse a later one.
     if (decision === 'approve' && already.has(userId)) return { ok: false, reason: 'You approved an earlier step of this document; someone else must approve this one.' };
     let ownBlocked = false;
+    // A later step whose people may decide alone: they decide the whole request now, ahead of the
+    // earlier steps (and in place of them, if they also sit on one).
+    const aloneSteps = steps.filter((s) => s.status === 'pending' && s.alone && s.level >= step.level);
+    for (const alone of aloneSteps) {
+      const alonePolicy = this.policy(alone.ownerCompanyId !== req.companyId ? alone.ownerCompanyId : req.policyCompanyId ?? req.companyId, docType);
+      for (const identity of [userId, ...this.delegatorsOf(userId)]) {
+        const onBehalfOf = identity === userId ? null : identity;
+        if (decision === 'approve' && onBehalfOf && already.has(onBehalfOf)) continue;
+        if (!alonePolicy.allowSelf && req.requesterId && (identity === req.requesterId || userId === req.requesterId)) { ownBlocked = true; continue; }
+        if (alone.approvers.some((a) => this.qualifies(a, identity, alone.ownerCompanyId, req.companyId, req.requesterId, req.managerUserId))) {
+          return { ok: true, step: alone, slot: 0, onBehalfOf, companyId: req.companyId };
+        }
+      }
+    }
     for (const identity of [userId, ...this.delegatorsOf(userId)]) {
       const onBehalfOf = identity === userId ? null : identity;
       if (decision === 'approve' && onBehalfOf && already.has(onBehalfOf)) continue;
@@ -477,11 +498,21 @@ export class ApprovalStore {
       const kind: TrailKind = decision === 'approve' ? 'approved' : decision === 'reject' ? 'rejected' : 'changes_requested';
       this.db.prepare('INSERT INTO approval_decisions (docType, docId, level, slot, kind, userId, onBehalfOf, note, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
         .run(docType, docId, step.level, slot, kind, user.id, onBehalfOf, text, at);
-      // "any": one approval ends the step; "all": the last open slot does.
-      const finishes = decision !== 'approve' || step.need === 'any' || this.openSlots(step).length === 0;
+      // "any": one approval ends the step; "all": the last open slot does. A step decided alone ends at once.
+      const finishes = decision !== 'approve' || step.need === 'any' || step.alone || this.openSlots(step).length === 0;
       if (finishes) {
         this.db.prepare('UPDATE approval_steps SET status = ?, decidedByUserId = ?, decidedByName = ?, decidedAt = ?, note = ? WHERE docType = ? AND docId = ? AND level = ?')
           .run(decision === 'approve' ? 'approved' : 'rejected', user.id, user.name, at, text, docType, docId, step.level);
+      }
+      // Decided alone, ahead of earlier steps: those are closed by this decision too.
+      if (step.alone && decision === 'approve') {
+        const earlier = this.steps(docType, docId).filter((s) => s.status === 'pending' && s.level < step.level);
+        for (const s of earlier) {
+          this.db.prepare("UPDATE approval_steps SET status = 'approved', decidedByUserId = ?, decidedByName = ?, decidedAt = ?, note = ? WHERE docType = ? AND docId = ? AND level = ?")
+            .run(user.id, user.name, at, text, docType, docId, s.level);
+          this.db.prepare("INSERT INTO approval_decisions (docType, docId, level, slot, kind, userId, onBehalfOf, note, at) VALUES (?, ?, ?, NULL, 'skipped', ?, ?, ?, ?)")
+            .run(docType, docId, s.level, user.id, onBehalfOf, `Decided alone at step ${step.level}.`, at);
+        }
       }
       const outcome: ApprovalOutcome = decision === 'send_back' ? 'changes_requested' : outcomeOf(this.steps(docType, docId));
       this.db.prepare('UPDATE approval_requests SET status = ?, endedAt = ? WHERE docType = ? AND docId = ?')
@@ -553,7 +584,7 @@ export class ApprovalStore {
   view(docType: ApprovalDocType, docId: string) {
     const req = this.request(docType, docId);
     const steps = this.steps(docType, docId).map((s) => ({
-      level: s.level, status: s.status, need: s.need, minAmount: s.minAmount, ownerCompanyId: s.ownerCompanyId,
+      level: s.level, status: s.status, need: s.need, minAmount: s.minAmount, ownerCompanyId: s.ownerCompanyId, alone: s.alone,
       approvers: s.approvers.map((a) => ({ ...a, label: this.label(a) })),
       stuck: req !== undefined && this.stuck(s, req, docType),
       decidedByName: s.decidedByName, decidedAt: s.decidedAt, note: s.note,

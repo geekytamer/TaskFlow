@@ -109,6 +109,9 @@ export function MyLeaveCard({ onChanged, refreshKey = 0 }: { onChanged?: () => v
                     <span className="min-w-0">
                       <span className="tabular-nums">{fmt(q.startDate)} – {fmt(q.endDate)} <span className="text-muted-foreground">({q.days})</span></span>
                       {q.reason && <span className="block truncate text-xs text-muted-foreground" title={q.reason}>{q.reason}</span>}
+                      {q.reviewNote && q.status === 'Rejected' && (
+                        <span className="block whitespace-pre-wrap break-words text-xs text-destructive" dir="auto">{tr('Why rejected: ', 'سبب الرفض: ')}{q.reviewNote}</span>
+                      )}
                     </span>
                     <Badge variant="outline">{tr(...STATUS_TEXT[q.status])}</Badge>
                   </li>

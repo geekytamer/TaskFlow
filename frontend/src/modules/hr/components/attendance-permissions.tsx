@@ -9,6 +9,9 @@
  */
 import * as React from 'react';
 import { Check, Plus, Trash2, X } from 'lucide-react';
+import { useReasonPrompt } from '@/components/ui/reason-dialog';
+import { ApprovalChip } from '@/modules/approvals/components/approval-chip';
+import { useApprovalStatuses } from '@/modules/approvals/hooks/use-approval-statuses';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -45,6 +48,7 @@ export const PERMISSION_STATUS: Record<LeaveRequestStatus, [string, string]> = {
 export function AttendancePermissions() {
   const { language } = useI18n();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
+  const reasonPrompt = useReasonPrompt(tr);
   const { toast } = useToast();
   const confirm = useConfirm();
   const { companyName } = useCompanyScope();
@@ -52,6 +56,8 @@ export function AttendancePermissions() {
   const [month, setMonth] = React.useState(thisMonth);
   const [status, setStatus] = React.useState<'all' | LeaveRequestStatus>('Pending');
   const [rows, setRows] = React.useState<Row[]>([]);
+  // Under an approval chain the decision is the chain's: manager, then HR (who may decide alone).
+  const approvalStatus = useApprovalStatuses('attendance_permission', rows);
   const [employees, setEmployees] = React.useState<Employee[]>([]);
   const [missing, setMissing] = React.useState<MissingCompany[]>([]);
   const [loading, setLoading] = React.useState(true);
@@ -87,8 +93,14 @@ export function AttendancePermissions() {
   const addable = employees.filter((e) => can(e.companyId, 'hr.create'));
 
   const decide = async (row: Row, next: LeaveRequestStatus) => {
+    let note: string | undefined;
+    if (next === 'Rejected') {
+      const why = await reasonPrompt.ask(tr('Reject this permission', 'رفض الاستئذان'));
+      if (!why) return;
+      note = why;
+    }
     try {
-      await setAttendancePermissionStatus(row.id, next);
+      await setAttendancePermissionStatus(row.id, next, note);
       void load();
     } catch (e: any) {
       const viaApprovals = e?.details?.code === 'APPROVAL_PENDING';
@@ -173,9 +185,11 @@ export function AttendancePermissions() {
                   <TableCell>
                     <Badge variant={r.status === 'Approved' ? 'default' : 'outline'}>{tr(...PERMISSION_STATUS[r.status])}</Badge>
                     {r.reviewedByName && <span className="block text-xs text-muted-foreground">{r.reviewedByName}</span>}
+                    {r.reviewNote && r.status !== 'Pending' && <span className="block max-w-[14rem] whitespace-pre-wrap break-words text-xs text-muted-foreground" dir="auto">{r.reviewNote}</span>}
+                    <div className="mt-1"><ApprovalChip docType="attendance_permission" row={approvalStatus.statusOf(r.id)} onChanged={() => { void load(); approvalStatus.reload(); }} /></div>
                   </TableCell>
                   <TableCell className="text-end whitespace-nowrap">
-                    {r.status === 'Pending' && can(r.companyId, 'hr.approve') && (
+                    {r.status === 'Pending' && can(r.companyId, 'hr.approve') && approvalStatus.statusOf(r.id)?.status !== 'pending' && (
                       <>
                         <Button size="icon" variant="ghost" className="h-8 w-8" title={tr('Approve', 'موافقة')} aria-label={tr('Approve', 'موافقة')} onClick={() => decide(r, 'Approved')}><Check className="h-4 w-4" /></Button>
                         <Button size="icon" variant="ghost" className="h-8 w-8" title={tr('Reject', 'رفض')} aria-label={tr('Reject', 'رفض')} onClick={() => decide(r, 'Rejected')}><X className="h-4 w-4" /></Button>
@@ -216,6 +230,7 @@ export function AttendancePermissions() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      {reasonPrompt.element}
     </div>
   );
 }

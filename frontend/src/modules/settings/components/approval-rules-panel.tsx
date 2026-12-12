@@ -378,6 +378,10 @@ function StepEditor({ index, step, count, canEdit, tr, label, teams, people, onC
           {tr('Group sign-off: also for every company below, after their own approvals', 'اعتماد المجموعة: أيضًا لكل شركة تحتها، بعد اعتماداتها')}
         </label>
       )}
+      <label className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
+        <Switch checked={Boolean(step.alone)} disabled={!canEdit} onCheckedChange={(on) => onChange({ ...step, alone: on })} />
+        {tr('Can decide alone: approve or reject the whole request without waiting for the earlier steps', 'يقدر يقرر لحاله: يوافق أو يرفض الطلب كامل بدون ما ينتظر الخطوات اللي قبله')}
+      </label>
     </li>
   );
 }
