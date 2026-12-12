@@ -245,6 +245,26 @@ export function paginatePreviewContent(
 }
 
 /**
+ * The pages to draw after measuring again. The old ones are kept only when they
+ * hold the very same blocks: an edited block keeps its id and its place, so
+ * comparing ids alone would leave its old words on the sheet.
+ */
+export function keepOrReplacePages(
+  current: PreviewContentEntry[][],
+  next: PreviewContentEntry[][],
+): PreviewContentEntry[][] {
+  const same = current.length === next.length && current.every((page, p) => (
+    page.length === next[p].length && page.every((entry, i) => {
+      const other = next[p][i];
+      return entry.block === other.block
+        && entry.lineItemStart === other.lineItemStart
+        && entry.lineItemEnd === other.lineItemEnd;
+    })
+  ));
+  return same ? current : next;
+}
+
+/**
  * The scale (0.8–1) that keeps a document on one page. Only a document that
  * overflows by at most a quarter is shrunk; anything longer keeps its size and
  * flows onto more pages as before.
@@ -595,16 +615,7 @@ export function DocRenderer({
       }));
       setFitScale((current) => (Math.abs(current - scale) < 0.001 ? current : scale));
       const nextPages = paginatePreviewContent(doc.body, scaled, contentHeight);
-      const signature = (pages: PreviewContentEntry[][]) => pages
-        .map((page) => page.map((entry) => (
-          `${entry.block.id}:${entry.lineItemStart ?? ''}-${entry.lineItemEnd ?? ''}`
-        )).join(','))
-        .join('|');
-      const nextSignature = signature(nextPages);
-
-      setPreviewPages((currentPages) => {
-        return signature(currentPages) === nextSignature ? currentPages : nextPages;
-      });
+      setPreviewPages((currentPages) => keepOrReplacePages(currentPages, nextPages));
     };
     const schedulePagination = () => {
       window.cancelAnimationFrame(animationFrame);

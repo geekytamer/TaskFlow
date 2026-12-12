@@ -14,6 +14,7 @@ import type { InvoiceTemplateInput } from '@/services/financeService';
 import type { Client, Invoice, InvoiceBankAccount, InvoiceTemplate } from '../types';
 import { DocRenderer } from '../doc/doc-renderer';
 import { templateToDoc } from '../doc/template-to-doc';
+import { A4_WIDTH_PX, useSheetZoom } from '../doc/use-sheet-zoom';
 import { isInvoiceDoc } from '../doc/validation';
 import { buildEasyDoc, MAX_SPACE_MM, type EasyChoices, type EasyLook } from '../doc/easy-doc';
 
@@ -109,17 +110,7 @@ export function TemplateSheetPreview({ template, company, currency, fit }: {
   }, [previewLanguage, pricesOnly, quote, docType, currency]);
 
   // The sheet is drawn at its real size and shrunk to the space there is.
-  const frame = React.useRef<HTMLDivElement>(null);
-  const [zoom, setZoom] = React.useState(1);
-  React.useEffect(() => {
-    const el = frame.current;
-    if (!el) return;
-    const fit = () => setZoom(Math.min(1, (el.clientWidth - 24) / 794));
-    fit();
-    const watch = new ResizeObserver(fit);
-    watch.observe(el);
-    return () => watch.disconnect();
-  }, []);
+  const { frame, zoom } = useSheetZoom();
 
   return (
     <div className="min-w-0 space-y-2">
@@ -130,7 +121,7 @@ export function TemplateSheetPreview({ template, company, currency, fit }: {
             {quote && <button type="button" aria-pressed={pricesOnly} className={chip(pricesOnly)} onClick={() => setPricesOnly((v) => !v)}>{tr('Prices only, no total', 'أسعار فقط بدون إجمالي')}</button>}
           </div>
           <div ref={frame} className={`${fit ? 'max-h-[calc(100vh-9rem)]' : ''} overflow-auto rounded-lg border bg-muted/30 p-3`}>
-            <div dir={previewLanguage === 'ar' ? 'rtl' : 'ltr'} style={{ zoom, width: 794, marginInline: 'auto' }} data-easy-preview>
+            <div dir={previewLanguage === 'ar' ? 'rtl' : 'ltr'} style={{ zoom, width: A4_WIDTH_PX, marginInline: 'auto' }} data-easy-preview>
               <DocRenderer
                 doc={isInvoiceDoc(template.doc) ? template.doc : templateToDoc(template)}
                 direction={previewLanguage === 'ar' ? 'rtl' : 'ltr'}
