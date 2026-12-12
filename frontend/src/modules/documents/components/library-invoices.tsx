@@ -45,12 +45,14 @@ function useRows<T extends object>(scopeKey: string, load: (companyId: string) =
 
 const KINDS = [{ value: 'invoice', en: 'Client invoices', ar: 'فواتير العملاء' }, { value: 'bill', en: 'Supplier bills', ar: 'فواتير الموردين' }];
 
-export function InvoiceList({ scopeKey, filters, change, search, onPreview }: {
+export function InvoiceList({ scopeKey, filters, change, search, clear, onPreview }: {
   scopeKey: string;
   filters: LibraryFilters;
   change: (next: LibraryFilters) => void;
   /** The library's search box, first in the row of filters. */
   search: React.ReactNode;
+  /** The button that drops the filters, when there are any. */
+  clear: React.ReactNode;
   onPreview: (target: PreviewTarget) => void;
 }) {
   const { language } = useI18n();
@@ -89,6 +91,7 @@ export function InvoiceList({ scopeKey, filters, change, search, onPreview }: {
         <FilterSelect value={pay} onChange={(v) => change({ pay: v })} options={PAYS} all={tr('Any status', 'كل الحالات')} label={tr('Status', 'الحالة')} />
         <FilterName value={party} onChange={(v) => change({ party: v })} options={parties.map((p) => ({ value: p, label: p }))} all={tr('Any client or supplier', 'كل الأطراف')} />
         <FilterDates filters={filters} change={change} from={tr('Issued from', 'صدرت من تاريخ')} until={tr('Issued until', 'صدرت حتى تاريخ')} />
+        {clear}
       </div>
       <MissingCompanies missing={state?.missing ?? []} />
       {totals.size > 0 && (

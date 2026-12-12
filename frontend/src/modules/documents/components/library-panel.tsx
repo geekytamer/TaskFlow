@@ -282,6 +282,8 @@ export function LibraryPanel({ onNewDocument }: { onNewDocument?: () => void } =
     ? companiesWhere((p) => p.library.canAddSection)
     : settingUp ? (inTree ? settingUp.configureIn ?? [] : [selectedCompany?.id ?? '']) : [];
 
+  const clearButton = filtered && <Button variant="ghost" onClick={clear}><X className="me-2 h-4 w-4" aria-hidden />{tr('Clear', 'مسح')}</Button>;
+
   const searchBox = (hint: string) => (
     <div className="relative col-span-2 min-w-[14rem] flex-1">
       <Search className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
@@ -440,15 +442,13 @@ export function LibraryPanel({ onNewDocument }: { onNewDocument?: () => void } =
           ))}
         </div>
       )}
-      {showInvoices && <InvoiceList scopeKey={scopeKey} filters={filters} change={change} search={searchBox(tr('Search by number, client or supplier', 'ابحث بالرقم أو العميل أو المورد'))} onPreview={setShown} />}
+      {showInvoices && <InvoiceList scopeKey={scopeKey} filters={filters} change={change} search={searchBox(tr('Search by number, client or supplier', 'ابحث بالرقم أو العميل أو المورد'))} clear={clearButton} onPreview={setShown} />}
       {showAgreements && <AgreementList scopeKey={scopeKey} q={query} search={searchBox(tr('Search by influencer or campaign', 'ابحث بالمؤثر أو الحملة'))} />}
       {showFiles && <>
       <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-end">
         {searchBox(filters.section ? tr('Search by name or words inside', 'ابحث بالاسم أو المحتوى') : tr('Search by name, client, folder or words inside the file', 'ابحث بالاسم أو العميل أو المجلد أو كلمات داخل الملف'))}
         {fileFilters()}
-        {filtered && (
-          <Button variant="ghost" onClick={clear}><X className="me-2 h-4 w-4" aria-hidden />{tr('Clear', 'مسح')}</Button>
-        )}
+        {clearButton}
       </div>
       {!filters.section && !filters.mine && query && <InvoiceMatches scopeKey={scopeKey} q={query} onOpen={() => change(openSection('invoices'))} />}
 
