@@ -119,4 +119,57 @@ for (const engine of ['legacy', 'v2']) {
     assert.equal((await as(outsider).get(`/companies/${co.id}/library/suggestions`)).status, 403);
     void store;
   });
+
+  test(`suggestions and "auto" learn from how a folder's other files were placed (${engine})`, async () => {
+    const { co, mk, as, store } = setup(engine);
+    const admin = as(mk('Admin'));
+    const up = async (body) => (await admin.post(`/companies/${co.id}/library/files`, { mimeType: 'text/plain', contentBase64: txt(`c${++seq}`), ...body })).body;
+    await up({ fileName: 'a.txt', folder: 'Hotel', sectionId: 'contracts' });
+    await up({ fileName: 'b.txt', folder: 'Hotel / 2025', sectionId: 'contracts' });
+    const left = await up({ fileName: 'scan.txt', folder: 'Hotel' });
+    const res = await admin.get(`/companies/${co.id}/library/suggestions`);
+    const hit = res.body.items.find((i) => i.id === left.id);
+    assert.equal(hit?.to, 'contracts', JSON.stringify(res.body));
+    assert.equal(hit.because, 'learned: Hotel');
+    const auto = await up({ fileName: 'page2.txt', folder: 'Hotel', sectionId: 'auto' });
+    assert.equal(store.getRecordAttachmentById(auto.id).sectionId, 'contracts');
+    // Private files teach nothing.
+    await up({ fileName: 'p1.txt', folder: 'Board', sectionId: 'private', people: [] });
+    await up({ fileName: 'p2.txt', folder: 'Board', sectionId: 'private', people: [] });
+    const board = await up({ fileName: 'p3.txt', folder: 'Board', sectionId: 'auto' });
+    assert.notEqual(store.getRecordAttachmentById(board.id).sectionId, 'private');
+  });
+
+  test(`a folder holds the files of the folders inside it, and renaming it renames them too (${engine})`, async () => {
+    const { co, mk, as, store } = setup(engine);
+    const admin = as(mk('Admin'));
+    const up = async (body) => (await admin.post(`/companies/${co.id}/library/files`, { mimeType: 'text/plain', contentBase64: txt(`f${++seq}`), ...body })).body;
+    const top = await up({ fileName: 'top.txt', folder: 'Old' });
+    const deep = await up({ fileName: 'deep.txt', folder: 'Old / 2024' });
+    const other = await up({ fileName: 'other.txt', folder: 'Older' });
+    const page = (await admin.get(`/companies/${co.id}/library`)).body;
+    assert.deepEqual(page.folderCounts, { Old: 2, 'Old / 2024': 1, Older: 1 });
+    const inOld = (await admin.get(`/companies/${co.id}/library?folder=Old`)).body.items.map((i) => i.id).sort();
+    assert.deepEqual(inOld, [top.id, deep.id].sort(), 'not "Older"');
+
+    const renamed = await admin.put(`/companies/${co.id}/library/folders`, { from: 'Old', to: 'Archive' });
+    assert.equal(renamed.status, 200, JSON.stringify(renamed.body));
+    assert.deepEqual(renamed.body, { moved: 2, left: 0 });
+    assert.equal(store.getRecordAttachmentById(top.id).folder, 'Archive');
+    assert.equal(store.getRecordAttachmentById(deep.id).folder, 'Archive / 2024');
+    assert.equal(store.getRecordAttachmentById(other.id).folder, 'Older');
+
+    const out = await admin.put(`/companies/${co.id}/library/folders`, { from: 'Archive', to: '' });
+    assert.deepEqual(out.body, { moved: 1, left: 0 });
+    assert.equal(store.getRecordAttachmentById(top.id).folder ?? null, null);
+    assert.equal(store.getRecordAttachmentById(deep.id).folder, 'Archive / 2024', 'files in the folders inside stay');
+
+    // Someone who may not change files moves nothing; an outsider is turned away.
+    const emp = await as(mk('Employee')).put(`/companies/${co.id}/library/folders`, { from: 'Archive', to: 'X' });
+    assert.equal(emp.status, 200);
+    assert.equal(emp.body.moved, 0);
+    assert.equal(store.getRecordAttachmentById(deep.id).folder, 'Archive / 2024');
+    const outsider = store.createUser({ name: 'Out', email: `out${++seq}@sorting.test`, password: 'x', role: 'Admin', companyIds: [], companyRoles: [] });
+    assert.equal((await as(outsider).put(`/companies/${co.id}/library/folders`, { from: 'Archive', to: 'X' })).status, 403);
+  });
 }
