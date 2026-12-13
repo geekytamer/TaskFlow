@@ -79,6 +79,8 @@ export interface FileAccess {
   sectionId: string;
   inPrivateSection: boolean;
   people: FilePerson[];
+  /** Roles, teams and departments it is given to. */
+  grants?: Grant[];
   owners: Array<{ userId: string; name: string }>;
   log: Array<{ userId: string; userName?: string; action: string; at: string }>;
 }
@@ -127,7 +129,7 @@ export async function uploadToLibrary(
   data: {
     fileName: string; mimeType?: string; sizeBytes?: number; contentBase64: string; folder?: string;
     /** A section id, or "auto": the one its name points to. */
-    sectionId?: string; people?: FilePerson[]; thumbBase64?: string; campaignId?: string;
+    sectionId?: string; people?: FilePerson[]; grants?: Grant[]; thumbBase64?: string; campaignId?: string;
     /** Already in the library (the same bytes, under any name or folder): not added again; the answer names that file. */
     skipSame?: boolean;
   } & LibraryContract & PaperFields,
@@ -165,8 +167,18 @@ const put = (body: unknown) => ({ method: 'PUT', body: JSON.stringify(body) });
 export const getLibrarySubjects = (companyId: string) => apiFetch<LibrarySubjects>(`/companies/${companyId}/library/subjects`);
 
 export const getFileAccess = (item: Pick<LibraryItem, 'kind' | 'id'>) => apiFetch<FileAccess>(`/library-files/${item.kind}/${item.id}/access`);
-export const setFileAccess = (item: Pick<LibraryItem, 'kind' | 'id'>, access: { isPrivate: boolean; people: FilePerson[] }) =>
-  apiFetch(`/library-files/${item.kind}/${item.id}/access`, put({ ...access, people: access.people.map(({ userId, level }) => ({ userId, level })) }));
+export const setFileAccess = (item: Pick<LibraryItem, 'kind' | 'id'>, access: { isPrivate: boolean; people: FilePerson[]; grants?: Grant[] }) =>
+  apiFetch(`/library-files/${item.kind}/${item.id}/access`, put({
+    ...access,
+    people: access.people.map(({ userId, level }) => ({ userId, level })),
+    grants: (access.grants ?? []).map(({ kind, value, level }) => ({ kind, value, level })),
+  }));
+
+/** One list from the access window, split as the server keeps it: people by name, and roles, teams, departments. */
+export const splitAccess = (list: Grant[]): { people: FilePerson[]; grants: Grant[] } => ({
+  people: list.filter((g) => g.kind === 'user').map((g) => ({ userId: g.value, level: g.level })),
+  grants: list.filter((g) => g.kind !== 'user').map(({ kind, value, level }) => ({ kind, value, level })),
+});
 /** null puts it back where its record files it. */
 export const moveToSection = (item: Pick<LibraryItem, 'kind' | 'id'>, sectionId: string | null) =>
   apiFetch(`/library-files/${item.kind}/${item.id}/section`, put({ sectionId }));

@@ -203,6 +203,26 @@ export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
     return [...out.values()];
   };
 
+  /** A private file's roles, teams and departments (people by name go in `people`). `kept`: ones already on it stay valid. */
+  const parseFileGrants = (companyId: string, value: unknown, kept: Grant[] = []): Grant[] => {
+    if (value === undefined || value === null) return [];
+    if (!Array.isArray(value)) throw new HttpError(400, 'grants must be a list.');
+    const teams = new Set(store.approvals.teams(companyId).map((t) => t.id));
+    const departments = new Set(store.listDepartments(companyId).map((d) => d.id));
+    const out = new Map<string, Grant>();
+    for (const row of value) {
+      const { kind, value: id, level } = asRecord(row, 'grant');
+      if (!['role', 'team', 'department'].includes(kind as string) || typeof id !== 'string') throw new HttpError(400, 'A file is given to a role, team or department here; people go in people.');
+      const exists = kind === 'team' ? teams.has(id) : kind === 'department' ? departments.has(id) : (ROLE_VALUES as readonly string[]).includes(id);
+      if (!exists && !kept.some((g) => g.kind === kind && g.value === id)) throw new HttpError(400, 'This team, department or role is not in this company.');
+      out.set(`${kind}:${id}`, { kind: kind as Grant['kind'], value: id, level: levelIn(level) });
+    }
+    return [...out.values()];
+  };
+  /** What a grant is called, for the access window. */
+  const grantName = (companyId: string, g: Grant): string => (g.kind === 'team' ? store.approvals.teams(companyId).find((t) => t.id === g.value)?.name
+    : g.kind === 'department' ? store.listDepartments(companyId).find((d) => d.id === g.value)?.name : undefined) ?? g.value;
+
   /** A contract's other side and dates, from a body; dates are real days, the end not before the start. */
   const contractIn = (body: Record<string, unknown>): Contract => {
     const dates = parsePaper({ issuedOn: body.startsOn ?? null, expiresOn: body.endsOn ?? null });
@@ -559,6 +579,7 @@ export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
       const contract = target === 'contracts' ? contractIn(body) : undefined;
       const thumb = thumbIn(body.thumbBase64);
       const people = isPrivate && body.people !== undefined ? parsePeople(companyId, body.people) : [];
+      const groups = isPrivate ? parseFileGrants(companyId, body.grants) : [];
       // No copies: a file whose bytes are already in this library, under any name or folder, is not added again.
       // One the person may not see does not count (saying it exists would give it away).
       if (body.skipSame === true && input.content) {
@@ -567,7 +588,7 @@ export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
       }
       const attachment = withActor(req, () => store.createRecordAttachment({ ...input, sectionId: asked && asked !== 'private' ? asked : undefined, isPrivate }));
       const file = attachmentRef(attachment);
-      if (isPrivate) library.setFileAccess(file, { isPrivate: true, people: [...people.filter((p) => p.userId !== req.user!.id), { userId: req.user!.id, level: 'manage' }] });
+      if (isPrivate) library.setFileAccess(file, { isPrivate: true, people: [...people.filter((p) => p.userId !== req.user!.id), { userId: req.user!.id, level: 'manage' }], grants: groups });
       if (contract) details.setContract('attachment', attachment.id, contract);
       if (thumb) details.setThumb(attachment.id, thumb);
       if (library.isPrivate(file)) library.log(file, req.user!, 'add');
@@ -642,6 +663,7 @@ export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
       sectionId: library.sectionOf(file),
       inPrivateSection: isPrivate && !file.isPrivate,
       people: library.filePeople(file.kind, file.id).map((p) => ({ ...p, name: userName(p.userId) })),
+      grants: library.fileGrants(file.kind, file.id).map((g) => ({ ...g, name: grantName(file.companyId, g) })),
       owners: library.allOwners(file.companyId).map((id) => ({ userId: id, name: userName(id) })),
       log: isPrivate ? library.accessLog(file.kind, file.id) : [],
     });
@@ -659,10 +681,11 @@ export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
     const people = body.isPrivate ? parsePeople(file.companyId, body.people ?? [], library.filePeople(file.kind, file.id).map((p) => p.userId)) : [];
     // Making a file private never locks out whoever does it.
     if (body.isPrivate && !file.isPrivate && !people.some((p) => p.userId === req.user!.id)) people.push({ userId: req.user!.id, level: 'manage' });
-    library.setFileAccess(file, { isPrivate: body.isPrivate, people });
+    const groups = body.isPrivate ? parseFileGrants(file.companyId, body.grants, library.fileGrants(file.kind, file.id)) : [];
+    library.setFileAccess(file, { isPrivate: body.isPrivate, people, grants: groups });
     if (body.isPrivate && !library.isPrivate(file)) library.log({ ...file, isPrivate: true }, req.user!, 'make_private');
     if (!body.isPrivate && file.isPrivate) library.log(file, req.user!, 'make_shared');
-    res.json({ isPrivate: body.isPrivate, people });
+    res.json({ isPrivate: body.isPrivate, people, grants: groups });
   }));
 
   app.put('/library-files/:kind/:id/section', authMiddleware, handler((req, res) => {

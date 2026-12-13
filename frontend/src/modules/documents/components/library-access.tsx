@@ -19,7 +19,7 @@ import { useToast } from '@/hooks/use-toast';
 import { allNames, displayName } from '@/lib/display-name';
 import { cn } from '@/lib/utils';
 import {
-  createSection, deleteSection, getFileAccess, getLibraryOwners, getLibrarySubjects, getSectionAccess, setFileAccess, setLibraryOwners, setSectionAccess, updateSection,
+  createSection, deleteSection, getFileAccess, getLibraryOwners, getLibrarySubjects, getSectionAccess, setFileAccess, setLibraryOwners, setSectionAccess, splitAccess, updateSection,
   type AccessLevel, type FileAccess, type Grant, type GrantKind, type LibraryItem, type LibraryOwners, type LibrarySection, type LibrarySubjects,
 } from '@/services/libraryService';
 import { SECTION_ICONS } from './section-rail';
@@ -155,7 +155,10 @@ export function FileAccessDialog({ item, companyId, onClose, onSaved }: {
       if (!live) return;
       setAccess(a);
       setIsPrivate(a.isPrivate);
-      setPeople(a.people.map((p) => ({ kind: 'user', value: p.userId, level: p.level, name: p.name })));
+      setPeople([
+        ...a.people.map((p) => ({ kind: 'user' as const, value: p.userId, level: p.level, name: p.name })),
+        ...(a.grants ?? []),
+      ]);
     }).catch((error: any) => {
       if (!live) return;
       toast({ variant: 'destructive', title: tr('Could not load who can open it', 'تعذّر تحميل من يستطيع فتحه'), description: error?.message });
@@ -169,7 +172,7 @@ export function FileAccessDialog({ item, companyId, onClose, onSaved }: {
     if (!item) return;
     setSaving(true);
     try {
-      await setFileAccess(item, { isPrivate, people: isPrivate ? people.map((p) => ({ userId: p.value, level: p.level })) : [] });
+      await setFileAccess(item, isPrivate ? { isPrivate, ...splitAccess(people) } : { isPrivate, people: [] });
       onClose();
       onSaved();
     } catch (error: any) {
@@ -195,12 +198,12 @@ export function FileAccessDialog({ item, companyId, onClose, onSaved }: {
                 <p className="text-sm text-muted-foreground">
                   {noOwner
                     ? tr('Name a library owner first. A private file always has one behind it.', 'حدّد مالك المكتبة أولاً، فالملف الخاص له مالك دائماً.')
-                    : tr('Only the people below and the library owner see it. System admins do not.', 'يراه الأشخاص أدناه ومالك المكتبة فقط. مدير النظام لا يراه.')}
+                    : tr('Only those below (people, or everyone in a role, team or department) and the library owner see it. System admins do not.', 'يراه من تختارهم أدناه فقط (أشخاص، أو كل من في منصب أو فريق أو قسم) ومالك المكتبة. مدير النظام لا يراه.')}
                 </p>
               </div>
               <Switch id="file-private" checked={isPrivate} onCheckedChange={setIsPrivate} disabled={noOwner && !isPrivate} />
             </div>
-            {isPrivate && <GrantList companyId={companyId} grants={people} onChange={setPeople} peopleOnly />}
+            {isPrivate && <GrantList companyId={companyId} grants={people} onChange={setPeople} />}
             {!isPrivate && access.inPrivateSection && (
               <p className="text-sm text-muted-foreground">{tr('It is in a private section, so that section’s people can open it.', 'الملف في قسم خاص، فيفتحه أعضاء ذلك القسم.')}</p>
             )}

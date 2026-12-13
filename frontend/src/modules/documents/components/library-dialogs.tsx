@@ -17,7 +17,7 @@ import { displayName } from '@/lib/display-name';
 import { getCampaigns } from '@/services/crmService';
 import { readFileAsDataUrl } from '@/services/financeService';
 import {
-  moveToSection, setContract, setReview, updateLibraryFile, uploadToLibrary, type Grant, type LibraryContract, type LibraryItem, type LibrarySection,
+  moveToSection, setContract, setReview, splitAccess, updateLibraryFile, uploadToLibrary, type Grant, type LibraryContract, type LibraryItem, type LibrarySection,
 } from '@/services/libraryService';
 import { makeThumb } from '../lib/thumb';
 import { GrantList } from './library-access';
@@ -125,7 +125,7 @@ export function UploadDialog({
           ...sent,
           campaignId: (isDesign && campaign) || undefined,
           sectionId: section || undefined,
-          people: isPrivate ? people.map((p) => ({ userId: p.value, level: p.level })) : undefined,
+          ...(isPrivate ? splitAccess(people) : {}),
           ...(isContract ? contractFields(contract) : {}),
         });
       }
@@ -174,7 +174,7 @@ export function UploadDialog({
           {isPrivate && (
             <div className="space-y-2">
               <Label>{tr('Who can open it', 'من يستطيع فتحه')}</Label>
-              <GrantList companyId={companyId} grants={people} onChange={setPeople} peopleOnly />
+              <GrantList companyId={companyId} grants={people} onChange={setPeople} />
               <p className="text-sm text-muted-foreground">{tr('You and the library owner can open it too. System admins cannot.', 'أنت ومالك المكتبة تستطيعان فتحه أيضاً. مدير النظام لا يستطيع.')}</p>
             </div>
           )}
