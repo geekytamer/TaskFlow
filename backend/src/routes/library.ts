@@ -7,7 +7,7 @@ import {
 import { parsePaper, PAPER_TYPES } from '../documents/papers';
 import { HttpError } from '../http';
 import { snippetOf } from '../documents/text-extract';
-import { guessSection } from '../documents/section-guess';
+import { folderChain, guessSection, learnFolders } from '../documents/section-guess';
 import type { UserRole } from '../types';
 import type { RouteContext } from './context';
 import { asRecord } from '../validation';
@@ -136,6 +136,17 @@ export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
     if (!section) throw new HttpError(404, 'Section not found.');
     return section;
   };
+
+  /**
+   * How the company's files are already arranged, folder by folder: what the
+   * sorting learns from. Private files are left out (their folders say nothing to others).
+   */
+  const folderHabits = (companyId: string) => learnFolders(store.listCompanyAttachments(companyId)
+    .filter((a) => a.sectionId && !library.isPrivate(attachmentRef(a)))
+    .map((a) => ({ folder: a.folder, sectionId: a.sectionId })));
+  /** A file in this folder, or in a folder inside it ("A / B" is in "A"). */
+  const inFolder = (fileFolder: string | undefined, folder: string): boolean =>
+    Boolean(fileFolder) && folderChain(fileFolder!).includes(folderChain(folder)[0] ?? folder);
 
   /** Whether the person may change a section: its name, and who uses it. The built-in Private one has nothing to change. */
   const mayConfigure = (req: AuthedRequest, section: Section): boolean => {
@@ -405,7 +416,10 @@ export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
       // What the filters offer comes from the open section, so no choice leads nowhere.
       const items = all.filter((i) => (!sectionId || i.sectionId === sectionId)
         && (mine !== 'starred' || i.starred) && (mine !== 'recent' || opened.has(`${i.kind}:${i.id}`)));
-      const folders = [...new Set(items.map((i) => i.folder).filter((f): f is string => Boolean(f)))].sort((a, b) => a.localeCompare(b));
+      // Every folder, with the folders above it, and how many files each holds (those in the folders inside it too).
+      const folderCounts: Record<string, number> = {};
+      for (const i of items) for (const f of i.folder ? folderChain(i.folder) : []) folderCounts[f] = (folderCounts[f] ?? 0) + 1;
+      const folders = Object.keys(folderCounts).sort((a, b) => a.localeCompare(b));
       const uploaders = [...new Map(items.filter((i) => i.uploadedByUserId).map((i) => [i.uploadedByUserId!, i.uploadedByName ?? ''])).entries()]
         .map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
       // Words inside a file's text count too (stage 4); only rows already allowed above can match.
@@ -416,7 +430,7 @@ export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
       const added = (i: LibraryItem) => new Date(i.createdAt).toISOString().slice(0, 10);
       const matches = items.filter((i) =>
         (!source || i.entityType === source)
-        && (!folder || i.folder === folder)
+        && (!folder || inFolder(i.folder, folder))
         && (!uploader || i.uploadedByUserId === uploader)
         && (!from || added(i) >= from)
         && (!to || added(i) <= to)
@@ -464,7 +478,7 @@ export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
         }];
       });
       res.json({
-        items: matches.slice(0, LIMIT), truncated: matches.length > LIMIT, total: matches.length, folders, uploaders, sections,
+        items: matches.slice(0, LIMIT), truncated: matches.length > LIMIT, total: matches.length, folders, folderCounts, uploaders, sections,
         parties: [...new Set(items.flatMap((i) => (i.contract?.party ? [i.contract.party] : [])))].sort((a, b) => a.localeCompare(b)),
         clients: names(items.map((i) => i.client)),
         campaigns: names(items.map((i) => i.campaign)),
@@ -555,6 +569,7 @@ export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
         ? guessSection(
           { fileName: String(body.fileName ?? ''), folder: typeof body.folder === 'string' ? body.folder : undefined, mimeType: typeof body.mimeType === 'string' ? body.mimeType : undefined },
           library.sections(companyId).filter((sec) => !sec.isPrivate && mayAddTo(req, companyId, sec)),
+          folderHabits(companyId),
         )?.sectionId
         : requested;
       // A design can be a campaign's: one the person sees.
@@ -616,6 +631,7 @@ export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
       } catch { return false; }
       return allowsKey(req, companyId, 'documents.edit', MANAGEMENT) && !guard.hidden(req, file);
     };
+    const habits = folderHabits(companyId);
     const out = [];
     for (const a of store.listRecordAttachments(companyId, 'company', companyId)) {
       const file = attachmentRef(a);
@@ -623,12 +639,41 @@ export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
       if ((file.sectionId && file.sectionId !== 'work') || library.isPrivate(file) || a.paperType) continue;
       if (!may(file)) continue;
       const current = library.sectionOf(file);
-      const guess = guessSection({ fileName: a.fileName, folder: a.folder, mimeType: a.mimeType, text: documentText.get('attachment', a.id)?.text }, open);
+      const guess = guessSection({ fileName: a.fileName, folder: a.folder, mimeType: a.mimeType, text: documentText.get('attachment', a.id)?.text }, open, habits);
       if (!guess || guess.sectionId === current) continue;
       out.push({ kind: 'attachment', id: a.id, fileName: a.fileName, folder: a.folder ?? null, from: current, to: guess.sectionId, because: guess.because });
       if (out.length >= LIMIT) break;
     }
     res.json({ items: out, truncated: out.length >= LIMIT });
+  }));
+
+  // ── Folders: renaming one renames it on every file inside ──────────
+
+  /**
+   * Renames a folder, and the folders inside it with it ("A / B" → "New / B"),
+   * on the files this person may change; the others keep the old name. An empty
+   * name takes the files out of the folder (those in folders inside it keep theirs).
+   */
+  app.put('/companies/:companyId/library/folders', authMiddleware, handler((req, res) => {
+    const { companyId } = req.params;
+    requireCompanyAccess(req, companyId);
+    const body = asRecord(req.body, 'body');
+    const from = folderChain(text(body.from, 'from', 80, true)!)[0];
+    if (!from) throw new HttpError(400, 'from is required.');
+    const toRaw = text(body.to, 'to', 80);
+    const to = toRaw ? folderChain(toRaw)[0] : undefined;
+    const full = allowsKey(req, companyId, 'documents.view', MANAGEMENT);
+    const inside = visibleItems(req, companyId, full).filter((i) => i.kind === 'attachment' && inFolder(i.folder, from));
+    // Taking files out of a folder leaves those in the folders inside it where they are.
+    const touched = to ? inside : inside.filter((i) => folderChain(i.folder!)[0] === from);
+    let moved = 0;
+    for (const item of touched.filter((i) => i.can.edit)) {
+      const next = to ? `${to}${folderChain(item.folder!)[0].slice(from.length)}` : null;
+      if (next && next.length > 80) continue;
+      withActor(req, () => store.updateRecordAttachment(item.id, { folder: next }));
+      moved += 1;
+    }
+    res.json({ moved, left: touched.length - moved });
   }));
 
   // ── One file: its section, whether it is private, and its people ───
