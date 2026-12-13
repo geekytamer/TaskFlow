@@ -115,6 +115,8 @@ const KNOWN_UNGATED = new Set([
     'POST /me/employee-files',
     'GET /me/employee-files/:id/content',
     'DELETE /me/employee-files/:id',
+    // A leave request's excuse: the person, its approvers, or HR whose reach holds the person (routes/hr.ts seesLeave).
+    'GET /leave-requests/:id/file',
     // The assistant: each person's own conversations. What it does runs through the gated routes as them.
     'GET /assistant/status',
     'GET /assistant/threads',

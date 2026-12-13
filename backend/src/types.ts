@@ -2534,6 +2534,8 @@ export interface LeaveType {
   companyId: string;
   name: string;
   paid: boolean;
+  /** Days of this type use up the annual leave balance (sick and special leave do not). */
+  deductsBalance: boolean;
   createdAt: Date;
   updatedAt: Date;
 }

@@ -4,6 +4,7 @@ import { datesBetween } from '../hr/attendance-calc';
 import { readDeviceReport } from '../hr/device-report';
 import { XlsError } from '../hr/xls';
 import { parseEmployeeFile } from '../hr/employee-files';
+import { parseLeaveFile } from '../hr/leave-files';
 import { subtreeIds, topOf } from '../companies/tree';
 import { hrReach } from '../hr/reach';
 import type { Employee, PayrollRun } from '../types';
@@ -445,6 +446,11 @@ export function registerHrRoutes(app: Express, ctx: RouteContext): void {
     return store.employeesOfUser(req.user!.id).filter((e) => member.has(e.companyId)
       && store.isModuleEnabled(e.companyId, 'hr') && !store.isUmbrellaCompany(e.companyId));
   };
+  /** Each request with the name of its attached excuse, when there is one. */
+  const withFiles = <T extends { id: string }>(companyId: string, requests: T[]) => {
+    const names = store.leaveFiles.names(companyId);
+    return requests.map((r) => (names.has(r.id) ? { ...r, fileName: names.get(r.id) } : r));
+  };
   const myRecord = (req: AuthedRequest, employeeId: unknown) => {
     const record = typeof employeeId === 'string' ? myRecords(req).find((e) => e.id === employeeId) : undefined;
     if (!record) throw new HttpError(404, 'This is not one of your employee records.');
@@ -459,8 +465,8 @@ export function registerHrRoutes(app: Express, ctx: RouteContext): void {
         companyId: e.companyId,
         companyName: store.getCompanyById(e.companyId)?.name ?? '',
         balance: store.getLeaveBalance(e.id, year),
-        leaveTypes: store.listLeaveTypes(e.companyId).map((t) => ({ id: t.id, name: t.name, paid: t.paid })),
-        requests: store.listLeaveRequests(e.companyId, { employeeId: e.id }),
+        leaveTypes: store.listLeaveTypes(e.companyId).map((t) => ({ id: t.id, name: t.name, paid: t.paid, deductsBalance: t.deductsBalance })),
+        requests: withFiles(e.companyId, store.listLeaveRequests(e.companyId, { employeeId: e.id })),
       })),
     });
   }));
@@ -471,8 +477,9 @@ export function registerHrRoutes(app: Express, ctx: RouteContext): void {
     if (leaveTypeId && store.getLeaveTypeById(leaveTypeId)?.companyId !== record.companyId) {
       throw new HttpError(400, 'Choose a leave type of the company you are registered in.');
     }
+    const file = body.file === undefined || body.file === null ? undefined : parseLeaveFile(body.file);
     try {
-      res.status(201).json(withActor(req, () => store.createLeaveRequest({
+      const made = withActor(req, () => store.createLeaveRequest({
         companyId: record.companyId,
         employeeId: record.id,
         leaveTypeId,
@@ -480,7 +487,8 @@ export function registerHrRoutes(app: Express, ctx: RouteContext): void {
         endDate: requiredString(body.endDate, 'endDate'),
         reason: optionalString(body.reason) ?? null,
         status: 'Pending',
-      })));
+      }));
+      res.status(201).json({ ...made, file: file ? store.leaveFiles.put(made, file, actorOf(req)) : undefined });
     } catch (error) {
       if (error instanceof HttpError) throw error;
       throw new HttpError(400, error instanceof Error ? error.message : 'Could not create leave request.');
@@ -648,22 +656,24 @@ export function registerHrRoutes(app: Express, ctx: RouteContext): void {
     requireCompanyRoles(req, req.params.companyId, companyManagementRoles);
     const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
     if (!name) throw new HttpError(400, 'Leave type name is required.');
-    res.status(201).json(store.createLeaveType({ companyId: req.params.companyId, name, paid: req.body?.paid }));
+    const deductsBalance = typeof req.body?.deductsBalance === 'boolean' ? req.body.deductsBalance : undefined;
+    res.status(201).json(store.createLeaveType({ companyId: req.params.companyId, name, paid: req.body?.paid, deductsBalance }));
   }));
   app.put('/leave-types/:id', authMiddleware, handler((req, res) => {
     const leaveType = store.getLeaveTypeById(req.params.id);
     if (!leaveType) throw new HttpError(404, 'Leave type not found.');
     requireCompanyRoles(req, leaveType.companyId, companyManagementRoles);
-    res.json(store.updateLeaveType(req.params.id, { name: req.body?.name, paid: req.body?.paid }));
+    const flag = (v: unknown) => (typeof v === 'boolean' ? v : undefined);
+    res.json(store.updateLeaveType(req.params.id, { name: req.body?.name, paid: flag(req.body?.paid), deductsBalance: flag(req.body?.deductsBalance) }));
   }));
 
   app.get('/companies/:companyId/leave-requests', authMiddleware, handler((req, res) => {
     requireCompanyAccess(req, req.params.companyId);
     const reach = reachOf(req, req.params.companyId);
-    res.json(store.listLeaveRequests(req.params.companyId, {
+    res.json(withFiles(req.params.companyId, store.listLeaveRequests(req.params.companyId, {
       status: req.query.status as string | undefined,
       employeeId: req.query.employeeId as string | undefined,
-    }).filter((r) => !reach || reach.has(r.employeeId)));
+    }).filter((r) => !reach || reach.has(r.employeeId))));
   }));
   app.post('/companies/:companyId/leave-requests', authMiddleware, handler((req, res) => {
     requireCompanyRoles(req, req.params.companyId, companyManagementRoles);
@@ -671,8 +681,9 @@ export function registerHrRoutes(app: Express, ctx: RouteContext): void {
     if (!body.employeeId || !body.startDate || !body.endDate) {
       throw new HttpError(400, 'employeeId, startDate, and endDate are required.');
     }
+    const file = body.file === undefined || body.file === null ? undefined : parseLeaveFile(body.file);
     try {
-      res.status(201).json(withActor(req, () => store.createLeaveRequest({
+      const made = withActor(req, () => store.createLeaveRequest({
         companyId: req.params.companyId,
         employeeId: body.employeeId,
         leaveTypeId: body.leaveTypeId,
@@ -681,7 +692,8 @@ export function registerHrRoutes(app: Express, ctx: RouteContext): void {
         days: body.days,
         reason: body.reason,
         status: body.status,
-      })));
+      }));
+      res.status(201).json({ ...made, file: file ? store.leaveFiles.put(made, file, actorOf(req)) : undefined });
     } catch (error) {
       if (error instanceof HttpError) throw error;
       throw new HttpError(400, error instanceof Error ? error.message : 'Could not create leave request.');
@@ -696,5 +708,46 @@ export function registerHrRoutes(app: Express, ctx: RouteContext): void {
       throw new HttpError(400, 'Invalid leave request status.');
     }
     res.json(withActor(req, () => store.setLeaveRequestStatus(req.params.id, status, { userId: req.user?.id, name: req.user?.name }, req.body?.reviewNote)));
+  }));
+
+  // ─── The excuse behind a leave request (a sick note...) ─────────────────────
+  const leaveOf = (req: AuthedRequest) => {
+    const request = store.getLeaveRequestById(req.params.id);
+    if (!request) throw new HttpError(404, 'Leave request not found.');
+    return request;
+  };
+  const isMine = (req: AuthedRequest, employeeId: string) => store.employeesOfUser(req.user!.id).some((e) => e.id === employeeId);
+  /** Whoever sees the request: the person, its approvers, and those whose HR reach holds the person. */
+  const seesLeave = (req: AuthedRequest, request: { id: string; companyId: string; employeeId: string }): boolean => {
+    if (isMine(req, request.employeeId) || store.approvals.involves('leave_request', request.id, req.user!.id)) return true;
+    if (!canAccessCompany(req.user!, request.companyId)) return false;
+    const reach = reachOf(req, request.companyId);
+    return !reach || reach.has(request.employeeId);
+  };
+  /** Attaching one: the person while it waits, or HR who may change leave. */
+  const requireLeaveFileEdit = (req: AuthedRequest, request: { companyId: string; employeeId: string; status: string }) => {
+    if (isMine(req, request.employeeId) && request.status === 'Pending') return;
+    requireCompanyRoles(req, request.companyId, companyManagementRoles, 'hr.edit');
+    requireInReach(req, store.getEmployeeById(request.employeeId)!);
+  };
+  app.get('/leave-requests/:id/file', authMiddleware, handler((req, res) => {
+    const request = leaveOf(req);
+    if (!seesLeave(req, request)) throw new HttpError(404, 'Leave request not found.');
+    const file = store.leaveFiles.content(request.id);
+    if (!file) throw new HttpError(404, 'No file is attached to this leave request.');
+    sendFile(res, file, req.query.download !== undefined);
+  }));
+  app.put('/leave-requests/:id/file', authMiddleware, handler((req, res) => {
+    const request = leaveOf(req);
+    if (!seesLeave(req, request)) throw new HttpError(404, 'Leave request not found.');
+    requireLeaveFileEdit(req, request);
+    res.json(withActor(req, () => store.leaveFiles.put(request, parseLeaveFile(req.body), actorOf(req))));
+  }));
+  app.delete('/leave-requests/:id/file', authMiddleware, handler((req, res) => {
+    const request = leaveOf(req);
+    if (!seesLeave(req, request)) throw new HttpError(404, 'Leave request not found.');
+    requireLeaveFileEdit(req, request);
+    store.leaveFiles.remove(request.id);
+    res.status(204).end();
   }));
 }
