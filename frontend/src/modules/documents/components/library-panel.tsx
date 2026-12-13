@@ -29,7 +29,7 @@ import { displayName } from '@/lib/display-name';
 import { CreateTargetSelect, useCreateChoices, useCreateTarget } from '@/modules/groups/components/company-picker';
 import { MissingCompanies } from '@/modules/groups/components/missing-companies';
 import { useModuleSkip } from '@/modules/groups/hooks/use-module-skip';
-import { mergeLibrary } from '@/modules/documents/lib/merge-library';
+import { mergeLibrary, ownSectionId } from '@/modules/documents/lib/merge-library';
 import { downloadDocumentPdf } from '@/services/documentService';
 import { deleteRecordAttachment, downloadRecordAttachment } from '@/services/financeService';
 import {
@@ -171,6 +171,20 @@ export function LibraryPanel({ onNewDocument }: { onNewDocument?: () => void } =
         const answer = await fanOut(scopeKey.split(','), async (id) => [{ companyId: id, page: await getLibrary(id, filters) }], { skip });
         pages = answer.rows;
         left = answer.missing;
+        // A section a company made is one shelf with the same-named ones of the others: each brings its share.
+        const opened = filters.section ? pages.flatMap((p) => p.page.sections).find((s) => s.id === filters.section) : undefined;
+        if (opened && !opened.builtIn) {
+          pages = await Promise.all(pages.map(async (p) => {
+            const own = ownSectionId(p.page.sections, opened, opened.id);
+            if (!own || own === opened.id) return p;
+            try {
+              const mine = await getLibrary(p.companyId, { ...filters, section: own });
+              return { companyId: p.companyId, page: { ...mine, items: mine.items.map((i) => ({ ...i, sectionId: opened.id })) } };
+            } catch {
+              return p;
+            }
+          }));
+        }
       } else {
         pages = [{ companyId: scopeKey, page: await getLibrary(scopeKey, filters) }];
       }
@@ -649,7 +663,7 @@ export function LibraryPanel({ onNewDocument }: { onNewDocument?: () => void } =
           companyId={uploadTo}
           target={<CreateTargetSelect choices={addable} target={uploadTo} setTarget={(id) => { setTarget(id); create.setTarget(id); }} />}
           sections={sectionsOf(uploadTo).filter((s) => s.canAdd)}
-          defaultSection={filters.section}
+          defaultSection={inTree && filters.section ? ownSectionId(sectionsOf(uploadTo), current, filters.section) : filters.section}
           folders={folders}
           defaultFolder={filters.folder ?? ''}
           onUploaded={reload}
@@ -672,6 +686,7 @@ export function LibraryPanel({ onNewDocument }: { onNewDocument?: () => void } =
         items={movingMany}
         sections={sections.filter((s) => s.canAdd && !s.isPrivate && s.id !== 'private')}
         folders={folders}
+        ownSection={(item, id) => (inTree ? ownSectionId(sectionsOf(companyOf(item)), sections.find((s) => s.id === id), id) ?? id : id)}
         onClose={() => setMovingMany([])}
         onMoved={reload}
       />
