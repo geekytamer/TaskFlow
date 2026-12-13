@@ -7,6 +7,7 @@ import {
 import { parsePaper, PAPER_TYPES } from '../documents/papers';
 import { HttpError } from '../http';
 import { snippetOf } from '../documents/text-extract';
+import { guessSection } from '../documents/section-guess';
 import type { UserRole } from '../types';
 import type { RouteContext } from './context';
 import { asRecord } from '../validation';
@@ -122,6 +123,12 @@ export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
     }
     const a = store.getRecordAttachmentById(id);
     return a && attachmentRef(a);
+  };
+
+  /** May add files to this section: by its list, else by documents.create. */
+  const mayAddTo = (req: AuthedRequest, companyId: string, section: Section): boolean => {
+    const level = guard.sectionLevel(req, section);
+    return level === undefined ? allowsKey(req, companyId, 'documents.create', MANAGEMENT) : atLeast(level, 'edit');
   };
 
   const sectionIn = (companyId: string, id: string): Section => {
@@ -522,7 +529,14 @@ export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
       const { companyId } = req.params;
       requireCompanyAccess(req, companyId);
       const body = asRecord(req.body, 'body');
-      const asked = text(body.sectionId, 'sectionId', 80);
+      const requested = text(body.sectionId, 'sectionId', 80);
+      // "auto": the section the file looks like it belongs to, among those this person may add to; none found leaves the default.
+      const asked = requested === 'auto'
+        ? guessSection(
+          { fileName: String(body.fileName ?? ''), folder: typeof body.folder === 'string' ? body.folder : undefined, mimeType: typeof body.mimeType === 'string' ? body.mimeType : undefined },
+          library.sections(companyId).filter((sec) => !sec.isPrivate && mayAddTo(req, companyId, sec)),
+        )?.sectionId
+        : requested;
       // A design can be a campaign's: one the person sees.
       const campaignId = text(body.campaignId, 'campaignId', 80);
       if (campaignId) {
@@ -545,6 +559,12 @@ export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
       const contract = target === 'contracts' ? contractIn(body) : undefined;
       const thumb = thumbIn(body.thumbBase64);
       const people = isPrivate && body.people !== undefined ? parsePeople(companyId, body.people) : [];
+      // Sending a folder again (after a cut connection): a file already there by name, size and folder is not added twice.
+      if (body.skipSame === true) {
+        const same = store.listRecordAttachments(companyId, input.entityType, input.entityId).find((a) => a.fileName === input.fileName
+          && a.sizeBytes === input.sizeBytes && (a.folder ?? '') === (input.folder ?? '') && !guard.hidden(req, attachmentRef(a)));
+        if (same) { res.status(200).json({ ...same, skipped: true }); return; }
+      }
       const attachment = withActor(req, () => store.createRecordAttachment({ ...input, sectionId: asked && asked !== 'private' ? asked : undefined, isPrivate }));
       const file = attachmentRef(attachment);
       if (isPrivate) library.setFileAccess(file, { isPrivate: true, people: [...people.filter((p) => p.userId !== req.user!.id), { userId: req.user!.id, level: 'manage' }] });
@@ -555,6 +575,39 @@ export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
       res.status(201).json(attachment);
     }),
   );
+
+  // ── Sorting: where uploaded files look like they belong ────────────
+
+  /**
+   * Library files nobody has placed yet (in their default section, not private,
+   * not a company paper) whose name, folder or words point to another section
+   * this person may move them to. Accepting one is PUT /library-files/:kind/:id/section.
+   */
+  app.get('/companies/:companyId/library/suggestions', authMiddleware, handler((req, res) => {
+    const { companyId } = req.params;
+    requireCompanyAccess(req, companyId);
+    const sections = library.sections(companyId);
+    const open = sections.filter((sec) => !sec.isPrivate && mayAddTo(req, companyId, sec));
+    // As the move route decides: the library's rule first, else documents.edit.
+    const may = (file: FileRef): boolean => {
+      try {
+        if (guard.open(req, file, 'edit')) return true;
+      } catch { return false; }
+      return allowsKey(req, companyId, 'documents.edit', MANAGEMENT) && !guard.hidden(req, file);
+    };
+    const out = [];
+    for (const a of store.listRecordAttachments(companyId, 'company', companyId)) {
+      const file = attachmentRef(a);
+      if (file.sectionId || library.isPrivate(file) || a.paperType) continue;
+      if (!may(file)) continue;
+      const current = library.sectionOf(file);
+      const guess = guessSection({ fileName: a.fileName, folder: a.folder, mimeType: a.mimeType, text: documentText.get('attachment', a.id)?.text }, open);
+      if (!guess || guess.sectionId === current) continue;
+      out.push({ kind: 'attachment', id: a.id, fileName: a.fileName, folder: a.folder ?? null, from: current, to: guess.sectionId, because: guess.because });
+      if (out.length >= LIMIT) break;
+    }
+    res.json({ items: out, truncated: out.length >= LIMIT });
+  }));
 
   // ── One file: its section, whether it is private, and its people ───
 
