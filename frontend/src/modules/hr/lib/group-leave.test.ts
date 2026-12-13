@@ -18,3 +18,13 @@ test('a new group type goes only where that name is missing', () => {
   assert.deepEqual(companiesWithout('ANNUAL', ['a', 'b', 'c'], types), ['b', 'c']);
   assert.deepEqual(companiesWithout('Hajj', ['a', 'b'], types), ['a', 'b']);
 });
+
+test('a group type is taken from the balance only where every company has it so', () => {
+  const [sick, annual] = groupLeaveTypes([
+    { id: '1', companyId: 'a', name: 'المرضية', paid: true, deductsBalance: false },
+    { id: '2', companyId: 'b', name: 'المرضية', paid: true, deductsBalance: true },
+    { id: '3', companyId: 'a', name: 'Annual', paid: true },
+  ]);
+  assert.deepEqual([sick.deducts, sick.deductsMixed], [false, true]);
+  assert.deepEqual([annual.deducts, annual.deductsMixed], [true, false], 'an older answer without the flag: paid means taken');
+});

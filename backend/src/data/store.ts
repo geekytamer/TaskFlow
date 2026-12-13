@@ -39,6 +39,7 @@ import { FixedAssetStore } from '../finance/fixed-assets';
 import { buildWpsFile } from '../hr/wps';
 import { AttendanceBook, ATTENDANCE_BOOK_SCHEMA } from '../hr/attendance-book';
 import { EmployeeFiles, EMPLOYEE_FILES_SCHEMA } from '../hr/employee-files';
+import { LeaveFiles, LEAVE_FILES_SCHEMA } from '../hr/leave-files';
 import { QualityStore } from '../inventory/quality';
 import { ColdChainStore } from '../inventory/cold-chain';
 import { ShipmentStore } from '../logistics/shipments';
@@ -767,6 +768,9 @@ const APPROVAL_LABEL: Record<ApprovalDocType, string> = {
   attendance_permission: 'permission (late / early)',
 };
 
+/** Sick and special leave are paid without using up the annual balance (owner 2026-12-13): what a new type of that name starts as. */
+const notFromBalance = (name: string): boolean => /مرض|خاص|sick|special|compassion/i.test(name);
+
 export class DataStore {
   private db: Database.Database;
   /** Identity for the external portals: their own users, invitations and sessions. */
@@ -800,6 +804,7 @@ export class DataStore {
   readonly attendanceBook: AttendanceBook;
   /** A person's own papers on their employee record (hr/employee-files.ts). */
   readonly employeeFiles: EmployeeFiles;
+  readonly leaveFiles: LeaveFiles;
   readonly coldChain: ColdChainStore;
   readonly shipments: ShipmentStore;
   readonly approvals: ApprovalStore;
@@ -883,6 +888,7 @@ export class DataStore {
     this.quality = new QualityStore(this.db);
     this.attendanceBook = new AttendanceBook(this.db, this);
     this.employeeFiles = new EmployeeFiles(this.db, this);
+    this.leaveFiles = new LeaveFiles(this.db);
     this.coldChain = new ColdChainStore(this.db);
     this.shipments = new ShipmentStore(this.db);
     this.approvals = new ApprovalStore(this.db);
@@ -6487,6 +6493,25 @@ export class DataStore {
         id: '200_library_file_grants',
         run: () => LibraryStore.migrateFileGrants(this.db),
       },
+      {
+        // A leave type says whether it uses up the annual balance, apart from whether it is paid:
+        // sick and special leave are paid but do not (owner 2026-12-13). And a leave request can carry its excuse.
+        id: '201_leave_balance_and_files',
+        run: () => {
+          const cols = (this.db.prepare("PRAGMA table_info('leave_types')").all() as Array<{ name: string }>).map((c) => c.name);
+          if (!cols.includes('deductsBalance')) {
+            this.db.exec('ALTER TABLE leave_types ADD COLUMN deductsBalance INTEGER NOT NULL DEFAULT 1;');
+            // As before: a paid type used the balance, an unpaid one did not...
+            this.db.exec('UPDATE leave_types SET deductsBalance = paid;');
+            // ...except sick and special leave, which never should.
+            const off = this.db.prepare('UPDATE leave_types SET deductsBalance = 0 WHERE id = ?');
+            for (const t of this.db.prepare('SELECT id, name FROM leave_types').all() as Array<{ id: string; name: string }>) {
+              if (notFromBalance(t.name)) off.run(t.id);
+            }
+          }
+          this.db.exec(LEAVE_FILES_SCHEMA);
+        },
+      },
     ];
 
     migrations.forEach((migration) => {
@@ -11208,11 +11233,11 @@ export class DataStore {
       const targetTypes = this.listLeaveTypes(targetCompanyId);
       const typeFor = (typeId: string | null): string | null => {
         if (!typeId) return null;
-        const type = this.db.prepare('SELECT name, paid FROM leave_types WHERE id = ?').get(typeId) as { name: string; paid: number } | undefined;
+        const type = this.db.prepare('SELECT name, paid, deductsBalance FROM leave_types WHERE id = ?').get(typeId) as { name: string; paid: number; deductsBalance: number } | undefined;
         if (!type) return null;
         const match = targetTypes.find((t) => t.name.trim() === type.name.trim());
         if (match) return match.id;
-        const made = this.createLeaveType({ companyId: targetCompanyId, name: type.name, paid: Number(type.paid) === 1 });
+        const made = this.createLeaveType({ companyId: targetCompanyId, name: type.name, paid: Number(type.paid) === 1, deductsBalance: Number(type.deductsBalance) === 1 });
         targetTypes.push(made);
         return made.id;
       };
@@ -11220,6 +11245,9 @@ export class DataStore {
       const move = this.db.prepare('UPDATE leave_requests SET employeeId = ?, companyId = ?, leaveTypeId = ?, updatedAt = ? WHERE id = ?');
       const now = new Date().toISOString();
       for (const row of moving) move.run(created.id, targetCompanyId, typeFor(row.leaveTypeId), now, row.id);
+      // Their excuses go with them.
+      const moveFile = this.db.prepare('UPDATE leave_request_files SET companyId = ? WHERE leaveRequestId = ?');
+      for (const row of moving) moveFile.run(targetCompanyId, row.id);
       this.db.prepare('UPDATE employee_files SET employeeId = ?, companyId = ? WHERE employeeId = ?').run(created.id, targetCompanyId, id);
       return this.getEmployeeById(created.id)!;
     })();
@@ -12602,7 +12630,11 @@ export class DataStore {
 
   // ─── HR: leave types ───────────────────────────────────────────────────────
   private decodeLeaveType(row: any): LeaveType {
-    return { id: row.id, companyId: row.companyId, name: row.name, paid: Boolean(row.paid), createdAt: new Date(row.createdAt), updatedAt: new Date(row.updatedAt) };
+    return {
+      id: row.id, companyId: row.companyId, name: row.name, paid: Boolean(row.paid),
+      deductsBalance: row.deductsBalance === undefined ? Boolean(row.paid) : Boolean(row.deductsBalance),
+      createdAt: new Date(row.createdAt), updatedAt: new Date(row.updatedAt),
+    };
   }
 
   listLeaveTypes(companyId: string): LeaveType[] {
@@ -12614,18 +12646,23 @@ export class DataStore {
     return row ? this.decodeLeaveType(row) : undefined;
   }
 
-  createLeaveType(input: { companyId: string; name: string; paid?: boolean }): LeaveType {
+  /** `deductsBalance` unsaid: an unpaid type never uses the balance; a paid one does, unless it is sick or special leave. */
+  createLeaveType(input: { companyId: string; name: string; paid?: boolean; deductsBalance?: boolean }): LeaveType {
     const now = new Date().toISOString();
-    const row = { id: uuid(), companyId: input.companyId, name: input.name, paid: input.paid === false ? 0 : 1, createdAt: now, updatedAt: now };
-    this.db.prepare('INSERT INTO leave_types (id, companyId, name, paid, createdAt, updatedAt) VALUES (@id, @companyId, @name, @paid, @createdAt, @updatedAt)').run(row);
+    const paid = input.paid !== false;
+    const deducts = input.deductsBalance ?? (paid && !notFromBalance(input.name));
+    const row = { id: uuid(), companyId: input.companyId, name: input.name, paid: paid ? 1 : 0, deductsBalance: deducts ? 1 : 0, createdAt: now, updatedAt: now };
+    this.db.prepare('INSERT INTO leave_types (id, companyId, name, paid, deductsBalance, createdAt, updatedAt) VALUES (@id, @companyId, @name, @paid, @deductsBalance, @createdAt, @updatedAt)').run(row);
     return this.getLeaveTypeById(row.id)!;
   }
 
-  updateLeaveType(id: string, updates: { name?: string; paid?: boolean }): LeaveType | undefined {
+  updateLeaveType(id: string, updates: { name?: string; paid?: boolean; deductsBalance?: boolean }): LeaveType | undefined {
     const existing = this.getLeaveTypeById(id);
     if (!existing) return undefined;
-    const paid = updates.paid === undefined ? (existing.paid ? 1 : 0) : updates.paid ? 1 : 0;
-    this.db.prepare('UPDATE leave_types SET name = ?, paid = ?, updatedAt = ? WHERE id = ?').run(updates.name ?? existing.name, paid, new Date().toISOString(), id);
+    const paid = updates.paid ?? existing.paid;
+    const deducts = updates.deductsBalance ?? existing.deductsBalance;
+    this.db.prepare('UPDATE leave_types SET name = ?, paid = ?, deductsBalance = ?, updatedAt = ? WHERE id = ?')
+      .run(updates.name ?? existing.name, paid ? 1 : 0, deducts ? 1 : 0, new Date().toISOString(), id);
     return this.getLeaveTypeById(id);
   }
 
@@ -12813,7 +12850,7 @@ export class DataStore {
     const targetYear = year ?? new Date().getFullYear();
     const rows = this.db
       .prepare(
-        `SELECT lr.status AS status, lr.days AS days, lr.startDate AS startDate, COALESCE(lt.paid, 1) AS paid
+        `SELECT lr.status AS status, lr.days AS days, lr.startDate AS startDate, COALESCE(lt.deductsBalance, 1) AS deducts
          FROM leave_requests lr LEFT JOIN leave_types lt ON lt.id = lr.leaveTypeId
          WHERE lr.employeeId = ?`,
       )
@@ -12822,7 +12859,8 @@ export class DataStore {
     let pending = 0;
     for (const r of rows) {
       if (new Date(r.startDate).getFullYear() !== targetYear) continue;
-      if (Number(r.paid) !== 1) continue;
+      // Only leave of a type that uses up the annual balance (sick and special leave do not).
+      if (Number(r.deducts) !== 1) continue;
       if (r.status === 'Approved') used += Number(r.days || 0);
       else if (r.status === 'Pending') pending += Number(r.days || 0);
     }

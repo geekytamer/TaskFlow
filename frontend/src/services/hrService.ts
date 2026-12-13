@@ -109,6 +109,8 @@ export interface LeaveType {
   companyId: string;
   name: string;
   paid: boolean;
+  /** Its days use up the annual balance (sick and special leave do not). */
+  deductsBalance: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -127,9 +129,14 @@ export interface LeaveRequest {
   reviewedByName?: string;
   reviewedAt?: Date;
   reviewNote?: string;
+  /** The name of the excuse attached to it (a sick note...), when there is one. */
+  fileName?: string;
   createdAt: Date;
   updatedAt: Date;
 }
+
+/** An excuse to attach: sent with the request, or later. */
+export interface LeaveFileUpload { fileName: string; mimeType?: string; contentBase64: string }
 
 export interface LeaveBalance {
   employeeId: string;
@@ -216,11 +223,11 @@ export async function getLeaveBalance(employeeId: string, year?: number): Promis
 export async function getLeaveTypes(companyId: string): Promise<LeaveType[]> {
   return apiFetch<LeaveType[]>(`/companies/${companyId}/leave-types`);
 }
-export async function createLeaveType(companyId: string, name: string, paid: boolean): Promise<LeaveType> {
-  return apiFetch<LeaveType>(`/companies/${companyId}/leave-types`, { method: 'POST', body: JSON.stringify({ name, paid }) });
+export async function createLeaveType(companyId: string, name: string, paid: boolean, deductsBalance?: boolean): Promise<LeaveType> {
+  return apiFetch<LeaveType>(`/companies/${companyId}/leave-types`, { method: 'POST', body: JSON.stringify({ name, paid, deductsBalance }) });
 }
-export async function updateLeaveType(id: string, name: string, paid: boolean): Promise<LeaveType> {
-  return apiFetch<LeaveType>(`/leave-types/${id}`, { method: 'PUT', body: JSON.stringify({ name, paid }) });
+export async function updateLeaveType(id: string, name: string, paid: boolean, deductsBalance?: boolean): Promise<LeaveType> {
+  return apiFetch<LeaveType>(`/leave-types/${id}`, { method: 'PUT', body: JSON.stringify({ name, paid, deductsBalance }) });
 }
 export async function deleteLeaveType(id: string): Promise<void> {
   await apiFetch(`/leave-types/${id}`, { method: 'DELETE' });
@@ -237,7 +244,7 @@ export async function getLeaveRequests(companyId: string, filters?: { status?: s
 }
 export async function createLeaveRequest(
   companyId: string,
-  input: { employeeId: string; leaveTypeId?: string; startDate: string; endDate: string; reason?: string },
+  input: { employeeId: string; leaveTypeId?: string; startDate: string; endDate: string; reason?: string; file?: LeaveFileUpload },
 ): Promise<LeaveRequest> {
   const data = await apiFetch<any>(`/companies/${companyId}/leave-requests`, { method: 'POST', body: JSON.stringify(input) });
   return decodeRequest(data);
@@ -249,7 +256,7 @@ export interface MyLeaveRecord {
   companyId: string;
   companyName: string;
   balance: LeaveBalance;
-  leaveTypes: Array<{ id: string; name: string; paid: boolean }>;
+  leaveTypes: Array<{ id: string; name: string; paid: boolean; deductsBalance: boolean }>;
   requests: LeaveRequest[];
 }
 export async function getMyLeave(): Promise<MyLeaveRecord[]> {
@@ -257,8 +264,24 @@ export async function getMyLeave(): Promise<MyLeaveRecord[]> {
   return (data.records ?? []).map((r) => ({ ...r, requests: (r.requests ?? []).map(decodeRequest) }));
 }
 /** Always Pending: it goes to the approvers of the company the person is registered in. */
-export async function requestMyLeave(input: { employeeId: string; leaveTypeId?: string; startDate: string; endDate: string; reason?: string }): Promise<LeaveRequest> {
+export async function requestMyLeave(input: { employeeId: string; leaveTypeId?: string; startDate: string; endDate: string; reason?: string; file?: LeaveFileUpload }): Promise<LeaveRequest> {
   return decodeRequest(await apiFetch<any>('/me/leave-requests', { method: 'POST', body: JSON.stringify(input) }));
+}
+/** Attaches (or replaces) a request's excuse: the person while it waits, or HR. */
+export const putLeaveFile = (leaveRequestId: string, file: LeaveFileUpload) =>
+  apiFetch<{ fileName: string }>(`/leave-requests/${leaveRequestId}/file`, { method: 'PUT', body: JSON.stringify(file) });
+/** Opens a request's excuse; the bytes come through the API with the login. */
+export async function openLeaveFile(leaveRequestId: string): Promise<void> {
+  const token = getStoredToken();
+  const res = await fetch(`${API_BASE}/leave-requests/${leaveRequestId}/file`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  if (!res.ok) {
+    let message = 'Could not open the file.';
+    try { const data = await res.json(); if (data?.message) message = data.message; } catch { /* keep the default */ }
+    throw new Error(message);
+  }
+  const url = URL.createObjectURL(await res.blob());
+  window.open(url, '_blank', 'noopener,noreferrer');
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 export async function setLeaveRequestStatus(id: string, status: LeaveRequestStatus, reviewNote?: string): Promise<LeaveRequest> {
   const data = await apiFetch<any>(`/leave-requests/${id}/status`, { method: 'PUT', body: JSON.stringify({ status, reviewNote }) });

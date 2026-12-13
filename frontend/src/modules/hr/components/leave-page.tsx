@@ -43,6 +43,7 @@ import { MissingCompanies } from '@/modules/groups/components/missing-companies'
 import { useCompanyAccess } from '@/modules/groups/hooks/use-company-access';
 import { mergeMissing, openCompanies } from '../lib/open-companies';
 import { companiesWithout, groupLeaveTypes, typeKey, type GroupLeaveType } from '../lib/group-leave';
+import { LeaveFileLink, LeaveFilePicker, leaveUpload } from './leave-file';
 import { MyLeaveCard } from './my-leave-card';
 import { AttendancePermissions } from './attendance-permissions';
 import { useReasonPrompt } from '@/components/ui/reason-dialog';
@@ -93,6 +94,10 @@ export function LeavePage() {
   const canManage = editIds.length > 0 || createIds.length > 0;
   const [myLeaveKey, setMyLeaveKey] = React.useState(0);
   const [paidTouched, setPaidTouched] = React.useState(false);
+  const [deductsTouched, setDeductsTouched] = React.useState(false);
+  const [newTypeDeducts, setNewTypeDeducts] = React.useState(true);
+  /** The excuse attached to the new request. */
+  const [formFile, setFormFile] = React.useState<File | null>(null);
   const [missing, setMissing] = React.useState<MissingCompany[]>([]);
   const ticket = React.useRef(latest()).current;
 
@@ -175,12 +180,13 @@ export function LeavePage() {
     if (editingType) {
       const targets = (row?.types ?? [editingType]).filter((t) => editIds.includes(t.companyId));
       // Each company keeps its own paid setting unless it was changed here.
-      failed = await eachCompany(targets, (t) => t.companyId, (t) => updateLeaveType(t.id, name, paidTouched ? newTypePaid : t.paid));
+      // So does its balance setting.
+      failed = await eachCompany(targets, (t) => t.companyId, (t) => updateLeaveType(t.id, name, paidTouched ? newTypePaid : t.paid, deductsTouched ? newTypeDeducts : undefined));
     } else {
-      failed = await eachCompany(companiesWithout(name, createIds, types), (id) => id, (id) => createLeaveType(id, name, newTypePaid));
+      failed = await eachCompany(companiesWithout(name, createIds, types), (id) => id, (id) => createLeaveType(id, name, newTypePaid, newTypePaid && newTypeDeducts));
     }
     setEditingType(null);
-    setNewTypeName(''); setNewTypePaid(true); setPaidTouched(false);
+    setNewTypeName(''); setNewTypePaid(true); setPaidTouched(false); setNewTypeDeducts(true); setDeductsTouched(false);
     setTypeDialogOpen(false);
     await load();
     reportFailed(failed, tr('Could not save leave type everywhere', 'تعذر حفظ نوع الإجازة في كل الشركات'));
@@ -210,9 +216,11 @@ export function LeavePage() {
         startDate: form.startDate,
         endDate: form.endDate,
         reason: form.reason.trim() || undefined,
+        file: formFile ? await leaveUpload(formFile) : undefined,
       });
       setDialogOpen(false);
       setForm({ employeeId: '', leaveTypeId: '', startDate: '', endDate: '', reason: '' });
+      setFormFile(null);
       await load();
       toast({ title: tr('Leave request submitted', 'تم تقديم طلب الإجازة') });
     } catch (error: any) {
@@ -299,6 +307,7 @@ export function LeavePage() {
                     <TableCell>
                       {typeName(r.leaveTypeId)}
                       {r.reason && <div className="mt-0.5 max-w-[16rem] whitespace-pre-wrap break-words text-xs text-muted-foreground">{r.reason}</div>}
+                      <LeaveFileLink requestId={r.id} fileName={r.fileName} />
                     </TableCell>
                     <TableCell className="text-sm">{fmt(r.startDate)} – {fmt(r.endDate)}</TableCell>
                     <TableCell className="text-end">{r.days}</TableCell>
@@ -349,7 +358,7 @@ export function LeavePage() {
             <Card>
               <CardHeader className="pb-3">
                 <CardTitle className="text-base">{tr('Leave Types', 'أنواع الإجازات')}</CardTitle>
-                <CardDescription>{tr('Paid types draw down the annual allowance.', 'الأنواع المدفوعة تُخصم من الرصيد السنوي.')}</CardDescription>
+                <CardDescription>{tr('Choose for each type whether its days come off the annual balance.', 'اختر لكل نوع هل تُخصم أيامه من رصيد الإجازة السنوية.')}</CardDescription>
               </CardHeader>
               <CardContent className="space-y-3">
                 <div className="space-y-2">
@@ -364,7 +373,12 @@ export function LeavePage() {
                             <Badge variant="outline" className={row.paid ? 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-500/30' : 'bg-muted/50 text-muted-foreground border-border'}>
                               {row.mixed ? tr('Paid in some', 'مدفوعة في بعضها') : row.paid ? tr('Paid', 'مدفوعة') : tr('Unpaid', 'غير مدفوعة')}
                             </Badge>
-                            <button type="button" onClick={() => { setEditingType(row.types[0]); setNewTypeName(row.name); setNewTypePaid(row.paid); setPaidTouched(false); setTypeDialogOpen(true); }} className="text-muted-foreground hover:text-foreground" aria-label={tr(`Edit ${row.name}`, `تعديل ${row.name}`)}><Pencil className="h-3.5 w-3.5" /></button>
+                            {row.paid && (
+                              <Badge variant="outline" className="bg-muted/50 text-muted-foreground border-border">
+                                {row.deductsMixed ? tr('From the balance in some', 'تُخصم في بعضها') : row.deducts ? tr('From the balance', 'تُخصم من الرصيد') : tr('Not from the balance', 'لا تُخصم من الرصيد')}
+                              </Badge>
+                            )}
+                            <button type="button" onClick={() => { setEditingType(row.types[0]); setNewTypeName(row.name); setNewTypePaid(row.paid); setPaidTouched(false); setNewTypeDeducts(row.deducts); setDeductsTouched(false); setTypeDialogOpen(true); }} className="text-muted-foreground hover:text-foreground" aria-label={tr(`Edit ${row.name}`, `تعديل ${row.name}`)}><Pencil className="h-3.5 w-3.5" /></button>
                             <button type="button" onClick={() => handleDeleteType(row)} className="text-muted-foreground hover:text-destructive" aria-label={tr(`Delete ${row.name}`, `حذف ${row.name}`)}><Trash2 className="h-3.5 w-3.5" /></button>
                           </div>
                         </div>
@@ -373,7 +387,7 @@ export function LeavePage() {
                             type="button"
                             className="mt-1 text-start text-xs text-amber-700 hover:underline dark:text-amber-300"
                             onClick={async () => {
-                              const failed = await eachCompany(lacking, (id) => id, (id) => createLeaveType(id, row.name, row.paid));
+                              const failed = await eachCompany(lacking, (id) => id, (id) => createLeaveType(id, row.name, row.paid, row.deducts));
                               await load();
                               reportFailed(failed, tr('Could not add leave type everywhere', 'تعذر إضافة نوع الإجازة في كل الشركات'));
                             }}
@@ -386,7 +400,7 @@ export function LeavePage() {
                   })}
                 </div>
                 <div className="border-t pt-3">
-                  <Button size="sm" variant="outline" onClick={() => { setEditingType(null); setNewTypeName(''); setNewTypePaid(true); setPaidTouched(false); setTypeDialogOpen(true); }}>
+                  <Button size="sm" variant="outline" onClick={() => { setEditingType(null); setNewTypeName(''); setNewTypePaid(true); setPaidTouched(false); setNewTypeDeducts(true); setDeductsTouched(false); setTypeDialogOpen(true); }}>
                     <Plus className="me-1.5 h-3.5 w-3.5" />{tr('Add leave type', 'إضافة نوع إجازة')}
                   </Button>
                 </div>
@@ -397,7 +411,7 @@ export function LeavePage() {
           <Card>
             <CardHeader className="pb-3">
               <CardTitle className="text-base">{tr('Balances', 'الأرصدة')}</CardTitle>
-              <CardDescription>{tr('Paid leave remaining this year.', 'الإجازة المدفوعة المتبقية هذا العام.')}</CardDescription>
+              <CardDescription>{tr('Annual leave remaining this year.', 'المتبقي من الإجازة السنوية هذا العام.')}</CardDescription>
             </CardHeader>
             <CardContent className="space-y-2">
               {employees.length === 0 && <p className="text-sm text-muted-foreground">{tr('No employees yet.', 'لا يوجد موظفون بعد.')}</p>}
@@ -457,6 +471,7 @@ export function LeavePage() {
               <Label>{tr('Reason', 'السبب')}</Label>
               <Textarea value={form.reason} onChange={(e) => setForm((p) => ({ ...p, reason: e.target.value }))} />
             </div>
+            <LeaveFilePicker value={formFile} onChange={setFormFile} id="hr-leave-file" />
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setDialogOpen(false)}>{tr('Cancel', 'إلغاء')}</Button>
@@ -483,6 +498,15 @@ export function LeavePage() {
               <Label className="cursor-default">{tr('Paid leave', 'إجازة مدفوعة')}</Label>
               <Switch checked={newTypePaid} onCheckedChange={(v) => { setNewTypePaid(v); setPaidTouched(true); }} />
             </div>
+            {newTypePaid && (
+              <div className="flex items-center justify-between gap-3 rounded-md border px-3 py-2">
+                <div>
+                  <Label htmlFor="leave-type-deducts" className="cursor-default">{tr('Comes off the annual balance', 'تُخصم من رصيد الإجازة السنوية')}</Label>
+                  <p className="text-xs text-muted-foreground">{tr('Turn off for sick or special leave.', 'أطفئه للإجازة المرضية أو الخاصة.')}</p>
+                </div>
+                <Switch id="leave-type-deducts" checked={newTypeDeducts} onCheckedChange={(v) => { setNewTypeDeducts(v); setDeductsTouched(true); }} />
+              </div>
+            )}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setTypeDialogOpen(false)}>{tr('Cancel', 'إلغاء')}</Button>

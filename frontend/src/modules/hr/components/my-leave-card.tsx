@@ -19,6 +19,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { useI18n } from '@/context/i18n-context';
 import { useToast } from '@/hooks/use-toast';
 import { getMyLeave, requestMyLeave, type LeaveRequestStatus, type MyLeaveRecord } from '@/services/hrService';
+import { LeaveFileAttach, LeaveFileLink, LeaveFilePicker, leaveUpload } from './leave-file';
 
 const STATUS_TEXT: Record<LeaveRequestStatus, [string, string]> = {
   Pending: ['Waiting for approval', 'بانتظار الموافقة'],
@@ -38,6 +39,8 @@ export function MyLeaveCard({ onChanged, refreshKey = 0 }: { onChanged?: () => v
   const [open, setOpen] = React.useState(false);
   const [form, setForm] = React.useState(EMPTY);
   const [saving, setSaving] = React.useState(false);
+  /** A sick note or other excuse sent with the request. */
+  const [file, setFile] = React.useState<File | null>(null);
 
   const load = React.useCallback(async () => {
     try {
@@ -55,6 +58,7 @@ export function MyLeaveCard({ onChanged, refreshKey = 0 }: { onChanged?: () => v
 
   const start = () => {
     setForm({ ...EMPTY, employeeId: records[0].employeeId });
+    setFile(null);
     setOpen(true);
   };
 
@@ -68,8 +72,10 @@ export function MyLeaveCard({ onChanged, refreshKey = 0 }: { onChanged?: () => v
         startDate: form.startDate,
         endDate: form.endDate,
         reason: form.reason.trim() || undefined,
+        file: file ? await leaveUpload(file) : undefined,
       });
       setOpen(false);
+      setFile(null);
       await load();
       onChanged?.();
       toast({ title: tr('Request sent for approval', 'أُرسل الطلب للموافقة') });
@@ -109,6 +115,8 @@ export function MyLeaveCard({ onChanged, refreshKey = 0 }: { onChanged?: () => v
                     <span className="min-w-0">
                       <span className="tabular-nums">{fmt(q.startDate)} – {fmt(q.endDate)} <span className="text-muted-foreground">({q.days})</span></span>
                       {q.reason && <span className="block truncate text-xs text-muted-foreground" title={q.reason}>{q.reason}</span>}
+                      <LeaveFileLink requestId={q.id} fileName={q.fileName} />
+                      {q.status === 'Pending' && <LeaveFileAttach requestId={q.id} hasFile={Boolean(q.fileName)} onDone={() => { void load(); }} />}
                       {q.reviewNote && q.status === 'Rejected' && (
                         <span className="block whitespace-pre-wrap break-words text-xs text-destructive" dir="auto">{tr('Why rejected: ', 'سبب الرفض: ')}{q.reviewNote}</span>
                       )}
@@ -164,6 +172,7 @@ export function MyLeaveCard({ onChanged, refreshKey = 0 }: { onChanged?: () => v
               <Label>{tr('Reason', 'السبب')}</Label>
               <Textarea value={form.reason} onChange={(e) => setForm((p) => ({ ...p, reason: e.target.value }))} />
             </div>
+            <LeaveFilePicker value={file} onChange={setFile} id="my-leave-file" />
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setOpen(false)}>{tr('Cancel', 'إلغاء')}</Button>
