@@ -24623,6 +24623,17 @@ export class DataStore {
   }
 
   /** Returns the stored file bytes (and metadata needed to serve them), if any. */
+  /** Attachments of a company on one record holding exactly these bytes (sizes compared first, so few files are read). */
+  findSameContentAttachments(companyId: string, entityType: RecordEntityType, entityId: string, content: Buffer): RecordAttachment[] {
+    const rows = this.db.prepare(
+      `SELECT ${DataStore.recordAttachmentColumns}, content AS body FROM record_attachments
+       WHERE companyId = ? AND entityType = ? AND entityId = ? AND content IS NOT NULL AND length(content) = ? ORDER BY createdAt`,
+    ).all(companyId, entityType, entityId, content.length) as any[];
+    return rows
+      .filter((row) => (Buffer.isBuffer(row.body) ? row.body : Buffer.from(row.body)).equals(content))
+      .map(({ body: _body, ...row }) => this.decodeRecordAttachment(row));
+  }
+
   getRecordAttachmentContent(
     id: string,
   ): { fileName: string; mimeType?: string; content: Buffer } | undefined {

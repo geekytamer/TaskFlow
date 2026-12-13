@@ -1,10 +1,12 @@
 import zlib from 'zlib';
+import type { Ocr } from './ocr';
 
 /**
  * Text out of a file, so documents can be searched and read (spec
  * 2026-11-06-documents-hub-design, stage 4). Plain text, Word/Excel/PowerPoint
- * (zip + XML, read here) and PDF (pdf.js through unpdf). Images would need OCR,
- * which is not installed: they are reported as unsupported, never guessed.
+ * (zip + XML, read here) and PDF (pdf.js through unpdf). Images and scanned
+ * PDFs are read by the server's own OCR when it is installed (ocr.ts); without
+ * it they are reported as unsupported, never guessed.
  */
 
 export type ExtractStatus = 'ok' | 'empty' | 'unsupported' | 'failed';
@@ -130,18 +132,41 @@ async function pdfText(buf: Buffer): Promise<string> {
   try { return await Promise.race([work, timeout]); } finally { clearTimeout(timer); }
 }
 
+/** Marks text read from a scan; a scan that gave nothing is not tried again. */
+export const SCAN_NOTE = 'Read from a scan.';
+export const SCAN_EMPTY_NOTE = 'No text found in the scan.';
+export const NO_OCR_NOTE = 'Reading text in images (OCR) is not available yet.';
+
 const finish = (text: string): Extracted => {
   const clean = text.replace(/\u0000/g, '').replace(/\r\n?/g, '\n').trim();
   if (!clean) return { status: 'empty', text: '' };
   return { status: 'ok', text: clean.slice(0, MAX_TEXT_CHARS) };
 };
 
+const scanned = (text: string): Extracted => {
+  // The reader wraps lines in direction marks; they are noise in stored text.
+  const read = finish(text.replace(/[\u200e\u200f\u202a-\u202e]/g, ''));
+  return { ...read, note: read.status === 'ok' ? SCAN_NOTE : SCAN_EMPTY_NOTE };
+};
+
+/** An image or a PDF: what OCR could read in it. */
+export const isScannable = (fileName: string, mimeType?: string): boolean => {
+  const type = (mimeType ?? '').toLowerCase();
+  const e = ext(fileName);
+  return type === 'application/pdf' || e === 'pdf' || ((type.startsWith('image/') || IMAGE_EXTS.has(e)) && !['gif', 'heic'].includes(e));
+};
+
 /** Text of an uploaded file. Never throws: a file we can't read says why. */
-export async function extractFileText(file: { fileName: string; mimeType?: string; content: Buffer }): Promise<Extracted> {
+export async function extractFileText(file: { fileName: string; mimeType?: string; content: Buffer }, ocr?: Ocr): Promise<Extracted> {
   const type = (file.mimeType ?? '').toLowerCase();
   const e = ext(file.fileName);
   try {
-    if (type === 'application/pdf' || e === 'pdf') return finish(await pdfText(file.content));
+    if (type === 'application/pdf' || e === 'pdf') {
+      const read = finish(await pdfText(file.content));
+      // A PDF of scanned pages carries no text of its own.
+      if (read.status === 'empty' && ocr && await ocr.available()) return scanned(await ocr.pdf(file.content));
+      return read;
+    }
     if (OFFICE_EXTS.has(e) || type.includes('officedocument') || type.includes('opendocument')) {
       const kind = OFFICE_EXTS.has(e) ? e : type.includes('wordprocessing') ? 'docx' : type.includes('sheet') ? 'xlsx' : type.includes('presentation') ? 'pptx' : 'odt';
       return finish(officeText(file.content, kind));
@@ -150,7 +175,10 @@ export async function extractFileText(file: { fileName: string; mimeType?: strin
       const raw = file.content.toString('utf8');
       return finish(/html|xml/.test(type) || ['html', 'htm', 'xml'].includes(e) ? markupToText(raw) : raw);
     }
-    if (type.startsWith('image/') || IMAGE_EXTS.has(e)) return { status: 'unsupported', text: '', note: 'Reading text in images (OCR) is not available yet.' };
+    if (type.startsWith('image/') || IMAGE_EXTS.has(e)) {
+      if (isScannable(file.fileName, file.mimeType) && ocr && await ocr.available()) return scanned(await ocr.image(file.content));
+      return { status: 'unsupported', text: '', note: NO_OCR_NOTE };
+    }
     return { status: 'unsupported', text: '', note: 'This kind of file cannot be read as text.' };
   } catch (error) {
     return { status: 'failed', text: '', note: error instanceof Error ? error.message.slice(0, 200) : 'Could not read the file.' };

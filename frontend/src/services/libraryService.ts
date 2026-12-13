@@ -124,13 +124,24 @@ export async function getLibrary(
 
 export async function uploadToLibrary(
   companyId: string,
-  data: { fileName: string; mimeType?: string; sizeBytes?: number; contentBase64: string; folder?: string; sectionId?: string; people?: FilePerson[]; thumbBase64?: string; campaignId?: string } & LibraryContract & PaperFields,
-): Promise<void> {
-  await apiFetch(`/companies/${companyId}/library/files`, {
+  data: {
+    fileName: string; mimeType?: string; sizeBytes?: number; contentBase64: string; folder?: string;
+    /** A section id, or "auto": the one its name points to. */
+    sectionId?: string; people?: FilePerson[]; thumbBase64?: string; campaignId?: string;
+    /** Already in the library (the same bytes, under any name or folder): not added again; the answer names that file. */
+    skipSame?: boolean;
+  } & LibraryContract & PaperFields,
+): Promise<{ id: string; skipped?: boolean; fileName?: string; folder?: string }> {
+  return apiFetch<{ id: string; skipped?: boolean; fileName?: string; folder?: string }>(`/companies/${companyId}/library/files`, {
     method: 'POST',
     body: JSON.stringify(data),
   });
 }
+
+/** A file nobody placed yet, and the section its name or words point to. */
+export interface SortSuggestion { kind: 'attachment'; id: string; fileName: string; folder: string | null; from: string; to: string; because: string }
+export const getLibrarySuggestions = (companyId: string) =>
+  apiFetch<{ items: SortSuggestion[]; truncated: boolean }>(`/companies/${companyId}/library/suggestions`);
 
 export async function updateLibraryFile(
   attachmentId: string,

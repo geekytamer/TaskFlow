@@ -19,6 +19,7 @@ import { sweepShipments } from './logistics/shipments';
 import { sendNotificationEmail, sendPasswordEmail, type PasswordEmailSender } from './email';
 import { sendEmailSummaries } from './email-summary';
 import { makePasswordLinkSender, registerPasswordRoutes } from './routes/password';
+import { serverOcr, type Ocr } from './documents/ocr';
 import { registerTaskPartRoutes } from './routes/task-parts';
 import { registerTaskChecklistRoutes } from './routes/task-checklist';
 import { unusablePassword } from './auth/password-tokens';
@@ -315,6 +316,8 @@ export interface CreateServerOptions extends DataStoreOptions {
   portalCompanyId?: string;
   /** Sends password links (invitation, reset). Overridden in tests. */
   sendPasswordEmail?: PasswordEmailSender;
+  /** Reads images and scanned PDFs. Default: the server's own (off under tests); null turns it off. */
+  ocr?: Ocr | null;
   /** Sends portal invitation emails. Overridden in tests. */
   sendPortalInvite?: PortalInviteSender;
   /** Document renderer for the client portal's invoices, receipts and statements. Tests pass a fake. */
@@ -2406,7 +2409,7 @@ export function createServer(options: CreateServerOptions = {}) {
   // What route modules (src/routes) get from here: the store and the guards above.
   // Text of files and generated documents, for library search and the assistant.
   // resolveDocumentContext is defined further down; it is only called after start-up.
-  const documentText = new DocumentTextIndex(store, (doc) => resolveDocumentContext(doc), logger);
+  const documentText = new DocumentTextIndex(store, (doc) => resolveDocumentContext(doc), logger, options.ocr === null ? undefined : options.ocr ?? (process.env.NODE_ENV === 'test' ? undefined : serverOcr));
   if (options.documentTextBackfill ?? process.env.NODE_ENV !== 'test') {
     setTimeout(() => { void documentText.backfill(); }, 3000).unref();
   }
