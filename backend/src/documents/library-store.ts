@@ -73,6 +73,21 @@ const TABLE: Readonly<Record<FileKind, string>> = { attachment: 'record_attachme
 export class LibraryStore {
   constructor(private readonly db: Database.Database, private readonly people: LibraryPeople) {}
 
+  /** Migration 200: a private file given to a role, team or department, besides people by name (owner 2026-12-13). */
+  static migrateFileGrants(db: Database.Database): void {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS library_file_grants (
+        sourceKind TEXT NOT NULL, sourceId TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL, level TEXT NOT NULL,
+        PRIMARY KEY (sourceKind, sourceId, kind, value)
+      );
+    `);
+    for (const [kind, table] of Object.entries(TABLE)) {
+      db.exec(`CREATE TRIGGER IF NOT EXISTS library_${kind}_grants_gone AFTER DELETE ON ${table} BEGIN
+        DELETE FROM library_file_grants WHERE sourceKind = '${kind}' AND sourceId = OLD.id;
+      END;`);
+    }
+  }
+
   /** Migration 195. */
   static migrate(db: Database.Database): void {
     db.exec(`
@@ -220,19 +235,23 @@ export class LibraryStore {
   grantLevel(userId: string, companyId: string, sectionId: string): Level | null | undefined {
     const grants = this.grants(companyId, sectionId);
     if (!grants.length) return undefined;
-    const role = this.people.roleIn(userId, companyId);
-    const holds = (g: Grant): boolean => {
-      switch (g.kind) {
-        case 'user': return g.value === userId;
-        case 'role': return Boolean(role) && g.value === role;
-        case 'department':
-          return Boolean(this.db.prepare("SELECT 1 FROM employees WHERE userId = ? AND companyId = ? AND departmentId = ? AND status != 'Terminated' LIMIT 1").get(userId, companyId, g.value));
-        case 'team':
-          return this.people.teamMembers(g.value).some((m) => (m.kind === 'user' ? m.value === userId : m.value === role));
-        default: return false;
+    return best(grants.filter((g) => this.holds(userId, companyId, g)).map((g) => g.level));
+  }
+
+  /** Whether a person is who a grant names: them, their role, a team or a department of theirs, in this company. */
+  private holds(userId: string, companyId: string, g: Grant): boolean {
+    const role = () => this.people.roleIn(userId, companyId);
+    switch (g.kind) {
+      case 'user': return g.value === userId;
+      case 'role': return g.value === role();
+      case 'department':
+        return Boolean(this.db.prepare("SELECT 1 FROM employees WHERE userId = ? AND companyId = ? AND departmentId = ? AND status != 'Terminated' LIMIT 1").get(userId, companyId, g.value));
+      case 'team': {
+        const r = role();
+        return this.people.teamMembers(g.value).some((m) => (m.kind === 'user' ? m.value === userId : Boolean(r) && m.value === r));
       }
-    };
-    return best(grants.filter(holds).map((g) => g.level));
+      default: return false;
+    }
   }
 
   // ── Files ──────────────────────────────────────────────────────────
@@ -251,7 +270,10 @@ export class LibraryStore {
   /** A person's level on a private file: its owners, its people, and its private section's people. */
   privateLevel(userId: string, file: FileRef): Level | null {
     if (this.isOwner(userId, file.companyId)) return 'manage';
-    const own = this.filePeople(file.kind, file.id).find((p) => p.userId === userId)?.level ?? null;
+    const named = this.filePeople(file.kind, file.id).find((p) => p.userId === userId)?.level ?? null;
+    // Given to a role, team or department of theirs, in the file's company.
+    const byGroup = best(this.fileGrants(file.kind, file.id).filter((g) => this.holds(userId, file.companyId, g)).map((g) => g.level));
+    const own = best([named, byGroup].filter((l): l is Level => Boolean(l)));
     // A file made private by itself stays with its own people, wherever it is kept.
     if (file.isPrivate || !file.sectionId || isBuiltIn(file.sectionId)) return own;
     const section = this.customSection(file.sectionId);
@@ -270,12 +292,20 @@ export class LibraryStore {
     return this.db.prepare('SELECT userId, level FROM library_file_people WHERE sourceKind = ? AND sourceId = ? ORDER BY userId').all(kind, id) as FilePerson[];
   }
 
-  setFileAccess(file: FileRef, access: { isPrivate: boolean; people: FilePerson[] }): void {
+  /** A private file's roles, teams and departments (people by name are filePeople). */
+  fileGrants(kind: FileKind, id: string): Grant[] {
+    return this.db.prepare('SELECT kind, value, level FROM library_file_grants WHERE sourceKind = ? AND sourceId = ? ORDER BY kind, value').all(kind, id) as Grant[];
+  }
+
+  setFileAccess(file: FileRef, access: { isPrivate: boolean; people: FilePerson[]; grants?: Grant[] }): void {
     this.db.transaction(() => {
       this.db.prepare(`UPDATE ${TABLE[file.kind]} SET isPrivate = ? WHERE id = ?`).run(access.isPrivate ? 1 : 0, file.id);
       this.db.prepare('DELETE FROM library_file_people WHERE sourceKind = ? AND sourceId = ?').run(file.kind, file.id);
+      this.db.prepare('DELETE FROM library_file_grants WHERE sourceKind = ? AND sourceId = ?').run(file.kind, file.id);
       const add = this.db.prepare('INSERT OR REPLACE INTO library_file_people (sourceKind, sourceId, userId, level) VALUES (?, ?, ?, ?)');
+      const addGrant = this.db.prepare('INSERT OR REPLACE INTO library_file_grants (sourceKind, sourceId, kind, value, level) VALUES (?, ?, ?, ?, ?)');
       if (access.isPrivate) for (const p of access.people) add.run(file.kind, file.id, p.userId, p.level);
+      if (access.isPrivate) for (const g of access.grants ?? []) if (g.kind !== 'user') addGrant.run(file.kind, file.id, g.kind, g.value, g.level);
       if (this.isPrivate({ ...file, isPrivate: access.isPrivate })) this.forgetNames(file);
     })();
   }

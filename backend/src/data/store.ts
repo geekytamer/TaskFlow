@@ -6482,6 +6482,11 @@ export class DataStore {
           PersonalStore.migrate(this.db);
         },
       },
+      {
+        // A private library file can be given to a role, team or department, not only people by name (owner 2026-12-13).
+        id: '200_library_file_grants',
+        run: () => LibraryStore.migrateFileGrants(this.db),
+      },
     ];
 
     migrations.forEach((migration) => {

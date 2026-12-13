@@ -16,11 +16,12 @@ import { useToast } from '@/hooks/use-toast';
 import { displayName } from '@/lib/display-name';
 import { readFileAsDataUrl } from '@/services/financeService';
 import {
-  getLibrarySuggestions, moveToSection, uploadToLibrary, type LibrarySection, type SortSuggestion,
+  getLibrarySuggestions, moveToSection, splitAccess, uploadToLibrary, type Grant, type LibrarySection, type SortSuggestion,
 } from '@/services/libraryService';
 import { fromDrop, fromInput, planUpload, type PickedFile, type PlannedFile } from '../lib/bulk-files';
 import { sortReason } from '../lib/library-folders';
 import { makeThumb } from '../lib/thumb';
+import { GrantList } from './library-access';
 
 type FileState = 'waiting' | 'done' | 'skipped' | 'failed';
 const AUTO = 'auto';
@@ -33,7 +34,7 @@ export function BulkUploadDialog({
   companyId: string;
   /** On a whole group: which company the files go to. */
   target?: React.ReactNode;
-  /** Sections this person may add to there; private ones are not offered (each private file names its own people). */
+  /** Sections this person may add to there. */
   sections: LibrarySection[];
   onUploaded: () => void;
 }) {
@@ -41,19 +42,22 @@ export function BulkUploadDialog({
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
   const n = (v: number) => v.toLocaleString(language === 'ar' ? 'ar-OM' : 'en');
   const { toast } = useToast();
-  const open_ = sections.filter((s) => !s.isPrivate && s.id !== 'private');
+  // Private sections other than "Private" itself keep their own people; "Private" asks who sees these files.
+  const open_ = sections.filter((s) => !s.isPrivate || s.id === 'private');
   const [plan, setPlan] = React.useState<PlannedFile[]>([]);
   const [state, setState] = React.useState<FileState[]>([]);
   /** For a copy: the file already in the library it matches. */
   const [copyOf, setCopyOf] = React.useState<Record<number, string>>({});
   const [section, setSection] = React.useState(AUTO);
+  const [who, setWho] = React.useState<Grant[]>([]);
+  const isPrivate = section === 'private';
   const [running, setRunning] = React.useState(false);
   const [over, setOver] = React.useState(false);
   const stop = React.useRef(false);
   const folderInput = React.useRef<HTMLInputElement | null>(null);
 
   React.useEffect(() => {
-    if (open) { setPlan([]); setState([]); setSection(AUTO); stop.current = false; }
+    if (open) { setPlan([]); setState([]); setSection(AUTO); setWho([]); stop.current = false; }
   }, [open]);
   // The dialog's content mounts after it opens: the folder picker's attributes (not in React's types) are set as the input appears.
   const folderPicker = React.useCallback((el: HTMLInputElement | null) => {
@@ -90,6 +94,7 @@ export function BulkUploadDialog({
           contentBase64: await readFileAsDataUrl(p.file),
           folder: p.folder,
           sectionId: section,
+          ...(isPrivate ? splitAccess(who) : {}),
           thumbBase64: await makeThumb(p.file),
           skipSame: true,
         });
@@ -162,6 +167,13 @@ export function BulkUploadDialog({
                   </SelectContent>
                 </Select>
               </div>
+              {isPrivate && (
+                <div className="space-y-2">
+                  <Label>{tr('Who can open these files', 'من يستطيع فتح هذه الملفات')}</Label>
+                  <GrantList companyId={companyId} grants={who} onChange={setWho} />
+                  <p className="text-sm text-muted-foreground">{tr('People by name, or everyone in a role, team or department. You and the library owner can open them too; system admins cannot.', 'أشخاص بالاسم، أو كل من في منصب أو فريق أو قسم. أنت ومالك المكتبة تستطيعان فتحها أيضاً، ومدير النظام لا يستطيع.')}</p>
+                </div>
+              )}
               {(running || finished > 0) && (
                 <div className="space-y-1">
                   <Progress value={sendable.length ? (finished / sendable.length) * 100 : 0} />
