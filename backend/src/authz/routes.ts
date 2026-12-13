@@ -362,7 +362,9 @@ export function registerAuthzRoutes(app: Express, ctx: RouteContext, extras: Aut
 
   const peopleContext = (companyId: string) => {
     const members = new Set(store.listUsersByCompany(companyId).map((u) => u.id));
-    const linked = new Set(store.authz.employeeLines(companyId).filter((e) => e.userId).map((e) => e.userId!));
+    // A staff record anywhere in the group counts: a person of the head office may be on a member company's payroll.
+    const linked = new Set([companyId, ...store.sisterCompanyIds(companyId)]
+      .flatMap((id) => store.authz.employeeLines(id).filter((e) => e.userId).map((e) => e.userId!)));
     return { members, linked, groups: groupRolesIn(companyId) };
   };
 
