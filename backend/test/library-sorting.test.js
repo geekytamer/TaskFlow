@@ -49,21 +49,36 @@ for (const engine of ['legacy', 'v2']) {
     assert.notEqual(sectionOf(asManager.body.id), 'contracts');
   });
 
-  test(`sending the same file again in the same folder is skipped, not doubled (${engine})`, async () => {
+  test(`a file already in the library is not added again, whatever its name or folder (${engine})`, async () => {
     const { co, mk, as, store } = setup(engine);
     const admin = as(mk('Admin'));
-    const body = { fileName: 'a.txt', mimeType: 'text/plain', contentBase64: txt('hello'), sizeBytes: 5, folder: 'Old/2024', skipSame: true };
-    const first = await admin.post(`/companies/${co.id}/library/files`, body);
+    const send = (body) => admin.post(`/companies/${co.id}/library/files`, { mimeType: 'text/plain', skipSame: true, ...body });
+    const first = await send({ fileName: 'a.txt', contentBase64: txt('hello'), folder: 'Old/2024' });
     assert.equal(first.status, 201);
-    const again = await admin.post(`/companies/${co.id}/library/files`, body);
+    const again = await send({ fileName: 'a.txt', contentBase64: txt('hello'), folder: 'Old/2024' });
     assert.equal(again.status, 200);
     assert.equal(again.body.skipped, true);
     assert.equal(again.body.id, first.body.id);
-    const otherFolder = await admin.post(`/companies/${co.id}/library/files`, { ...body, folder: 'Old/2025' });
-    assert.equal(otherFolder.status, 201, 'another folder is another file');
-    const noFlag = await admin.post(`/companies/${co.id}/library/files`, { ...body, skipSame: undefined });
+    const renamed = await send({ fileName: 'copy of a.txt', contentBase64: txt('hello'), folder: 'Elsewhere' });
+    assert.equal(renamed.body.skipped, true, 'same bytes under another name and folder');
+    assert.equal(renamed.body.fileName, 'a.txt', 'it says which file it already is');
+    assert.equal(renamed.body.folder, 'Old/2024');
+    const sameSizeOther = await send({ fileName: 'a.txt', contentBase64: txt('HELLO'), folder: 'Old/2024' });
+    assert.equal(sameSizeOther.status, 201, 'same name, size and folder but other bytes is another file');
+    const noFlag = await send({ fileName: 'a.txt', contentBase64: txt('hello'), skipSame: undefined });
     assert.equal(noFlag.status, 201, 'without the flag, as before');
     assert.equal(store.listRecordAttachments(co.id, 'company', co.id).length, 3);
+  });
+
+  test(`a private copy the person cannot see is not given away by the duplicate check (${engine})`, async () => {
+    const { co, mk, as, owner } = setup(engine);
+    const ownerApi = as(owner);
+    const secret = await ownerApi.post(`/companies/${co.id}/library/files`, { fileName: 'merger.txt', mimeType: 'text/plain', contentBase64: txt('the secret terms'), sectionId: 'private', people: [] });
+    assert.equal(secret.status, 201, JSON.stringify(secret.body));
+    const admin = as(mk('Admin'));
+    const mine = await admin.post(`/companies/${co.id}/library/files`, { fileName: 'terms.txt', mimeType: 'text/plain', contentBase64: txt('the secret terms'), skipSame: true });
+    assert.equal(mine.status, 201, 'added as a new file, not "already there"');
+    assert.notEqual(mine.body.id, secret.body.id);
   });
 
   test(`suggestions list unplaced files by name and by the words read inside, and accepting one moves it (${engine})`, async () => {

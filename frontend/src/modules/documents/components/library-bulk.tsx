@@ -43,6 +43,8 @@ export function BulkUploadDialog({
   const open_ = sections.filter((s) => !s.isPrivate && s.id !== 'private');
   const [plan, setPlan] = React.useState<PlannedFile[]>([]);
   const [state, setState] = React.useState<FileState[]>([]);
+  /** For a copy: the file already in the library it matches. */
+  const [copyOf, setCopyOf] = React.useState<Record<number, string>>({});
   const [section, setSection] = React.useState(AUTO);
   const [running, setRunning] = React.useState(false);
   const [over, setOver] = React.useState(false);
@@ -63,6 +65,7 @@ export function BulkUploadDialog({
     const next = planUpload(picked);
     setPlan(next);
     setState(next.map(() => 'waiting'));
+    setCopyOf({});
   };
 
   const sendable = plan.filter((p) => !p.tooBig);
@@ -90,6 +93,10 @@ export function BulkUploadDialog({
           skipSame: true,
         });
         next[i] = sent?.skipped ? 'skipped' : 'done';
+        if (sent?.skipped && sent.fileName) {
+          const where = sent.folder ? `${sent.folder} / ${sent.fileName}` : sent.fileName;
+          setCopyOf((prev) => ({ ...prev, [i]: where }));
+        }
       } catch {
         next[i] = 'failed';
       }
@@ -106,7 +113,7 @@ export function BulkUploadDialog({
   };
 
   const statusText = (s: FileState, big: boolean) => (big ? tr('Over 20 MB', 'أكبر من ٢٠ ميغا')
-    : s === 'done' ? tr('Uploaded', 'رُفع') : s === 'skipped' ? tr('Already there', 'موجود من قبل') : s === 'failed' ? tr('Failed', 'فشل') : '');
+    : s === 'done' ? tr('Uploaded', 'رُفع') : s === 'skipped' ? tr('Copy: already in the library', 'مكرر: موجود من قبل') : s === 'failed' ? tr('Failed', 'فشل') : '');
 
   return (
     <Dialog open={open} onOpenChange={(v) => { if (!running) onOpenChange(v); }}>
@@ -114,8 +121,8 @@ export function BulkUploadDialog({
         <DialogHeader>
           <DialogTitle>{tr('Upload a whole folder', 'رفع مجلد كامل')}</DialogTitle>
           <DialogDescription>
-            {tr('Every file inside goes up, with the folders inside it kept as library folders. Files already there are not sent twice, so if the connection drops, just send the folder again.',
-              'كل الملفات داخله تُرفع، والمجلدات التي بداخله تبقى مجلدات في المكتبة. الملف الموجود من قبل لا يتكرر، فإذا انقطع الاتصال أرسل المجلد مرة ثانية.')}
+            {tr('Every file inside goes up, with the folders inside it kept as library folders, each file in the section it belongs to. A file already in the library — even under another name or in another folder — is not added again, so if the connection drops, just send the folder again.',
+              'كل الملفات داخله تُرفع، والمجلدات التي بداخله تبقى مجلدات في المكتبة، وكل ملف يذهب لقسمه. الملف الموجود في المكتبة من قبل لا يتكرر حتى لو كان باسم آخر أو في مجلد آخر، فإذا انقطع الاتصال أرسل المجلد مرة ثانية.')}
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
@@ -159,7 +166,7 @@ export function BulkUploadDialog({
                   <Progress value={sendable.length ? (finished / sendable.length) * 100 : 0} />
                   <p className="text-xs text-muted-foreground">
                     {tr(`${finished} of ${sendable.length}`, `${n(finished)} من ${n(sendable.length)}`)}
-                    {count('skipped') > 0 && ` · ${tr(`${count('skipped')} already there`, `${n(count('skipped'))} موجود من قبل`)}`}
+                    {count('skipped') > 0 && ` · ${tr(`${count('skipped')} copies left out`, `${n(count('skipped'))} مكرر لم يُرفع`)}`}
                     {count('failed') > 0 && <span className="text-destructive"> · {tr(`${count('failed')} failed`, `${n(count('failed'))} فشل`)}</span>}
                   </p>
                 </div>
@@ -168,7 +175,10 @@ export function BulkUploadDialog({
                 {plan.map((p, i) => (
                   <li key={`${p.folder}/${p.name}/${i}`} className="flex items-center justify-between gap-2 border-b px-2 py-1 last:border-0">
                     <span className="min-w-0 truncate"><bdi>{p.folder ? `${p.folder} / ` : ''}{p.name}</bdi></span>
-                    <span className={`shrink-0 text-xs ${p.tooBig || state[i] === 'failed' ? 'text-destructive' : 'text-muted-foreground'}`}>{statusText(state[i], p.tooBig)}</span>
+                    <span className={`shrink-0 text-end text-xs ${p.tooBig || state[i] === 'failed' ? 'text-destructive' : 'text-muted-foreground'}`}>
+                      {statusText(state[i], p.tooBig)}
+                      {copyOf[i] && <span className="block max-w-56 truncate">{tr('as ', 'باسم ')}<bdi>{copyOf[i]}</bdi></span>}
+                    </span>
                   </li>
                 ))}
               </ul>

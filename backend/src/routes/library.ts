@@ -559,10 +559,10 @@ export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
       const contract = target === 'contracts' ? contractIn(body) : undefined;
       const thumb = thumbIn(body.thumbBase64);
       const people = isPrivate && body.people !== undefined ? parsePeople(companyId, body.people) : [];
-      // Sending a folder again (after a cut connection): a file already there by name, size and folder is not added twice.
-      if (body.skipSame === true) {
-        const same = store.listRecordAttachments(companyId, input.entityType, input.entityId).find((a) => a.fileName === input.fileName
-          && a.sizeBytes === input.sizeBytes && (a.folder ?? '') === (input.folder ?? '') && !guard.hidden(req, attachmentRef(a)));
+      // No copies: a file whose bytes are already in this library, under any name or folder, is not added again.
+      // One the person may not see does not count (saying it exists would give it away).
+      if (body.skipSame === true && input.content) {
+        const same = store.findSameContentAttachments(companyId, input.entityType, input.entityId, input.content).find((a) => !guard.hidden(req, attachmentRef(a)));
         if (same) { res.status(200).json({ ...same, skipped: true }); return; }
       }
       const attachment = withActor(req, () => store.createRecordAttachment({ ...input, sectionId: asked && asked !== 'private' ? asked : undefined, isPrivate }));
