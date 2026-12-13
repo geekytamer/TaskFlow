@@ -1,6 +1,6 @@
 'use client';
 
-/** Designs as pictures, and company papers as cards. */
+/** Files as pictures (any section; designs by default), and company papers as cards. */
 import * as React from 'react';
 import { format } from 'date-fns';
 import { File, FileText, Image as ImageIcon, Landmark, Lock, Star, type LucideIcon } from 'lucide-react';
