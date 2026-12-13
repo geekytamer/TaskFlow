@@ -19,6 +19,7 @@ import {
   getLibrarySuggestions, moveToSection, uploadToLibrary, type LibrarySection, type SortSuggestion,
 } from '@/services/libraryService';
 import { fromDrop, fromInput, planUpload, type PickedFile, type PlannedFile } from '../lib/bulk-files';
+import { sortReason } from '../lib/library-folders';
 import { makeThumb } from '../lib/thumb';
 
 type FileState = 'waiting' | 'done' | 'skipped' | 'failed';
@@ -214,12 +215,16 @@ export function SortSuggestionsDialog({
   const { toast } = useToast();
   const [items, setItems] = React.useState<SortSuggestion[] | null>(null);
   const [picked, setPicked] = React.useState<Set<string>>(new Set());
+  /** Where each file goes when the person picks another section than the one suggested. */
+  const [chosen, setChosen] = React.useState<Record<string, string>>({});
   const [saving, setSaving] = React.useState(false);
+  const targets = sections.filter((s) => !s.isPrivate && s.id !== 'private' && s.canAdd);
 
   React.useEffect(() => {
     if (!open) return undefined;
     let gone = false;
     setItems(null);
+    setChosen({});
     getLibrarySuggestions(companyId)
       .then((r) => { if (!gone) { setItems(r.items); setPicked(new Set(r.items.map((i) => i.id))); } })
       .catch(() => { if (!gone) setItems([]); });
@@ -238,7 +243,7 @@ export function SortSuggestionsDialog({
     let moved = 0;
     let failed = 0;
     for (const item of items.filter((i) => picked.has(i.id))) {
-      try { await moveToSection(item, item.to); moved += 1; } catch { failed += 1; }
+      try { await moveToSection(item, chosen[item.id] ?? item.to); moved += 1; } catch { failed += 1; }
     }
     setSaving(false);
     onMoved();
@@ -254,8 +259,8 @@ export function SortSuggestionsDialog({
         <DialogHeader>
           <DialogTitle>{tr('Sort files into sections', 'ترتيب الملفات في الأقسام')}</DialogTitle>
           <DialogDescription>
-            {tr('Files nobody has placed yet, and where their name or the words inside them point. Private files are never moved.',
-              'ملفات لم يضعها أحد في قسم بعد، والقسم الذي يدل عليه اسمها أو كلامها. الملفات الخاصة لا تُنقل أبداً.')}
+            {tr('Files nobody has placed yet, and the section their name, the words inside them, or where you keep the rest of their folder points to. Change the section of any file before moving. Private files are never moved.',
+              'ملفات لم يضعها أحد في قسم بعد، والقسم الذي يدل عليه اسمها أو كلامها أو المكان الذي وضعتَ فيه باقي ملفات مجلدها. يمكنك تغيير قسم أي ملف قبل النقل. الملفات الخاصة لا تُنقل أبداً.')}
           </DialogDescription>
         </DialogHeader>
         {items === null ? (
@@ -272,8 +277,20 @@ export function SortSuggestionsDialog({
               {items.map((i) => (
                 <li key={i.id} className="flex items-center gap-2 border-b px-2 py-1.5 last:border-0">
                   <Checkbox checked={picked.has(i.id)} onCheckedChange={() => toggle(i.id)} aria-label={i.fileName} />
-                  <span className="min-w-0 flex-1 truncate"><bdi>{i.folder ? `${i.folder} / ` : ''}{i.fileName}</bdi></span>
-                  <span className="shrink-0 text-xs text-muted-foreground"><bdi>{name(i.from)}</bdi> {language === 'ar' ? '←' : '→'} <bdi className="font-medium text-foreground">{name(i.to)}</bdi></span>
+                  <span className="min-w-0 flex-1">
+                    <bdi className="block truncate">{i.folder ? `${i.folder} / ` : ''}{i.fileName}</bdi>
+                    <span className="block truncate text-xs text-muted-foreground">
+                      {tr('Now in', 'الآن في')} <bdi>{name(i.from)}</bdi>{' · '}{sortReason(i.because, tr)}
+                    </span>
+                  </span>
+                  <Select value={chosen[i.id] ?? i.to} onValueChange={(v) => { setChosen((prev) => ({ ...prev, [i.id]: v })); setPicked((prev) => new Set(prev).add(i.id)); }}>
+                    <SelectTrigger className="h-8 w-36 shrink-0 text-xs" aria-label={tr(`Section for ${i.fileName}`, `قسم ${i.fileName}`)}><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      {(targets.some((s) => s.id === i.to) ? targets : [...targets, ...sections.filter((s) => s.id === i.to)]).map((s) => (
+                        <SelectItem key={s.id} value={s.id}><bdi>{name(s.id)}</bdi></SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </li>
               ))}
             </ul>

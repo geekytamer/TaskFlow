@@ -94,6 +94,8 @@ export interface LibraryPage {
   /** More than the newest 500 matched: search or filter to narrow. */
   truncated: boolean;
   folders: string[];
+  /** Files in each folder, the folders inside it included ("A" counts "A / B"). */
+  folderCounts?: Record<string, number>;
   total: number;
   uploaders: Array<{ id: string; name: string }>;
   sections: LibrarySection[];
@@ -142,6 +144,10 @@ export async function uploadToLibrary(
 export interface SortSuggestion { kind: 'attachment'; id: string; fileName: string; folder: string | null; from: string; to: string; because: string }
 export const getLibrarySuggestions = (companyId: string) =>
   apiFetch<{ items: SortSuggestion[]; truncated: boolean }>(`/companies/${companyId}/library/suggestions`);
+
+/** Renames a folder (and the folders inside it) on the files this person may change; an empty name takes them out of it. */
+export const renameFolder = (companyId: string, from: string, to: string) =>
+  apiFetch<{ moved: number; left: number }>(`/companies/${companyId}/library/folders`, { method: 'PUT', body: JSON.stringify({ from, to }) });
 
 export async function updateLibraryFile(
   attachmentId: string,

@@ -42,6 +42,10 @@ export function mergeLibrary(pages: Array<{ companyId: string; page: LibraryPage
     truncated: items.length > LIMIT || pages.some((p) => p.page.truncated),
     total: pages.reduce((n, p) => n + p.page.total, 0),
     folders: [...new Set(pages.flatMap((p) => p.page.folders))].sort((a, b) => a.localeCompare(b)),
+    folderCounts: pages.reduce<Record<string, number>>((all, p) => {
+      for (const [f, n] of Object.entries(p.page.folderCounts ?? {})) all[f] = (all[f] ?? 0) + n;
+      return all;
+    }, {}),
     uploaders: byName(pages.flatMap((p) => p.page.uploaders)),
     sections: mergeSections(pages),
     parties: [...new Set(pages.flatMap((p) => p.page.parties))].sort((a, b) => a.localeCompare(b)),
