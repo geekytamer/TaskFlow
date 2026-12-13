@@ -579,7 +579,7 @@ export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
   // ── Sorting: where uploaded files look like they belong ────────────
 
   /**
-   * Library files nobody has placed yet (in their default section, not private,
+   * Library files nobody has placed yet (no section or work files, not private,
    * not a company paper) whose name, folder or words point to another section
    * this person may move them to. Accepting one is PUT /library-files/:kind/:id/section.
    */
@@ -598,7 +598,8 @@ export function registerLibraryRoutes(app: Express, ctx: RouteContext): void {
     const out = [];
     for (const a of store.listRecordAttachments(companyId, 'company', companyId)) {
       const file = attachmentRef(a);
-      if (file.sectionId || library.isPrivate(file) || a.paperType) continue;
+      // Unplaced: no section, or "work files", where an upload lands when nobody picks one.
+      if ((file.sectionId && file.sectionId !== 'work') || library.isPrivate(file) || a.paperType) continue;
       if (!may(file)) continue;
       const current = library.sectionOf(file);
       const guess = guessSection({ fileName: a.fileName, folder: a.folder, mimeType: a.mimeType, text: documentText.get('attachment', a.id)?.text }, open);

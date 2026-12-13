@@ -6,7 +6,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { format } from 'date-fns';
 import {
   CheckCircle2, Crown, Download, File, FileImage, FilePlus2, FileSignature, FileSpreadsheet, FileText, FolderInput, Library, Lock, MessageSquareWarning,
-  MoreHorizontal, Search, Send, Settings2, Trash2, Upload, X,
+  FolderUp, MoreHorizontal, Search, Send, Settings2, Trash2, Upload, Wand2, X,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -40,6 +40,7 @@ import { isFiltered, openMine, openSection, readFilters, writeFilters } from '@/
 import { PAPER_TYPES } from '../lib/papers';
 import { FileAccessDialog, OwnersDialog, SectionDialog } from './library-access';
 import { REVIEWS, StateBadge, TERMS } from './library-badges';
+import { BulkUploadDialog, SortSuggestionsDialog } from './library-bulk';
 import { ChangesDialog, ContractDialog, MoveDialog, UploadDialog } from './library-dialogs';
 import { FilterDates, FilterName, FilterSelect } from './library-filter';
 import { DesignGallery, PaperCards, StarButton } from './library-gallery';
@@ -123,6 +124,8 @@ export function LibraryPanel({ onNewDocument }: { onNewDocument?: () => void } =
   const { items, folders, truncated, sections, uploaders, library } = page;
   const [loading, setLoading] = React.useState(true);
   const [uploadOpen, setUploadOpen] = React.useState(false);
+  const [bulkOpen, setBulkOpen] = React.useState(false);
+  const [sortOpen, setSortOpen] = React.useState(false);
   const [moving, setMoving] = React.useState<LibraryItem | null>(null);
   const [detailing, setDetailing] = React.useState<LibraryItem | null>(null);
   const [changing, setChanging] = React.useState<LibraryItem | null>(null);
@@ -426,6 +429,18 @@ export function LibraryPanel({ onNewDocument }: { onNewDocument?: () => void } =
               {tr('New document', 'مستند جديد')}
             </Button>
           )}
+          {canUpload && !showInvoices && !showAgreements && !current?.isPrivate && (
+            <Button size="sm" variant="outline" onClick={() => setSortOpen(true)}>
+              <Wand2 className="me-2 h-4 w-4" aria-hidden />
+              {tr('Sort files', 'ترتيب الملفات')}
+            </Button>
+          )}
+          {canUpload && !showInvoices && !showAgreements && !current?.isPrivate && (
+            <Button size="sm" variant="outline" onClick={() => setBulkOpen(true)}>
+              <FolderUp className="me-2 h-4 w-4" aria-hidden />
+              {tr('Upload a folder', 'رفع مجلد')}
+            </Button>
+          )}
           {canUpload && !showInvoices && !showAgreements && (
             <Button size="sm" onClick={() => setUploadOpen(true)}>
               <Upload className="me-2 h-4 w-4" aria-hidden />
@@ -578,6 +593,19 @@ export function LibraryPanel({ onNewDocument }: { onNewDocument?: () => void } =
           defaultFolder={filters.folder ?? ''}
           onUploaded={load}
         />
+      )}
+      {uploadTo && (
+        <BulkUploadDialog
+          open={bulkOpen}
+          onOpenChange={setBulkOpen}
+          companyId={uploadTo}
+          target={<CreateTargetSelect choices={addable} target={uploadTo} setTarget={(id) => { setTarget(id); create.setTarget(id); }} />}
+          sections={sectionsOf(uploadTo).filter((s) => s.canAdd)}
+          onUploaded={load}
+        />
+      )}
+      {uploadTo && (
+        <SortSuggestionsDialog open={sortOpen} onClose={() => setSortOpen(false)} companyId={uploadTo} sections={sectionsOf(uploadTo)} onMoved={load} />
       )}
       <MoveDialog item={moving} sections={sectionsOf(companyOf(moving)).filter((s) => s.id !== 'private' && (s.canAdd || s.id === moving?.sectionId))} folders={folders} onClose={() => setMoving(null)} onSaved={load} />
       <ContractDialog item={detailing} onClose={() => setDetailing(null)} onSaved={load} />

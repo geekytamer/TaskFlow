@@ -75,6 +75,7 @@ for (const engine of ['legacy', 'v2']) {
     const byText = await up({ fileName: 'scan-001.txt', contentBase64: txt('فاتورة ضريبية\nTax Invoice No. 7') });
     const placed = await up({ fileName: 'contract-2.txt', contentBase64: txt('x'), sectionId: 'papers' });
     const plain = await up({ fileName: 'notes.txt', contentBase64: txt('hello') });
+    const inWork = await up({ fileName: 'Tax invoice 9.txt', contentBase64: txt('x'), sectionId: 'work' });
     const secret = await up({ fileName: 'contract-secret.txt', contentBase64: txt('x'), sectionId: 'private', people: [] });
     await server.documentText?.idle?.();
     await new Promise((r) => setTimeout(r, 150));
@@ -86,6 +87,7 @@ for (const engine of ['legacy', 'v2']) {
     assert.equal(by[byText.id]?.to, 'invoices', 'from the words inside');
     assert.equal(by[placed.id], undefined, 'someone already placed it');
     assert.equal(by[plain.id], undefined, 'nothing to suggest');
+    assert.equal(by[inWork.id]?.to, 'invoices', 'work files is where uploads land by default');
     assert.equal(by[secret.id], undefined, 'private files are never suggested');
 
     const moved = await admin.put(`/library-files/attachment/${byName.id}/section`, { sectionId: 'contracts' });
