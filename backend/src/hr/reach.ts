@@ -13,12 +13,15 @@ import type { Employee } from '../types';
 
 export function hrReach(
   staff: readonly Employee[], eff: Effective, userId: string, companyId: string, superAdmin = false,
+  /** The person's own employee records in other companies of the group: a manager may be registered elsewhere. */
+  ownElsewhere: readonly string[] = [],
 ): Set<string> | null {
   if (superAdmin) return null;
   const scope = scopeOf(eff, 'hr.view', companyId);
   if (scope === 'company' || scope === 'group') return null;
   const reach = new Set(staff.filter((e) => e.userId === userId).map((e) => e.id));
   if (scope === 'team') {
+    for (const id of ownElsewhere) reach.add(id);
     let grew = true;
     while (grew) {
       grew = false;
@@ -26,6 +29,7 @@ export function hrReach(
         if (e.managerId && reach.has(e.managerId) && !reach.has(e.id)) { reach.add(e.id); grew = true; }
       }
     }
+    for (const id of ownElsewhere) if (!staff.some((e) => e.id === id)) reach.delete(id);
   }
   return reach;
 }

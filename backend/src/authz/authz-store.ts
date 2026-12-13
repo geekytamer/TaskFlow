@@ -1542,6 +1542,13 @@ export class AuthzStore {
       Array<{ id: string; userId: string | null; managerId: string | null; status: string }>;
   }
 
+  /** Employee rows by id, wherever they are registered: managers outside a company's own rows. */
+  employeeRows(ids: string[]): Array<{ id: string; companyId: string; userId: string | null; status: string }> {
+    if (!ids.length) return [];
+    return this.db.prepare(`SELECT id, companyId, userId, status FROM employees WHERE id IN (${ids.map(() => '?').join(',')})`).all(...ids) as
+      Array<{ id: string; companyId: string; userId: string | null; status: string }>;
+  }
+
   /** Moves whenever an employee row in the company changes line (triggers, migration 138). */
   teamVersion(companyId: string): number {
     const row = this.db.prepare('SELECT version FROM team_versions WHERE companyId = ?').get(companyId) as { version: number } | undefined;

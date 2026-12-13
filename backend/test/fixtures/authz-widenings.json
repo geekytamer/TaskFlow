@@ -186,6 +186,7 @@
     "GET /employees/:id/files"
   ],
   "hr:write": [
+    "GET /companies/:companyId/manager-choices",
     "POST /employees/:id/files",
     "POST /employees/:id/transfer",
     "PUT /attendance-permissions/:id/status",
