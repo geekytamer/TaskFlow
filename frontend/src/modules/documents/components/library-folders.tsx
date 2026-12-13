@@ -148,12 +148,14 @@ const NEW = '__new';
 
 /** Several files to one section and one folder. */
 export function MoveManyDialog({
-  items, sections, folders, onClose, onMoved,
+  items, sections, folders, ownSection = (_item, id) => id, onClose, onMoved,
 }: {
   items: LibraryItem[];
   /** Sections the person may add to. */
   sections: LibrarySection[];
   folders: string[];
+  /** On a whole group: the item's company's own section for the one picked. */
+  ownSection?: (item: LibraryItem, sectionId: string) => string;
   onClose: () => void;
   onMoved: () => void;
 }) {
@@ -178,7 +180,7 @@ export function MoveManyDialog({
     for (const item of items) {
       try {
         // Private files keep their place: who sees them is chosen file by file.
-        if (section !== KEEP && section !== item.sectionId && !item.isPrivate) await moveToSection(item, section);
+        if (section !== KEEP && section !== item.sectionId && !item.isPrivate) await moveToSection(item, ownSection(item, section));
         if (folder !== KEEP && item.kind === 'attachment' && folderTo !== (item.folder ?? '')) await updateLibraryFile(item.id, { folder: folderTo });
         moved += 1;
       } catch {
