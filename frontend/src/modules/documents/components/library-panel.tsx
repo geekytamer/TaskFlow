@@ -6,7 +6,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { format } from 'date-fns';
 import {
   CheckCircle2, Crown, Download, File, FileImage, FilePlus2, FileSignature, FileSpreadsheet, FileText, FolderInput, Library, Lock, MessageSquareWarning,
-  FolderUp, MoreHorizontal, Search, Send, Settings2, Trash2, Upload, Wand2, X,
+  FolderUp, Images, Landmark, List, MoreHorizontal, Search, Send, Settings2, Trash2, Upload, Wand2, X,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -38,6 +38,7 @@ import {
 import { isFiltered, openMine, openSection, readFilters, writeFilters } from '@/modules/documents/lib/library-filters';
 
 import { PAPER_TYPES } from '../lib/papers';
+import { layoutsFor, readLayout, saveLayout, type LibraryLayout } from '../lib/library-layout';
 import { FileAccessDialog, OwnersDialog, SectionDialog } from './library-access';
 import { REVIEWS, StateBadge, TERMS } from './library-badges';
 import { BulkUploadDialog, SortSuggestionsDialog } from './library-bulk';
@@ -132,6 +133,10 @@ export function LibraryPanel({ onNewDocument }: { onNewDocument?: () => void } =
   /** What is open in the preview: one of the files, or a paper from the invoices list. */
   const [opened, setOpened] = React.useState<LibraryItem | null>(null);
   const [shown, setShown] = React.useState<PreviewTarget | null>(null);
+  // How the open section shows its files, as last chosen there on this device.
+  const [layout, setLayout] = React.useState<LibraryLayout>('list');
+  React.useEffect(() => { setLayout(readLayout(filters.section, window.localStorage)); }, [filters.section]);
+  const chooseLayout = (next: LibraryLayout) => { setLayout(next); saveLayout(filters.section, next, window.localStorage); };
   const [sharing, setSharing] = React.useState<LibraryItem | null>(null);
   /** The section being set up; 'new' for another one. */
   const [settingUp, setSettingUp] = React.useState<LibrarySection | 'new' | null>(null);
@@ -464,6 +469,17 @@ export function LibraryPanel({ onNewDocument }: { onNewDocument?: () => void } =
         {searchBox(filters.section ? tr('Search by name or words inside', 'ابحث بالاسم أو المحتوى') : tr('Search by name, client, folder or words inside the file', 'ابحث بالاسم أو العميل أو المجلد أو كلمات داخل الملف'))}
         {fileFilters()}
         {clearButton}
+        <div role="group" aria-label={tr('Show files as', 'طريقة العرض')} className="col-span-2 flex h-10 items-center gap-1 rounded-md border p-1 sm:ms-auto">
+          {layoutsFor(filters.section).map((l) => {
+            const Icon = l === 'list' ? List : l === 'pictures' ? Images : Landmark;
+            const label = l === 'list' ? tr('List', 'قائمة') : l === 'pictures' ? tr('Pictures', 'صور') : tr('Cards', 'بطاقات');
+            return (
+              <Button key={l} size="sm" variant={layout === l ? 'secondary' : 'ghost'} aria-pressed={layout === l} className="h-8 flex-1 px-2.5 sm:flex-none" onClick={() => chooseLayout(l)}>
+                <Icon className="me-1.5 h-4 w-4" aria-hidden />{label}
+              </Button>
+            );
+          })}
+        </div>
       </div>
       {!filters.section && !filters.mine && query && <InvoiceMatches scopeKey={scopeKey} q={query} onOpen={() => change(openSection('invoices'))} />}
 
@@ -506,8 +522,8 @@ export function LibraryPanel({ onNewDocument }: { onNewDocument?: () => void } =
                 )}
           </p>
         </div>
-      ) : filters.section === 'design' ? <DesignGallery items={items} onOpen={open} onStar={star} menu={menu} />
-        : filters.section === 'papers' ? <PaperCards items={items} onOpen={open} onStar={star} menu={menu} /> : (
+      ) : layout === 'pictures' ? <DesignGallery items={items} onOpen={open} onStar={star} menu={menu} />
+        : layout === 'cards' ? <PaperCards items={items} onOpen={open} onStar={star} menu={menu} /> : (
         <div className="overflow-x-auto rounded-lg border">
           <Table>
             <TableHeader>
