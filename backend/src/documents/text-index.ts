@@ -1,6 +1,7 @@
 import type { DataStore } from '../data/store';
 import type { DocumentRecord } from '../types';
-import { documentText, extractFileText, type Extracted } from './text-extract';
+import type { Ocr } from './ocr';
+import { documentText, extractFileText, isScannable, type Extracted } from './text-extract';
 import type { SourceKind, StoredText, TextHit } from './text-store';
 
 export type { SourceKind, StoredText, TextHit } from './text-store';
@@ -21,6 +22,8 @@ export class DocumentTextIndex {
     /** Field values of a generated document, as its print view fills them. */
     private readonly documentTokens: (doc: DocumentRecord) => Record<string, string>,
     private readonly logger: Pick<Console, 'warn'> = console,
+    /** The server's reader of images and scanned PDFs; none means they stay unread. */
+    private readonly ocr?: Ocr,
   ) {}
 
   private get texts() { return this.store.documentTexts; }
@@ -35,7 +38,7 @@ export class DocumentTextIndex {
     if (!meta) { this.remove('attachment', id); return undefined; }
     const file = this.store.getRecordAttachmentContent(id);
     const result: Extracted = file
-      ? await extractFileText({ fileName: meta.fileName, mimeType: meta.mimeType, content: file.content })
+      ? await extractFileText({ fileName: meta.fileName, mimeType: meta.mimeType, content: file.content }, this.ocr)
       : { status: 'unsupported', text: '', note: 'Only a link is stored for this attachment.' };
     // The file may have gone while it was being read.
     if (!this.store.getRecordAttachmentById(id)) { this.remove('attachment', id); return undefined; }
@@ -69,10 +72,14 @@ export class DocumentTextIndex {
   }
 
   /** Everything not read yet (files stored before this existed, a restart mid-queue). */
-  backfill(): Promise<void> {
+  async backfill(): Promise<void> {
     const { attachments, documents } = this.texts.unread();
     for (const id of attachments) void this.enqueue('attachment', id);
     for (const id of documents) void this.enqueue('document', id);
+    // Once the server can read scans: the images and scanned PDFs stored before, once each.
+    if (this.ocr && await this.ocr.available()) {
+      for (const f of this.texts.unscanned()) if (isScannable(f.fileName, f.mimeType)) void this.enqueue('attachment', f.id);
+    }
     return this.queue;
   }
 

@@ -1,5 +1,5 @@
 import type Database from 'better-sqlite3';
-import { ftsQuery, indexBody, type Extracted, type ExtractStatus } from './text-extract';
+import { ftsQuery, indexBody, NO_OCR_NOTE, type Extracted, type ExtractStatus } from './text-extract';
 
 /** Stored text of attachments and generated documents, and the word index (migration 167). */
 
@@ -57,6 +57,18 @@ export class DocumentTextStore {
       LEFT JOIN document_texts t ON t.sourceKind = 'document' AND t.sourceId = d.id
       WHERE t.sourceId IS NULL OR t.extractedAt < d.updatedAt`).all() as Array<{ id: string }>).map((r) => r.id);
     return { attachments, documents };
+  }
+
+  /**
+   * Images and PDFs read before the server could read scans: nothing found in
+   * them yet, and never tried with OCR (a scan's own note keeps it from being tried twice).
+   */
+  unscanned(): Array<{ id: string; fileName: string; mimeType?: string }> {
+    return (this.db.prepare(`SELECT a.id, a.fileName, a.mimeType FROM record_attachments a
+      JOIN document_texts t ON t.sourceKind = 'attachment' AND t.sourceId = a.id
+      WHERE t.status IN ('unsupported', 'empty') AND (t.note IS NULL OR t.note = ?)
+      ORDER BY a.createdAt DESC`).all(NO_OCR_NOTE) as Array<{ id: string; fileName: string; mimeType: string | null }>)
+      .map((r) => ({ id: r.id, fileName: r.fileName, mimeType: r.mimeType ?? undefined }));
   }
 
   /** Sources of one company whose text has every word of the query, best first. */
