@@ -9,6 +9,7 @@ import {
   FolderUp, Images, Landmark, List, MoreHorizontal, Search, Send, Settings2, Trash2, Upload, Wand2, X,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Button } from '@/components/ui/button';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import {
@@ -32,7 +33,7 @@ import { mergeLibrary } from '@/modules/documents/lib/merge-library';
 import { downloadDocumentPdf } from '@/services/documentService';
 import { deleteRecordAttachment, downloadRecordAttachment } from '@/services/financeService';
 import {
-  fetchFile, getFileText, getLibrary, markOpened, setReview, setStarred,
+  fetchFile, getFileText, getLibrary, getLibrarySuggestions, markOpened, setReview, setStarred,
   type LibraryFilters, type LibraryItem, type LibraryPage, type LibrarySection, type ReviewStatus,
 } from '@/services/libraryService';
 import { isFiltered, openMine, openSection, readFilters, writeFilters } from '@/modules/documents/lib/library-filters';
@@ -44,6 +45,7 @@ import { REVIEWS, StateBadge, TERMS } from './library-badges';
 import { BulkUploadDialog, SortSuggestionsDialog } from './library-bulk';
 import { ChangesDialog, ContractDialog, MoveDialog, UploadDialog } from './library-dialogs';
 import { FilterDates, FilterName, FilterSelect } from './library-filter';
+import { FolderBar, MoveManyDialog, RenameFolderDialog } from './library-folders';
 import { DesignGallery, PaperCards, StarButton } from './library-gallery';
 import { AgreementList, InvoiceList, InvoiceMatches } from './library-invoices';
 import { LibraryPreview, type PreviewTarget } from './library-preview';
@@ -127,6 +129,14 @@ export function LibraryPanel({ onNewDocument }: { onNewDocument?: () => void } =
   const [uploadOpen, setUploadOpen] = React.useState(false);
   const [bulkOpen, setBulkOpen] = React.useState(false);
   const [sortOpen, setSortOpen] = React.useState(false);
+  /** Files waiting to be placed (the sort window's list), once known. */
+  const [waiting, setWaiting] = React.useState<number | null>(null);
+  /** Asked again after files move or arrive. */
+  const [sortTick, setSortTick] = React.useState(0);
+  /** Files picked in the list, to move together. */
+  const [picked, setPicked] = React.useState<Set<string>>(new Set());
+  const [movingMany, setMovingMany] = React.useState<LibraryItem[]>([]);
+  const [renaming, setRenaming] = React.useState<string | null>(null);
   const [moving, setMoving] = React.useState<LibraryItem | null>(null);
   const [detailing, setDetailing] = React.useState<LibraryItem | null>(null);
   const [changing, setChanging] = React.useState<LibraryItem | null>(null);
@@ -186,6 +196,10 @@ export function LibraryPanel({ onNewDocument }: { onNewDocument?: () => void } =
   }, [scopeKey, inTree, filters, skip, toast]);
 
   React.useEffect(() => { load(); }, [load]);
+  // A new list, a new choice.
+  React.useEffect(() => { setPicked(new Set()); }, [page]);
+  /** After something moved or arrived: the list and what waits to be sorted. */
+  const reload = React.useCallback(() => { void load(); setSortTick((t) => t + 1); }, [load]);
 
   const open = (item: LibraryItem) => {
     // For their own recently opened list; nothing is lost if it isn't written.
@@ -283,6 +297,22 @@ export function LibraryPanel({ onNewDocument }: { onNewDocument?: () => void } =
   const addable = companiesWhere((p) => p.sections.some((s) => s.canAdd && (!filters.section || s.id === filters.section)));
   const uploadTo = inTree ? [target, create.target].find((id) => addable.includes(id)) ?? addable[0] : selectedCompany?.id;
   const canUpload = Boolean(uploadTo) && addable.includes(uploadTo!);
+  React.useEffect(() => {
+    if (!canUpload || !uploadTo) { setWaiting(null); return undefined; }
+    let gone = false;
+    getLibrarySuggestions(uploadTo).then((r) => { if (!gone) setWaiting(r.items.length); }).catch(() => { if (!gone) setWaiting(null); });
+    return () => { gone = true; };
+  }, [canUpload, uploadTo, sortTick]);
+  const keyOf = (item: LibraryItem) => `${item.kind}-${item.id}`;
+  const movable = items.filter((i) => i.can.edit);
+  const pickedItems = items.filter((i) => picked.has(keyOf(i)));
+  const togglePick = (item: LibraryItem) => setPicked((prev) => {
+    const next = new Set(prev);
+    if (next.has(keyOf(item))) next.delete(keyOf(item)); else next.add(keyOf(item));
+    return next;
+  });
+  /** Companies a folder is renamed in: the one open, or on a group each one listed. */
+  const folderCompanies = inTree ? rights.map((r) => r.companyId) : selectedCompany?.id ? [selectedCompany.id] : [];
   const sectionsOf = (companyId: string | undefined) => rights.find((r) => r.companyId === companyId)?.page.sections ?? [];
   const companyOf = (item: LibraryItem | null) => item?.companyId ?? (inTree ? undefined : selectedCompany?.id);
   const ownerCompanies = companiesWhere((p) => p.library.canNameOwners);
@@ -438,6 +468,7 @@ export function LibraryPanel({ onNewDocument }: { onNewDocument?: () => void } =
             <Button size="sm" variant="outline" onClick={() => setSortOpen(true)}>
               <Wand2 className="me-2 h-4 w-4" aria-hidden />
               {tr('Sort files', 'ترتيب الملفات')}
+              {waiting ? <Badge className="ms-2 h-5 px-1.5 tabular-nums" aria-label={tr(`${waiting} waiting`, `${waiting} بانتظار الترتيب`)}>{waiting.toLocaleString(language === 'ar' ? 'ar-OM' : 'en')}</Badge> : null}
             </Button>
           )}
           {canUpload && !showInvoices && !showAgreements && !current?.isPrivate && (
@@ -481,6 +512,24 @@ export function LibraryPanel({ onNewDocument }: { onNewDocument?: () => void } =
           })}
         </div>
       </div>
+      {!filters.mine && (
+        <FolderBar
+          folders={folders}
+          counts={page.folderCounts}
+          current={filters.folder}
+          onOpen={(path) => change({ ...filters, folder: path })}
+          onRename={full && canUpload ? setRenaming : undefined}
+        />
+      )}
+      {pickedItems.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/50 px-3 py-2 text-sm" role="status">
+          <span>{tr(`${pickedItems.length} picked`, `${pickedItems.length.toLocaleString(language === 'ar' ? 'ar-OM' : 'en')} محدد`)}</span>
+          <Button size="sm" onClick={() => setMovingMany(pickedItems)}>
+            <FolderInput className="me-2 h-4 w-4" aria-hidden />{tr('Move to a section or folder', 'نقل إلى قسم أو مجلد')}
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => setPicked(new Set())}>{tr('Clear', 'إلغاء التحديد')}</Button>
+        </div>
+      )}
       {!filters.section && !filters.mine && query && <InvoiceMatches scopeKey={scopeKey} q={query} onOpen={() => change(openSection('invoices'))} />}
 
       <MissingCompanies missing={missing} />
@@ -528,6 +577,15 @@ export function LibraryPanel({ onNewDocument }: { onNewDocument?: () => void } =
           <Table>
             <TableHeader>
               <TableRow>
+                <TableHead className="w-8 pe-0">
+                  {movable.length > 0 && (
+                    <Checkbox
+                      checked={movable.every((i) => picked.has(keyOf(i))) ? true : picked.size > 0 ? 'indeterminate' : false}
+                      onCheckedChange={(v) => setPicked(v === true ? new Set(movable.map(keyOf)) : new Set())}
+                      aria-label={tr('Pick all', 'تحديد الكل')}
+                    />
+                  )}
+                </TableHead>
                 <TableHead>{tr('Name', 'الاسم')}</TableHead>
                 <TableHead className="max-md:hidden">{asContracts ? tr('With', 'الطرف') : tr('From', 'المصدر')}</TableHead>
                 <TableHead className={asContracts ? 'max-sm:hidden' : 'max-md:hidden'}>{asContracts ? tr('Ends', 'النهاية') : tr('Folder', 'المجلد')}</TableHead>
@@ -537,7 +595,10 @@ export function LibraryPanel({ onNewDocument }: { onNewDocument?: () => void } =
             </TableHeader>
             <TableBody>
               {items.map((item) => (
-                <TableRow key={`${item.kind}-${item.id}`}>
+                <TableRow key={`${item.kind}-${item.id}`} data-state={picked.has(keyOf(item)) ? 'selected' : undefined}>
+                  <TableCell className="w-8 pe-0">
+                    {item.can.edit && <Checkbox checked={picked.has(keyOf(item))} onCheckedChange={() => togglePick(item)} aria-label={tr(`Pick ${item.name}`, `تحديد ${item.name}`)} />}
+                  </TableCell>
                   <TableCell>
                     <button
                       type="button"
@@ -607,7 +668,7 @@ export function LibraryPanel({ onNewDocument }: { onNewDocument?: () => void } =
           defaultSection={filters.section}
           folders={folders}
           defaultFolder={filters.folder ?? ''}
-          onUploaded={load}
+          onUploaded={reload}
         />
       )}
       {uploadTo && (
@@ -617,13 +678,26 @@ export function LibraryPanel({ onNewDocument }: { onNewDocument?: () => void } =
           companyId={uploadTo}
           target={<CreateTargetSelect choices={addable} target={uploadTo} setTarget={(id) => { setTarget(id); create.setTarget(id); }} />}
           sections={sectionsOf(uploadTo).filter((s) => s.canAdd)}
-          onUploaded={load}
+          onUploaded={reload}
         />
       )}
       {uploadTo && (
-        <SortSuggestionsDialog open={sortOpen} onClose={() => setSortOpen(false)} companyId={uploadTo} sections={sectionsOf(uploadTo)} onMoved={load} />
+        <SortSuggestionsDialog open={sortOpen} onClose={() => setSortOpen(false)} companyId={uploadTo} sections={sectionsOf(uploadTo)} onMoved={reload} />
       )}
-      <MoveDialog item={moving} sections={sectionsOf(companyOf(moving)).filter((s) => s.id !== 'private' && (s.canAdd || s.id === moving?.sectionId))} folders={folders} onClose={() => setMoving(null)} onSaved={load} />
+      <MoveManyDialog
+        items={movingMany}
+        sections={sections.filter((s) => s.canAdd && !s.isPrivate && s.id !== 'private')}
+        folders={folders}
+        onClose={() => setMovingMany([])}
+        onMoved={reload}
+      />
+      <RenameFolderDialog
+        path={renaming}
+        companyIds={folderCompanies}
+        onClose={() => setRenaming(null)}
+        onRenamed={(to) => { if (to === filters.folder) reload(); else { change({ ...filters, folder: to }); setSortTick((t) => t + 1); } }}
+      />
+      <MoveDialog item={moving} sections={sectionsOf(companyOf(moving)).filter((s) => s.id !== 'private' && (s.canAdd || s.id === moving?.sectionId))} folders={folders} onClose={() => setMoving(null)} onSaved={reload} />
       <ContractDialog item={detailing} onClose={() => setDetailing(null)} onSaved={load} />
       <ChangesDialog item={changing} onClose={() => setChanging(null)} onSaved={load} />
       <LibraryPreview target={opened ? previewOf(opened) : shown} onClose={() => { setOpened(null); setShown(null); }} />

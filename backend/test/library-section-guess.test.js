@@ -63,3 +63,28 @@ test('the strongest section wins, and it says why', () => {
   assert.match(both.because, /contract/);
   assert.equal(guessSection({ fileName: 'contract.pdf' }, SECTIONS.filter((s) => s.id !== 'contracts')), null, 'a section the person cannot use is not suggested');
 });
+
+const { learnFolders } = require('../dist/documents/section-guess');
+
+test('a folder whose placed files mostly sit in one section points the rest there', () => {
+  const habits = learnFolders([
+    { folder: 'Client X', sectionId: 'contracts' },
+    { folder: 'Client X / 2025', sectionId: 'contracts' },
+    { folder: 'Client X', sectionId: 'contracts' },
+    { folder: 'Mixed', sectionId: 'contracts' },
+    { folder: 'Mixed', sectionId: 'invoices' },
+    { folder: 'Once', sectionId: 'papers' },
+    { folder: 'Defaults', sectionId: 'work' },
+    { folder: 'Defaults', sectionId: 'work' },
+  ]);
+  const h = (file) => guessSection(file, SECTIONS, habits);
+  assert.equal(h({ fileName: 'scan7.pdf', folder: 'Client X' })?.sectionId, 'contracts');
+  assert.match(h({ fileName: 'scan7.pdf', folder: 'Client X' }).because, /^learned: Client X$/);
+  assert.equal(h({ fileName: 'scan8.pdf', folder: 'Client X / 2026 / May' })?.sectionId, 'contracts', 'a folder inside it too');
+  assert.equal(h({ fileName: 'scan9.pdf', folder: 'Mixed' }), null, 'half and half teaches nothing');
+  assert.equal(h({ fileName: 'scan9.pdf', folder: 'Once' }), null, 'one file is not a habit');
+  assert.equal(h({ fileName: 'scan9.pdf', folder: 'Defaults' }), null, 'files left in work files teach nothing');
+  assert.equal(h({ fileName: 'invoice 4.pdf', folder: 'Client X' }).sectionId, 'contracts', 'the folder habit beats one word in the name');
+  assert.equal(h({ fileName: 'Tax invoice receipt.pdf', folder: 'Client X' }).sectionId, 'invoices', 'two words in the name beat it');
+  assert.equal(guessSection({ fileName: 'scan7.pdf', folder: 'Client X' }, SECTIONS.filter((s) => s.id !== 'contracts'), habits), null, 'not to a section the person cannot use');
+});

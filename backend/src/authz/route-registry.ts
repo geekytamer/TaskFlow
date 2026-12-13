@@ -238,6 +238,7 @@ export const ROUTES: readonly RouteDecl[] = [
   { method: 'GET', path: '/companies/:companyId/papers', permission: 'documents.view', legacyRoles: MGMT },
   { method: 'POST', path: '/companies/:companyId/library/files', permission: 'per_record', note: 'documents.create, or adding rights in the section it goes to (documents/library-guard.ts)' },
   { method: 'GET', path: '/companies/:companyId/library/suggestions', permission: 'per_record', note: 'only files the person may move, to sections they may add to (routes/library.ts)' },
+  { method: 'PUT', path: '/companies/:companyId/library/folders', permission: 'per_record', note: 'renames a folder on the files inside it that the person may change; the rest keep the old name (routes/library.ts)' },
   { method: 'GET', path: '/library-files/:kind/:id/access', permission: 'per_record', note: 'managing the file: documents.delete, or its own people and the library owners when private (documents/library-guard.ts)' },
   { method: 'PUT', path: '/library-files/:kind/:id/access', permission: 'per_record', note: 'managing the file: documents.delete, or its own people and the library owners when private (documents/library-guard.ts)' },
   { method: 'PUT', path: '/library-files/:kind/:id/section', permission: 'per_record', note: 'editing the file, and adding rights in the section it goes to (documents/library-guard.ts)' },
