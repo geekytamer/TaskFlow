@@ -74,7 +74,7 @@ export function registerSearchRoutes(app: Express, ctx: RouteContext): void {
       }
       if (store.isModuleEnabled(companyId, 'hr')) {
         const staff = store.listEmployees(companyId);
-        const reach = hrReach(staff, viewerOf(req), req.user!.id, companyId, Boolean(req.user!.isSuperAdmin));
+        const reach = hrReach(staff, viewerOf(req), req.user!.id, companyId, Boolean(req.user!.isSuperAdmin), store.ownRecordsElsewhere(req.user!.id, companyId));
         add('employees', staff.filter((e) => (!reach || reach.has(e.id)) && hit(e.name, e.nameAr, e.nameEn, e.jobTitle))
           .map((e) => ({ id: e.id, title: pickName(e, lang), subtitle: e.jobTitle, route: '/hr/employees' })));
       }

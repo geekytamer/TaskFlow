@@ -27,6 +27,8 @@ export interface Employee {
   jobTitle?: string;
   departmentId?: string;
   managerId?: string;
+  /** The manager's name, wherever in the group they are registered. */
+  managerName?: string;
   employmentType?: EmploymentType;
   status: EmployeeStatus;
   hireDate?: Date;
@@ -185,6 +187,10 @@ export async function createEmployee(companyId: string, input: Partial<Employee>
   });
   return decodeEmployee(data);
 }
+/** Who can be a manager: working people of every company of the group, with their company. */
+export interface ManagerChoice { id: string; name: string; nameAr?: string; nameEn?: string; jobTitle?: string; companyId: string; companyName: string }
+export const getManagerChoices = (companyId: string) => apiFetch<ManagerChoice[]>(`/companies/${companyId}/manager-choices`);
+
 /** Moves a person to another company of the group from a date; returns the new employment. */
 export async function transferEmployee(id: string, companyId: string, date: string): Promise<Employee> {
   const data = await apiFetch<any>(`/employees/${id}/transfer`, { method: 'POST', body: JSON.stringify({ companyId, date }) });

@@ -18,7 +18,15 @@ export function registerHrRoutes(app: Express, ctx: RouteContext): void {
   const { store, authMiddleware, requireCompanyAccess, requireCompanyRoles, withActor, maskFor, seesField, requireFieldEdit, requireFieldEdits, forbidden, viewerOf } = ctx;
   /** Whose HR records the person sees here (hr/reach.ts): null = everyone. */
   const reachOf = (req: AuthedRequest, companyId: string) =>
-    hrReach(store.listEmployees(companyId), viewerOf(req), req.user!.id, companyId, Boolean(req.user!.isSuperAdmin));
+    hrReach(store.listEmployees(companyId), viewerOf(req), req.user!.id, companyId, Boolean(req.user!.isSuperAdmin), store.ownRecordsElsewhere(req.user!.id, companyId));
+  /** A manager is anyone working in a company of the group; nobody manages themselves. */
+  const checkManager = (companyId: string, body: Record<string, unknown>, employeeId?: string) => {
+    const id = body.managerId;
+    if (id === undefined || id === null || id === '') return;
+    if (typeof id !== 'string' || id === employeeId || !store.managerChoices(companyId).some((e) => e.id === id)) {
+      throw new HttpError(400, 'Choose a manager who works in a company of this group.', { code: 'MANAGER_NOT_IN_GROUP' });
+    }
+  };
   /** One record outside the person's reach is refused as hr.view. */
   const requireInReach = (req: AuthedRequest, employee: Employee) => {
     const reach = reachOf(req, employee.companyId);
@@ -123,7 +131,15 @@ export function registerHrRoutes(app: Express, ctx: RouteContext): void {
     requireCompanyAccess(req, req.params.companyId);
     const reach = reachOf(req, req.params.companyId);
     // The old PAYROLL_PAY_READ was asked here: payroll off hides pay (moduleLock).
-    res.json(store.listEmployees(req.params.companyId).filter((e) => !reach || reach.has(e.id)).map((e) => employeeFor(req, e, true)));
+    const staff = store.listEmployees(req.params.companyId);
+    // A manager may be registered in another company of the group: their name comes along.
+    const here = new Map(staff.map((e) => [e.id, e.name]));
+    const outside = new Map(store.authz.employeeRows([...new Set(staff.map((e) => e.managerId).filter((id): id is string => Boolean(id) && !here.has(id!)))])
+      .map((m) => [m.id, store.getEmployeeById(m.id)?.name ?? '']));
+    res.json(staff.filter((e) => !reach || reach.has(e.id)).map((e) => ({
+      ...employeeFor(req, e, true),
+      ...(e.managerId ? { managerName: here.get(e.managerId) ?? outside.get(e.managerId) ?? undefined } : {}),
+    })));
   }));
   app.post('/companies/:companyId/employees', authMiddleware, handler((req, res) => {
     requireCompanyRoles(req, req.params.companyId, companyManagementRoles);
@@ -135,7 +151,15 @@ export function registerHrRoutes(app: Express, ctx: RouteContext): void {
     requireFieldEdits(req, req.params.companyId, 'employee', req.body, 'create');
     requireUserLink(req, req.params.companyId, req.body);
     const attendance = checkAttendanceFields(req.params.companyId, body);
+    checkManager(req.params.companyId, body);
     res.status(201).json(employeeFor(req, store.createEmployee({ ...req.body, ...attendance, ...sides, companyId: req.params.companyId, name })));
+  }));
+  // Everyone who can be a manager here: working people of every company of the group, with their company.
+  app.get('/companies/:companyId/manager-choices', authMiddleware, handler((req, res) => {
+    requireCompanyRoles(req, req.params.companyId, companyManagementRoles);
+    res.json(store.managerChoices(req.params.companyId).map((e) => ({
+      id: e.id, name: e.name, nameAr: e.nameAr, nameEn: e.nameEn, jobTitle: e.jobTitle, companyId: e.companyId, companyName: e.companyName,
+    })));
   }));
   app.get('/employees/:id', authMiddleware, handler((req, res) => {
     const employee = store.getEmployeeById(req.params.id);
@@ -151,6 +175,7 @@ export function registerHrRoutes(app: Express, ctx: RouteContext): void {
     requireFieldEdits(req, employee.companyId, 'employee', req.body, employee);
     requireUserLink(req, employee.companyId, req.body, employee);
     const body = asRecord(req.body ?? {}, 'body');
+    if (body.managerId !== employee.managerId) checkManager(employee.companyId, body, employee.id);
     const changes = { ...body, ...checkAttendanceFields(employee.companyId, body, employee.id), ...parseNameSides(body) };
     if (changes.nameAr === undefined) delete changes.nameAr;
     if (changes.nameEn === undefined) delete changes.nameEn;

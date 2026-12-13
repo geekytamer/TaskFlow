@@ -894,7 +894,7 @@ export class DataStore {
       managerOf: (userId, companyId) => {
         const row = this.db.prepare(
           `SELECT m.userId FROM employees e JOIN employees m ON m.id = e.managerId
-            WHERE e.userId = ? AND e.companyId = ? AND e.status != 'Terminated' AND m.userId IS NOT NULL`,
+            WHERE e.userId = ? AND e.companyId = ? AND e.status != 'Terminated' AND m.status != 'Terminated' AND m.userId IS NOT NULL`,
         ).get(userId, companyId) as { userId: string } | undefined;
         return row?.userId ?? null;
       },
@@ -11158,8 +11158,10 @@ export class DataStore {
    * person, pay, login and hire date. Leave from this year on and the
    * person's files go with them, so their balance and papers carry over;
    * each leave type is matched by name in the target, made there if missing.
-   * Department, manager and device number belong to a company and are left
-   * for the new one to set. One transaction: nothing half-moved.
+   * Department and device number belong to a company and are left for the
+   * new one to set. The manager line is the group's, not a company's (owner
+   * 2026-12-13): the person keeps their manager, and whoever reported to them
+   * now reports to their new record. One transaction: nothing half-moved.
    */
   transferEmployee(id: string, targetCompanyId: string, on: Date): Employee {
     return this.db.transaction(() => {
@@ -11192,8 +11194,10 @@ export class DataStore {
         workStart: from.workStart,
         workEnd: from.workEnd,
         breakMinutes: from.breakMinutes,
+        managerId: from.managerId,
       } as CreateEmployeeInput);
       this.updateEmployee(id, { status: 'Terminated', endDate: on });
+      this.db.prepare("UPDATE employees SET managerId = ?, updatedAt = ? WHERE managerId = ? AND status != 'Terminated'").run(created.id, new Date().toISOString(), id);
 
       const yearStart = new Date(Date.UTC(on.getUTCFullYear(), 0, 1)).toISOString();
       const targetTypes = this.listLeaveTypes(targetCompanyId);
@@ -27601,6 +27605,27 @@ export class DataStore {
     // A separate company's people are its own; the group's are not offered there.
     if (this.separateCompanyIds().has(companyId)) return [companyId];
     return sharedSubtreeIds(nodes, topOf(nodes, companyId), this.separateCompanyIds()).filter((id) => !this.isTrainingCompany(id));
+  }
+
+  /**
+   * Who can be a person's manager: anyone working in a company of the same
+   * group, separate companies included (owner 2026-12-13: the company a
+   * person is registered in only says who pays them).
+   */
+  managerChoices(companyId: string): Array<Employee & { companyName: string }> {
+    const nodes = this.companyTreeNodes();
+    const names = new Map((this.db.prepare('SELECT id, name FROM companies').all() as Array<{ id: string; name: string }>).map((c) => [c.id, c.name]));
+    return subtreeIds(nodes, topOf(nodes, companyId))
+      .filter((id) => !this.isTrainingCompany(id))
+      .flatMap((id) => this.listEmployees(id).filter((e) => e.status !== 'Terminated').map((e) => ({ ...e, companyName: names.get(id) ?? '' })));
+  }
+
+  /** A person's working employee records in other companies of the group, for the manager line. */
+  ownRecordsElsewhere(userId: string, companyId: string): string[] {
+    const nodes = this.companyTreeNodes();
+    const group = new Set(subtreeIds(nodes, topOf(nodes, companyId)));
+    return (this.db.prepare("SELECT id, companyId FROM employees WHERE userId = ? AND companyId != ? AND status != 'Terminated'").all(userId, companyId) as Array<{ id: string; companyId: string }>)
+      .filter((r) => group.has(r.companyId)).map((r) => r.id);
   }
 
   /** People of the same group who are not in this company. */

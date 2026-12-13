@@ -17,6 +17,11 @@
  * employee: everyone on the cycle is in everyone else's team on it, plus
  * whoever hangs below the cycle.
  *
+ * A manager may be registered in another company of the group (owner
+ * 2026-12-13: the company only says who pays). Their record anchors the team
+ * here too: the managers outside this company that its rows point to are read
+ * with it, and the cache also follows their companies' versions.
+ *
  * Cached per company against team_versions, a counter that triggers on the
  * employees table move whenever a row changes its line (migration 140), so
  * every writer — store methods and raw SQL alike — invalidates it, in every
@@ -25,7 +30,9 @@
 import type { DataStore } from '../data/store';
 
 interface CompanyLines {
-  version: number;
+  version: string;
+  /** Companies of managers outside this one, whose changes also move the cache. */
+  outside: string[];
   /** employee id → direct reports' employee ids */
   reports: Map<string, string[]>;
   /** user id → their employee ids in the company */
@@ -39,20 +46,32 @@ const caches = new WeakMap<DataStore, Map<string, CompanyLines>>();
 function linesFor(store: DataStore, companyId: string): CompanyLines {
   let perStore = caches.get(store);
   if (!perStore) caches.set(store, (perStore = new Map()));
-  const version = store.authz.teamVersion(companyId);
+  const versionOf = (outside: string[]) => [companyId, ...outside].map((id) => `${id}:${store.authz.teamVersion(id)}`).join('|');
   const cached = perStore.get(companyId);
-  if (cached && cached.version === version) return cached;
+  if (cached && cached.version === versionOf(cached.outside)) return cached;
 
   const reports = new Map<string, string[]>();
   const employeesOf = new Map<string, string[]>();
   const userOf = new Map<string, string | null>();
-  for (const e of store.authz.employeeLines(companyId)) {
+  const add = (e: { id: string; userId: string | null; status: string }) => {
     const terminated = e.status === 'Terminated';
     userOf.set(e.id, terminated ? null : e.userId);
     if (e.userId && !terminated) employeesOf.set(e.userId, [...(employeesOf.get(e.userId) ?? []), e.id]);
+  };
+  const rows = store.authz.employeeLines(companyId);
+  for (const e of rows) {
+    add(e);
     if (e.managerId && e.managerId !== e.id) reports.set(e.managerId, [...(reports.get(e.managerId) ?? []), e.id]);
   }
-  const lines: CompanyLines = { version, reports, employeesOf, userOf, teams: new Map() };
+  // Managers registered in another company of the group lead their reports here.
+  const here = new Set(rows.map((e) => e.id));
+  const outside = new Set<string>();
+  for (const m of store.authz.employeeRows([...reports.keys()].filter((id) => !here.has(id)))) {
+    add(m);
+    outside.add(m.companyId);
+  }
+  const outsideIds = [...outside].sort();
+  const lines: CompanyLines = { version: versionOf(outsideIds), outside: outsideIds, reports, employeesOf, userOf, teams: new Map() };
   perStore.set(companyId, lines);
   return lines;
 }

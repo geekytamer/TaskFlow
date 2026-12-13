@@ -35,6 +35,8 @@ import {
   type Employee,
   type EmployeeStatus,
   type EmploymentType,
+  type ManagerChoice,
+  getManagerChoices,
 } from '@/services/hrService';
 import { useCompanyScope } from '@/context/company-scope-context';
 import { fanOut, latest, type MissingCompany } from '@/lib/fan-out';
@@ -111,6 +113,9 @@ export function EmployeesPage() {
   const canManage = deptEditIds.length > 0 || canCreate;
   const ticket = React.useRef(latest()).current;
   const [query, setQuery] = React.useState('');
+  // Ended employments (someone who left, or moved to another company of the group) are hidden until asked for.
+  const [showEnded, setShowEnded] = React.useState(false);
+  const [managerChoices, setManagerChoices] = React.useState<ManagerChoice[] | null>(null);
   /** The company a new employee or department is made in. */
   const [targetCompanyId, setTargetCompanyId] = React.useState('');
 
@@ -208,11 +213,12 @@ export function EmployeesPage() {
   };
 
   const needle = query.trim().toLowerCase();
+  const ended = employees.filter((e) => e.status === 'Terminated').length;
   const shown = (needle
     ? employees.filter((e) => [displayName(e, language), e.name, e.jobTitle, e.email].filter(Boolean).join(' ').toLowerCase().includes(needle))
-    : employees).filter(matchesFiles);
+    : employees).filter(matchesFiles).filter((e) => showEnded || e.status !== 'Terminated');
   const deptName = (id?: string) => departments.find((d) => d.id === id)?.name ?? '—';
-  const managerName = (id?: string) => displayName(employees.find((e) => e.id === id), language) || '—';
+  const managerName = (e: Employee) => displayName(employees.find((x) => x.id === e.managerId), language) || e.managerName || '—';
 
   const pickTarget = (ids: string[]) => setTargetCompanyId((cur) => (ids.includes(cur) ? cur : ids[0] ?? ''));
   const [attendanceForm, setAttendanceForm] = React.useState<AttendanceForm>(() => attendanceFormOf(null));
@@ -253,7 +259,24 @@ export function EmployeesPage() {
   };
   const formDepartments = departments.filter((d) => d.companyId === formCompanyId);
   // A manager is someone of the same company: no record points to another company's.
-  const formManagers = employees.filter((e) => e.companyId === formCompanyId && e.id !== editing?.id);
+  // The manager line is the group's: anyone working in any of its companies (owner 2026-12-13).
+  React.useEffect(() => {
+    if (!dialogOpen || !formCompanyId) return undefined;
+    let live = true;
+    setManagerChoices(null);
+    getManagerChoices(formCompanyId).then((rows) => { if (live) setManagerChoices(rows); }).catch(() => { if (live) setManagerChoices(null); });
+    return () => { live = false; };
+  }, [dialogOpen, formCompanyId]);
+  const formManagers: Array<{ id: string; label: string; company?: string }> = (managerChoices
+    ?? employees.filter((e) => e.companyId === formCompanyId && e.status !== 'Terminated').map((e) => ({ ...e, companyName: '' })))
+    .filter((e) => e.id !== editing?.id)
+    .map((e) => ({ id: e.id, label: displayName(e, language), company: e.companyId !== formCompanyId ? e.companyName || companyName(e.companyId) : undefined }))
+    .sort((x, y) => x.label.localeCompare(y.label));
+  // A manager already set stays shown even before the list arrives.
+  if (form.managerId && !formManagers.some((m) => m.id === form.managerId)) {
+    const current = employees.find((e) => e.id === form.managerId);
+    formManagers.unshift({ id: form.managerId, label: current ? displayName(current, language) : editing?.managerName ?? '…' });
+  }
   const salaryGroup = group('salary', 'basicSalary');
   const bankGroup = group('bank_details', 'iban');
   const idGroup = group('personal_ids', 'idNumber');
@@ -409,9 +432,18 @@ export function EmployeesPage() {
         </div>
       )}
 
-      <div className="relative max-w-sm">
-        <Search className="pointer-events-none absolute start-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-        <Input aria-label={tr('Search employees', 'ابحث في الموظفين')} value={query} onChange={(e) => setQuery(e.target.value)} className="ps-8" placeholder={tr('Name, job title or email', 'الاسم أو المسمى أو البريد')} />
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative w-full max-w-sm">
+          <Search className="pointer-events-none absolute start-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+          <Input aria-label={tr('Search employees', 'ابحث في الموظفين')} value={query} onChange={(e) => setQuery(e.target.value)} className="ps-8" placeholder={tr('Name, job title or email', 'الاسم أو المسمى أو البريد')} />
+        </div>
+        {ended > 0 && (
+          <Button size="sm" variant={showEnded ? 'secondary' : 'ghost'} aria-pressed={showEnded} onClick={() => setShowEnded((v) => !v)}>
+            {showEnded
+              ? tr('Hide ended records', 'إخفاء السجلات المنتهية')
+              : tr(`Show ended records (${ended})`, `عرض السجلات المنتهية (${ended.toLocaleString('ar-OM')})`)}
+          </Button>
+        )}
       </div>
 
       <Card className="flex-1">
@@ -443,7 +475,7 @@ export function EmployeesPage() {
                   </TableCell>
                   <TableCell>{e.jobTitle || '—'}</TableCell>
                   <TableCell>{deptName(e.departmentId)}</TableCell>
-                  <TableCell>{managerName(e.managerId)}</TableCell>
+                  <TableCell>{managerName(e)}</TableCell>
                   <TableCell>{e.employmentType || '—'}</TableCell>
                   <TableCell><Badge variant="outline" className={STATUS_STYLES[e.status]}>{e.status}</Badge></TableCell>
                   <TableCell className="text-end">{e.annualLeaveAllowance}</TableCell>
@@ -503,7 +535,7 @@ export function EmployeesPage() {
                     )}
                   </div>
                 ) : (
-                  <Select value={targetCompanyId} onValueChange={(v) => { setTargetCompanyId(v); setForm((p) => ({ ...p, departmentId: '', managerId: '' })); }}>
+                  <Select value={targetCompanyId} onValueChange={(v) => { setTargetCompanyId(v); setForm((p) => ({ ...p, departmentId: '' })); }}>
                     <SelectTrigger id="employee-company"><SelectValue placeholder={tr('Choose a company', 'اختر شركة')} /></SelectTrigger>
                     <SelectContent>{createIds.map((id) => <SelectItem key={id} value={id}>{companyName(id)}</SelectItem>)}</SelectContent>
                   </Select>
@@ -542,7 +574,11 @@ export function EmployeesPage() {
                 <SelectTrigger><SelectValue placeholder={tr('None', 'بدون')} /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="none">{tr('None', 'بدون')}</SelectItem>
-                  {formManagers.map((e) => <SelectItem key={e.id} value={e.id}>{displayName(e, language)}</SelectItem>)}
+                  {formManagers.map((m) => (
+                    <SelectItem key={m.id} value={m.id}>
+                      {m.label}{m.company && <span className="ms-1.5 text-xs text-muted-foreground">· {m.company}</span>}
+                    </SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
             </div>
