@@ -1330,6 +1330,7 @@ test('health endpoint reports status and applied migrations', async () => {
     '199_platform_owner',
     '200_library_file_grants',
     '201_leave_balance_and_files',
+    '202_campaign_round_2',
   ]);
 });
 

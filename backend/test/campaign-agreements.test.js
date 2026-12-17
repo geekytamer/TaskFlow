@@ -18,6 +18,7 @@ const { makeTmpDir } = require('./helpers/tmp');
 
 const quiet = { info() {}, warn() {}, error() {} };
 const FAKE_PDF = Buffer.from('%PDF-1.4 fake');
+const SIG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 
 const build = () => {
   const dbPath = path.join(makeTmpDir('taskflow-agreements-'), 'taskflow.db');
@@ -117,11 +118,15 @@ test('sending freezes the agreement; the influencer accepts it from the link wit
   assert.equal(page.status, 200);
   assert.deepEqual([page.body.fee, page.body.influencerName, page.body.status], [400, 'Khalifa Al Balushi', 'sent']);
   assert.equal(page.body.contactId, undefined, 'the public page carries no internal ids');
-  assert.equal((await request(ctx.app).post(`/public/agreements/${k.id}/accept`).send({ name: ' ' })).status, 400);
-  const ok = await request(ctx.app).post(`/public/agreements/${k.id}/accept`).send({ name: 'Khalifa Al Balushi' });
+  assert.equal((await request(ctx.app).post(`/public/agreements/${k.id}/accept`).send({ name: ' ', signature: SIG })).status, 400);
+  assert.equal((await request(ctx.app).post(`/public/agreements/${k.id}/accept`).send({ name: 'Khalifa Al Balushi' })).status, 400, 'a drawn signature is needed');
+  assert.equal(page.body.needsCode, false, 'no WhatsApp connected: no code to send');
+  const ok = await request(ctx.app).post(`/public/agreements/${k.id}/accept`).send({ name: 'Khalifa Al Balushi', signature: SIG });
   assert.equal(ok.status, 200);
   assert.deepEqual([ok.body.status, ok.body.acceptedName], ['accepted', 'Khalifa Al Balushi']);
   assert.ok(ok.body.acceptedAt);
+  assert.deepEqual([ok.body.signature.image, ok.body.signature.verified], [SIG, false]);
+  assert.match(ok.body.signature.hash, /^[0-9a-f]{64}$/);
   assert.equal((await request(ctx.app).post(`/public/agreements/${k.id}/decline`).send({})).status, 409, 'one answer only');
   // Back to draft follows the campaign again and clears the answer.
   const draft = await request(ctx.app).post(`/campaign-agreements/${k.id}/status`).set(ctx.auth).send({ status: 'draft' });
@@ -161,4 +166,67 @@ test('sending by WhatsApp: PDF of the agreement page plus the accept link, and t
   assert.match(sentFiles[0].caption, new RegExp(`/agreement/${k.id}\\?lang=ar`));
   assert.match(sentFiles[0].caption, /Nizwa opening/);
   assert.equal(of(await list(ctx), ctx.khalifa).status, 'sent');
+});
+
+test('signing with a WhatsApp code: code to their number, wrong code refused, drawn signature and proof kept, signed copy sent', async () => {
+  const ctx = build();
+  ctx.store.upsertWhatsappInstance(ctx.company.id, { idInstance: '1101', apiToken: 'green-token' });
+  setDocumentPdfRenderer(async () => FAKE_PDF);
+  const texts = [];
+  const files = [];
+  setGreenFetch(async (url, init) => {
+    if (typeof init.body === 'string') texts.push(JSON.parse(init.body));
+    else files.push(Object.fromEntries([...init.body.entries()].map(([k, v]) => [k, typeof v === 'string' ? v : v.name])));
+    return new Response(JSON.stringify({ idMessage: 'G-1' }), { status: 200 });
+  });
+  const k = of(await list(ctx), ctx.khalifa);
+  await request(ctx.app).post(`/campaign-agreements/${k.id}/status`).set(ctx.auth).send({ status: 'sent' });
+  const page = await request(ctx.app).get(`/public/agreements/${k.id}`);
+  assert.deepEqual([page.body.needsCode, page.body.codeTo], [true, '+968 •••• 1111']);
+  assert.equal((await request(ctx.app).post(`/public/agreements/${k.id}/accept`).send({ name: 'Khalifa', signature: SIG })).status, 400, 'ask for a code first');
+
+  const sent = await request(ctx.app).post(`/public/agreements/${k.id}/code`).send({});
+  assert.equal(sent.status, 200, JSON.stringify(sent.body));
+  assert.equal(texts[0].chatId, '96891111111@c.us', 'the code goes to the influencer');
+  const code = texts[0].message.match(/(\d{6})/)[1];
+  assert.equal((await request(ctx.app).post(`/public/agreements/${k.id}/code`).send({})).status, 429, 'one code a minute');
+  const raw = ctx.store.db.prepare('SELECT otpHash FROM campaign_agreements WHERE id = ?').get(k.id);
+  assert.ok(raw.otpHash && !raw.otpHash.includes(code), 'only a hash of the code is kept');
+
+  const wrong = await request(ctx.app).post(`/public/agreements/${k.id}/accept`).send({ name: 'Khalifa', signature: SIG, code: code === '111111' ? '222222' : '111111' });
+  assert.equal(wrong.status, 400);
+  const ok = await request(ctx.app).post(`/public/agreements/${k.id}/accept`).set('User-Agent', 'TestPhone/1.0').send({ name: 'Khalifa Al Balushi', signature: SIG, code });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  assert.deepEqual([ok.body.status, ok.body.signature.verified, ok.body.signature.phone, ok.body.signature.userAgent], ['accepted', true, '+968 •••• 1111', 'TestPhone/1.0']);
+  assert.equal(ctx.store.db.prepare('SELECT otpHash FROM campaign_agreements WHERE id = ?').get(k.id).otpHash, null, 'the code is gone once used');
+  // Their signed copy goes out on WhatsApp in the background.
+  for (let i = 0; i < 50 && !files.length; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(files[0]?.chatId, '96891111111@c.us');
+  // Back to draft drops the signature with the answer.
+  const draft = await request(ctx.app).post(`/campaign-agreements/${k.id}/status`).set(ctx.auth).send({ status: 'draft' });
+  assert.equal(draft.body.signature, undefined);
+});
+
+test('deliverables: free on purpose is not a missing cost; shooting date and place; proposal notes', async () => {
+  const ctx = build();
+  const free = await request(ctx.app).post(`/campaigns/${ctx.campaign.id}/deliverables`).set(ctx.auth).send({
+    title: 'Gifted reel', price: 200, fulfillment: 'External', vendorContactId: ctx.sara.id, noCost: true,
+    shootDate: '2026-12-21T09:30:00.000Z', shootPlace: 'Studio',
+  });
+  assert.equal(free.status, 201, JSON.stringify(free.body));
+  assert.deepEqual([free.body.noCost, free.body.shootPlace, free.body.shootDate], [true, 'Studio', '2026-12-21T09:30:00.000Z']);
+  const health = ctx.store.campaignHealth([ctx.store.getCrmCampaignById(ctx.campaign.id)])[0];
+  assert.equal(health.missingCost, 0, 'free on purpose');
+  const cleared = await request(ctx.app).put(`/campaign-deliverables/${free.body.id}`).set(ctx.auth).send({ shootDate: null, shootPlace: '', contentUrl: 'https://instagram.com/p/x', notes: 'ok' });
+  assert.deepEqual([cleared.body.shootDate, cleared.body.shootPlace, cleared.body.contentUrl], [undefined, undefined, 'https://instagram.com/p/x']);
+  const noLink = await request(ctx.app).put(`/campaign-deliverables/${free.body.id}`).set(ctx.auth).send({ contentUrl: '', notes: '' });
+  assert.deepEqual([noLink.body.contentUrl, noLink.body.notes], [undefined, undefined]);
+  const priced = await request(ctx.app).put(`/campaign-deliverables/${free.body.id}`).set(ctx.auth).send({ noCost: false });
+  assert.equal(priced.body.noCost, false);
+  assert.equal(ctx.store.campaignHealth([ctx.store.getCrmCampaignById(ctx.campaign.id)])[0].missingCost, 1);
+
+  const notes = await request(ctx.app).put(`/campaigns/${ctx.campaign.id}`).set(ctx.auth).send({ proposalNotes: 'Prices valid 14 days' });
+  assert.equal(notes.body.proposalNotes, 'Prices valid 14 days');
+  const gone = await request(ctx.app).put(`/campaigns/${ctx.campaign.id}`).set(ctx.auth).send({ proposalNotes: '' });
+  assert.equal(gone.body.proposalNotes, undefined);
 });

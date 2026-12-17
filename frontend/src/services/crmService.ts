@@ -177,6 +177,8 @@ export interface CrmCampaign {
   /** When and why the client did not take the offer. */
   lostAt?: Date;
   lostReason?: string;
+  /** Printed on the proposal under the list. */
+  proposalNotes?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -205,6 +207,11 @@ export interface CampaignDeliverable {
   /** Off this deliverable's client price; its invoice line's discount. */
   discount?: number;
   discountType?: 'amount' | 'percent';
+  /** No cost on purpose (free from the influencer, or our own work). */
+  noCost?: boolean;
+  /** When and where it is filmed. */
+  shootDate?: Date;
+  shootPlace?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -442,6 +449,7 @@ function decodeCampaignDeliverable(raw: any): CampaignDeliverable {
     ...raw,
     dueDate: toDate(raw.dueDate),
     publishedAt: toDate(raw.publishedAt),
+    shootDate: toDate(raw.shootDate),
     createdAt: new Date(raw.createdAt),
     updatedAt: new Date(raw.updatedAt),
   };
@@ -898,6 +906,8 @@ export async function updateCampaign(id: string, input: Partial<{
   clientDiscount: number;
   visibility: 'Public' | 'Private';
   notes: string;
+  /** Empty removes them. */
+  proposalNotes: string;
 }>): Promise<CrmCampaign> {
   const data = await apiFetch<any>(`/campaigns/${id}`, {
     method: 'PUT',
@@ -946,6 +956,9 @@ export async function createCampaignDeliverable(campaignId: string, input: {
   replacesName?: string;
   discount?: number;
   discountType?: 'amount' | 'percent';
+  noCost?: boolean;
+  shootDate?: Date;
+  shootPlace?: string;
 }): Promise<CampaignDeliverable> {
   const data = await apiFetch<any>(`/campaigns/${campaignId}/deliverables`, {
     method: 'POST',
@@ -953,6 +966,7 @@ export async function createCampaignDeliverable(campaignId: string, input: {
       ...input,
       dueDate: input.dueDate?.toISOString(),
       publishedAt: input.publishedAt?.toISOString(),
+      shootDate: input.shootDate?.toISOString(),
     }),
   });
   return decodeCampaignDeliverable(data);
@@ -978,6 +992,10 @@ export async function updateCampaignDeliverable(id: string, input: Partial<{
   /** 0 removes it. */
   discount: number;
   discountType: 'amount' | 'percent';
+  noCost: boolean;
+  /** null removes it. */
+  shootDate: Date | null;
+  shootPlace: string;
 }>): Promise<CampaignDeliverable> {
   const data = await apiFetch<any>(`/campaign-deliverables/${id}`, {
     method: 'PUT',
@@ -985,6 +1003,7 @@ export async function updateCampaignDeliverable(id: string, input: Partial<{
       ...input,
       dueDate: input.dueDate?.toISOString(),
       publishedAt: input.publishedAt?.toISOString(),
+      shootDate: input.shootDate === null ? null : input.shootDate?.toISOString(),
     }),
   });
   return decodeCampaignDeliverable(data);
@@ -1365,6 +1384,8 @@ export interface CampaignAgreement {
   termsEn: string;
   /** Terms written for this agreement only. */
   ownTerms: boolean;
+  /** Signed by the influencer on the link (not marked by staff); verified: they entered the WhatsApp code. */
+  signature?: { verified: boolean; at: string } | null;
   sentAt?: string;
   acceptedAt?: string;
   acceptedName?: string;

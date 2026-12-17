@@ -926,6 +926,7 @@ export const ROUTES: readonly RouteDecl[] = [
   { method: 'GET', path: '/public/invoices/:id', permission: 'public', note: 'unguessable share link' },
   { method: 'GET', path: '/public/quotations/:id', permission: 'public', note: 'unguessable share link' },
   { method: 'GET', path: '/public/agreements/:id', permission: 'public', note: 'unguessable share link' },
+  { method: 'POST', path: '/public/agreements/:id/code', permission: 'public', note: 'sends the signing code to the influencer\'s WhatsApp; rate-limited, only while sent' },
   { method: 'POST', path: '/public/agreements/:id/accept', permission: 'public', note: 'the influencer accepts from the share link' },
   { method: 'POST', path: '/public/agreements/:id/decline', permission: 'public', note: 'the influencer declines from the share link' },
   { method: 'GET', path: '/public/resolve/:id', permission: 'public', note: 'unguessable share link' },

@@ -226,6 +226,9 @@ function InfluencerCard({
         </div>
       ) : null}
 
+      {/* Reach them without opening the profile: number, email and where we pay them. */}
+      <ContactLines c={c} showPayout={showPayout} tr={tr} />
+
       {/* Each account opens on its platform. */}
       {accounts.length ? (
         <div className="flex flex-col gap-1.5">
@@ -744,5 +747,37 @@ export function InfluencersPage() {
         onSaved={(updated) => setInfluencers((prev) => prev.map((c) => (c.id === updated.id ? updated : c)))}
       />
     </SectionPageShell>
+  );
+}
+
+/** Phone, email and the default payout account on the card; a tap copies the value. */
+function ContactLines({ c, showPayout, tr }: { c: Contact; showPayout: boolean; tr: Tr }) {
+  const { toast } = useToast();
+  const payout = showPayout ? (c.payoutAccounts?.find((a) => a.isDefault) ?? c.payoutAccounts?.[0]) : undefined;
+  const payoutText = payout
+    ? [payout.bankName, payout.iban || payout.accountNumber || payout.walletNumber].filter(Boolean).join(' · ') || payout.method
+    : '';
+  const lines = [
+    c.phone ? { key: 'phone', label: tr('Phone', 'الهاتف'), value: c.phone } : null,
+    c.email ? { key: 'email', label: tr('Email', 'البريد'), value: c.email } : null,
+    payoutText ? { key: 'payout', label: tr('Pay to', 'الدفع إلى'), value: payoutText } : null,
+  ].filter(Boolean) as Array<{ key: string; label: string; value: string }>;
+  if (!lines.length) return null;
+  const copy = (value: string) => {
+    void navigator.clipboard?.writeText(value).then(
+      () => toast({ title: tr('Copied', 'تم النسخ'), description: value }),
+      () => undefined,
+    );
+  };
+  return (
+    <div className="space-y-1 rounded-md border bg-muted/30 px-2.5 py-1.5 text-xs">
+      {lines.map((l) => (
+        <button key={l.key} type="button" onClick={() => copy(l.value)} title={tr('Tap to copy', 'اضغط للنسخ')}
+          className="flex w-full items-center justify-between gap-2 text-start hover:text-primary">
+          <span className="shrink-0 text-muted-foreground">{l.label}</span>
+          <span className="truncate font-medium" dir="ltr">{l.value}</span>
+        </button>
+      ))}
+    </div>
   );
 }

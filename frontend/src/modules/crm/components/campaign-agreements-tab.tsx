@@ -132,6 +132,11 @@ export function CampaignAgreementsTab({ companyId, campaignId, canEdit }: { comp
                 {a.handles.length > 0 && <span className="text-xs text-muted-foreground" dir="ltr">{a.handles.join(' · ')}</span>}
                 <Badge variant="outline" className={STATUS_STYLE[a.status]}>{statusLabel(a.status)}</Badge>
                 {a.ownTerms && <Badge variant="outline" className="text-[10px]">{tr('Own terms', 'شروط خاصة')}</Badge>}
+                {a.status === 'accepted' && a.signature && (
+                  <Badge variant="outline" className="border-green-300 text-[10px] text-green-700">
+                    {a.signature.verified ? tr('Signed · WhatsApp code ✓', 'موقّعة · رمز واتساب ✓') : tr('Signed electronically', 'موقّعة إلكترونياً')}
+                  </Badge>
+                )}
               </div>
               <p className="text-xs text-muted-foreground">
                 {tr(`${a.items.length} piece${a.items.length === 1 ? '' : 's'} of content`, `${a.items.length} محتوى`)}
