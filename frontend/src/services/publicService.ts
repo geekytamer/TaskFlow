@@ -189,6 +189,14 @@ export interface PublicAgreement {
   acceptedAt?: string;
   acceptedName?: string;
   declinedAt?: string;
+  /** Signing asks for a WhatsApp code sent to this (masked) number. */
+  needsCode?: boolean;
+  codeTo?: string | null;
+  /** The influencer's signature and the proof kept with it. */
+  signature?: {
+    image: string | null; verified: boolean; phone: string | null; ip: string | null;
+    userAgent: string | null; hash: string; at: string;
+  } | null;
   companyName: string;
   influencerName: string;
   handles: string[];
@@ -196,7 +204,7 @@ export interface PublicAgreement {
   clientName?: string;
   startDate?: string;
   endDate?: string;
-  items: Array<{ title: string; platform?: string; dueDate?: string }>;
+  items: Array<{ title: string; platform?: string; dueDate?: string; shootDate?: string }>;
   fee: number;
   currency: string;
   terms: string;
@@ -212,7 +220,15 @@ const agreementCall = async (path: string, init?: RequestInit): Promise<PublicAg
 };
 
 export const getPublicAgreement = (id: string) => agreementCall(encodeURIComponent(id));
-export const acceptPublicAgreement = (id: string, name: string) =>
-  agreementCall(`${encodeURIComponent(id)}/accept`, { method: 'POST', body: JSON.stringify({ name }) });
+export const acceptPublicAgreement = (id: string, input: { name: string; signature: string; code?: string; language?: string }) =>
+  agreementCall(`${encodeURIComponent(id)}/accept`, { method: 'POST', body: JSON.stringify(input) });
+
+/** Sends the signing code to the influencer's WhatsApp. */
+export async function requestAgreementCode(id: string): Promise<{ sentTo: string; minutes: number }> {
+  const res = await fetch(`${API_BASE}/public/agreements/${encodeURIComponent(id)}/code`, { method: 'POST', cache: 'no-store', headers: { 'content-type': 'application/json' }, body: '{}' });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data?.message || 'Could not send the code.');
+  return data;
+}
 export const declinePublicAgreement = (id: string, reason?: string) =>
   agreementCall(`${encodeURIComponent(id)}/decline`, { method: 'POST', body: JSON.stringify({ reason }) });

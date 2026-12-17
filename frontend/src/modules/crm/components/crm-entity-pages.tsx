@@ -28,6 +28,9 @@ import { useCompanyCurrency } from '@/lib/currency';
 import { SectionEmptyState } from '@/modules/operations/components/section-empty-state';
 import { SectionPageShell } from '@/modules/operations/components/section-page-shell';
 import { CampaignPortalTab } from '@/modules/portal-access/components/campaign-portal-tab';
+import { InfluencerAvatar, useInfluencerPhotos } from '@/modules/influencers/components/influencer-avatar';
+import { Checkbox } from '@/components/ui/checkbox';
+import { CampaignScheduleTab } from './campaign-schedule-tab';
 import { CampaignAgreementsTab } from './campaign-agreements-tab';
 import { GamesLink } from '@/modules/games/components/games-link';
 import { useCanManagePortal } from '@/modules/portal-access/lib/use-can-manage-portal';
@@ -130,6 +133,11 @@ const proposalStatusColor: Record<string, string> = {
   Accepted: 'bg-green-50 dark:bg-green-500/10 text-green-700 dark:text-green-300 border-green-200 dark:border-green-500/30',
   Declined: 'bg-red-50 dark:bg-red-500/10 text-red-700 dark:text-red-300 border-red-200 dark:border-red-500/30',
   Expired: 'bg-orange-50 dark:bg-orange-500/10 text-orange-700 dark:text-orange-300 border-orange-200 dark:border-orange-500/30',
+};
+
+/** Default campaign order: running work, then offers waiting for the client, then finished. */
+const CAMPAIGN_ORDER: Record<string, number> = {
+  Active: 0, 'On Hold': 1, Planned: 2, Proposal: 3, Completed: 4, Lost: 5, Cancelled: 6, Archived: 7,
 };
 
 const campaignStatusColor: Record<string, string> = {
@@ -553,6 +561,21 @@ function CampaignsWorkspace({ host }: { host?: CampaignHost }) {
   const { amount, money, amountIn } = useCompanyCurrency();
   const [missing, setMissing] = React.useState<MissingCompany[]>([]);
   const [groupContacts, setGroupContacts] = React.useState<Record<string, string>>({});
+  // Influencers show their photo and rate card in the pickers, and come first.
+  const influencerPhotos = useInfluencerPhotos(selectedCompany?.id);
+  const personOptions = React.useMemo(() => {
+    const isInfluencer = (c: Contact) => Boolean(c.roles?.includes('Influencer') || c.influencerHandle || c.influencerAccounts?.length);
+    return [...contacts]
+      .sort((a, b) => Number(isInfluencer(b)) - Number(isInfluencer(a)))
+      .map((c) => ({
+        value: c.id,
+        label: c.name,
+        keywords: [c.influencerHandle, ...(c.influencerAccounts ?? []).map((a) => a.handle), c.phone].filter(Boolean).join(' '),
+        icon: isInfluencer(c) ? <InfluencerAvatar contactId={c.id} name={c.name} photoAt={influencerPhotos?.[c.id] ?? null} size="xs" /> : undefined,
+        hint: c.rateCardAmount != null ? money(c.rateCardAmount) : undefined,
+      }));
+  }, [contacts, influencerPhotos, money]);
+  const rateOf = (contactId: string) => contacts.find((c) => c.id === contactId)?.rateCardAmount;
   const [openRow, setOpenRow] = React.useState<CrmCampaign | null>(null);
   const loadTicket = React.useRef(0);
   const contactName = React.useCallback(
@@ -597,13 +620,13 @@ function CampaignsWorkspace({ host }: { host?: CampaignHost }) {
     });
     setDialogOpen(true);
   };
-  const [deliverableForm, setDeliverableForm] = React.useState({ title: '', platform: '', dueDate: '', price: '', cost: '', vendorContactId: '', fulfillment: 'Internal' as 'Internal' | 'External', replacesName: '', status: 'Planned' as CampaignDeliverableStatus, discount: '', discountType: 'amount' as 'amount' | 'percent' });
+  const [deliverableForm, setDeliverableForm] = React.useState({ title: '', platform: '', dueDate: '', price: '', cost: '', vendorContactId: '', fulfillment: 'Internal' as 'Internal' | 'External', replacesName: '', status: 'Planned' as CampaignDeliverableStatus, discount: '', discountType: 'amount' as 'amount' | 'percent', noCost: false });
   const [addingDeliverable, setAddingDeliverable] = React.useState(false);
   const [deliverableDialogOpen, setDeliverableDialogOpen] = React.useState(false);
   /** The deliverable the dialog is editing; null = adding a new one. */
   const [editingDeliverable, setEditingDeliverable] = React.useState<CampaignDeliverable | null>(null);
   const [billingDeliverableId, setBillingDeliverableId] = React.useState<string | null>(null);
-  const emptyDeliverableForm = { title: '', platform: '', dueDate: '', price: '', cost: '', vendorContactId: '', fulfillment: 'Internal' as 'Internal' | 'External', replacesName: '', status: 'Planned' as CampaignDeliverableStatus, discount: '', discountType: 'amount' as 'amount' | 'percent' };
+  const emptyDeliverableForm = { title: '', platform: '', dueDate: '', price: '', cost: '', vendorContactId: '', fulfillment: 'Internal' as 'Internal' | 'External', replacesName: '', status: 'Planned' as CampaignDeliverableStatus, discount: '', discountType: 'amount' as 'amount' | 'percent', noCost: false };
   const openAddDeliverable = () => {
     setEditingDeliverable(null);
     setDeliverableForm(emptyDeliverableForm);
@@ -623,6 +646,7 @@ function CampaignsWorkspace({ host }: { host?: CampaignHost }) {
       status: item.status,
       discount: item.discount ? String(item.discount) : '',
       discountType: item.discountType === 'percent' ? 'percent' : 'amount',
+      noCost: Boolean(item.noCost),
     });
     setDeliverableDialogOpen(true);
   };
@@ -895,6 +919,12 @@ function CampaignsWorkspace({ host }: { host?: CampaignHost }) {
       if (!searchWords.every((w) => hay.includes(w))) return false;
     }
     return true;
+  }).sort((a, b) => {
+    // Live work first, then offers waiting for the client, then finished; newest dates first in each.
+    const rank = (CAMPAIGN_ORDER[a.status] ?? 9) - (CAMPAIGN_ORDER[b.status] ?? 9);
+    if (rank) return rank;
+    const when = (c: CrmCampaign) => new Date((c.startDate || c.endDate || (c as { createdAt?: Date }).createdAt || 0) as Date).getTime() || 0;
+    return when(b) - when(a);
   });
   const campaignFiltersOn = Boolean(searchWords.length) || campaignStatusFilter !== 'all' || campaignClientFilter !== 'all' || campaignYearFilter !== 'all' || campaignIssueFilter !== 'all';
   const clearCampaignFilters = () => {
@@ -1436,6 +1466,9 @@ function CampaignsWorkspace({ host }: { host?: CampaignHost }) {
                 <DollarSign className="h-3.5 w-3.5" /> {t('campaignsPage.tabExpenses')}
                 {expenses.length > 0 && <span className="ml-1 rounded-full bg-primary/10 text-primary px-1.5 py-0.5 text-[10px]">{expenses.length}</span>}
               </TabsTrigger>
+              <TabsTrigger value="schedule" className="gap-1.5">
+                <Calendar className="h-3.5 w-3.5" /> {tr('Schedule', 'الجدول')}
+              </TabsTrigger>
               <TabsTrigger value="agreements" className="gap-1.5">
                 <FileText className="h-3.5 w-3.5" /> {tr('Agreements', 'الاتفاقيات')}
               </TabsTrigger>
@@ -1627,6 +1660,10 @@ function CampaignsWorkspace({ host }: { host?: CampaignHost }) {
                 </div>
               </div>
             </TabsContent>
+            <TabsContent value="schedule">
+              <CampaignScheduleTab campaignName={selectedCampaign.name} deliverables={deliverables} contacts={contacts}
+                photos={influencerPhotos} canEdit onChanged={() => loadExecution(selectedCampaign.id)} />
+            </TabsContent>
             <TabsContent value="agreements">
               <CampaignAgreementsTab companyId={selectedCampaign.companyId} campaignId={selectedCampaign.id} canEdit />
             </TabsContent>
@@ -1760,7 +1797,12 @@ function CampaignsWorkspace({ host }: { host?: CampaignHost }) {
               </div>
               <div className="space-y-1">
                 <Label className="text-xs text-muted-foreground">{t('campaignsPage.deliverableCostLabel')}</Label>
-                <Input type="number" min="0" step="0.01" placeholder="0.00" value={deliverableForm.cost} onChange={(e) => setDeliverableForm((p) => ({ ...p, cost: e.target.value }))} />
+                <Input type="number" min="0" step="0.01" placeholder="0.00" disabled={deliverableForm.noCost} value={deliverableForm.noCost ? '' : deliverableForm.cost} onChange={(e) => setDeliverableForm((p) => ({ ...p, cost: e.target.value }))} />
+                {/* Free from the influencer (or our own work) while the client still pays: not a missing cost. */}
+                <label className="flex items-center gap-1.5 pt-1 text-xs text-muted-foreground">
+                  <Checkbox checked={deliverableForm.noCost} onCheckedChange={(v) => setDeliverableForm((p) => ({ ...p, noCost: v === true, cost: v === true ? '' : p.cost }))} />
+                  {tr('No cost to us (free)', 'بدون تكلفة علينا (مجاني)')}
+                </label>
               </div>
             </div>
             <div className="space-y-1">
@@ -1796,9 +1838,14 @@ function CampaignsWorkspace({ host }: { host?: CampaignHost }) {
               <div className="space-y-1">
                 <Label className="text-xs text-muted-foreground">{t('campaignsPage.deliverableVendorPh')}</Label>
                 <Combobox
-                  options={contacts.map((c) => ({ value: c.id, label: c.name }))}
+                  options={personOptions}
                   value={deliverableForm.vendorContactId}
-                  onValueChange={(v) => setDeliverableForm((p) => ({ ...p, vendorContactId: v }))}
+                  onValueChange={(v) => setDeliverableForm((p) => {
+                    // Their rate card fills the prices still empty; both stay editable.
+                    const rate = rateOf(v);
+                    if (rate == null) return { ...p, vendorContactId: v };
+                    return { ...p, vendorContactId: v, cost: p.cost || String(rate), price: p.price || String(rate) };
+                  })}
                   placeholder={t('campaignsPage.deliverableVendorPh')}
                   searchPlaceholder={t('campaignsPage.deliverableVendorPh')}
                 />
@@ -1838,7 +1885,7 @@ function CampaignsWorkspace({ host }: { host?: CampaignHost }) {
                 toast({ variant: 'destructive', title: t('campaignsPage.vendorRequiredTitle'), description: t('campaignsPage.vendorRequiredDesc') });
                 return;
               }
-              if (deliverableForm.fulfillment === 'External' && !(Number(deliverableForm.cost) > 0)) {
+              if (deliverableForm.fulfillment === 'External' && !deliverableForm.noCost && !(Number(deliverableForm.cost) > 0)) {
                 const ok = await confirm({
                   title: tr('No vendor cost?', 'بدون تكلفة مورد؟'),
                   description: tr(
@@ -1864,6 +1911,7 @@ function CampaignsWorkspace({ host }: { host?: CampaignHost }) {
                   status: deliverableForm.status,
                   discount: Number(deliverableForm.discount) > 0 ? Number(deliverableForm.discount) : undefined,
                   discountType: deliverableForm.discountType,
+                  noCost: deliverableForm.noCost,
                 };
                 if (editingDeliverable) {
                   // Emptied number fields are sent as 0 so they really clear.
@@ -1906,9 +1954,12 @@ function CampaignsWorkspace({ host }: { host?: CampaignHost }) {
             <div className="space-y-1.5">
               <Label>{t('campaignsPage.selectContact')} <span className="text-destructive">*</span></Label>
               <Combobox
-                options={contacts.map((c) => ({ value: c.id, label: c.name }))}
+                options={personOptions}
                 value={assignmentForm.contactId}
-                onValueChange={(v) => setAssignmentForm((p) => ({ ...p, contactId: v }))}
+                onValueChange={(v) => setAssignmentForm((p) => {
+                  const rate = rateOf(v);
+                  return { ...p, contactId: v, agreedRate: p.agreedRate || (rate != null ? String(rate) : '') };
+                })}
                 placeholder={t('campaignsPage.selectContact')}
                 searchPlaceholder={t('campaignsPage.selectContact')}
               />

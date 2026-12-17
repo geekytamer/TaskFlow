@@ -1,5 +1,5 @@
 import type Database from 'better-sqlite3';
-import { randomUUID as uuid } from 'node:crypto';
+import { createHash, randomUUID as uuid } from 'node:crypto';
 import type { DataStore } from '../data/store';
 import type { CampaignDeliverable, Contact } from '../types';
 
@@ -14,7 +14,29 @@ import type { CampaignDeliverable, Contact } from '../types';
 export type AgreementStatus = 'draft' | 'sent' | 'accepted' | 'declined';
 export const agreementStatuses: AgreementStatus[] = ['draft', 'sent', 'accepted', 'declined'];
 
-export interface AgreementItem { title: string; platform?: string; dueDate?: string }
+export interface AgreementItem { title: string; platform?: string; dueDate?: string; shootDate?: string }
+
+/**
+ * How the influencer signed: their drawn signature and the proof kept with it
+ * (Oman's Electronic Transactions Law weighs an e-signature by such evidence).
+ */
+export interface AgreementSignature {
+  /** The drawn signature, a PNG data URL. */
+  image?: string;
+  /** The number the WhatsApp code went to; verified means they typed it back. */
+  phone?: string;
+  verified: boolean;
+  ip?: string;
+  userAgent?: string;
+  /** SHA-256 of the agreement exactly as signed. */
+  hash: string;
+  at: string;
+}
+
+/** A fingerprint of the content: any later change to the text gives another one. */
+export function agreementHash(content: unknown): string {
+  return createHash('sha256').update(JSON.stringify(content)).digest('hex');
+}
 
 /** What the agreement says: built live for a draft, frozen once sent. */
 export interface AgreementContent {
@@ -48,6 +70,7 @@ export interface CampaignAgreement {
   acceptedName?: string;
   declinedAt?: string;
   declineReason?: string;
+  signature?: AgreementSignature;
   createdAt: string;
   updatedAt: string;
 }
@@ -91,6 +114,7 @@ const decode = (row: Row): CampaignAgreement => ({
   acceptedName: row.acceptedName ?? undefined,
   declinedAt: row.declinedAt ?? undefined,
   declineReason: row.declineReason ?? undefined,
+  signature: row.signature ? JSON.parse(row.signature) : undefined,
   createdAt: row.createdAt,
   updatedAt: row.updatedAt,
 });
@@ -145,9 +169,31 @@ export class AgreementStore {
   }
 
   /** Empties the given fields (they are only ever these timestamps and names). */
-  clear(id: string, fields: ReadonlyArray<'sentAt' | 'acceptedAt' | 'acceptedName' | 'declinedAt' | 'declineReason'>): void {
+  clear(id: string, fields: ReadonlyArray<'sentAt' | 'acceptedAt' | 'acceptedName' | 'declinedAt' | 'declineReason' | 'signature'>): void {
     if (!fields.length) return;
     this.db.prepare(`UPDATE campaign_agreements SET ${fields.map((f) => `${f} = NULL`).join(', ')} WHERE id = ?`).run(id);
+  }
+
+  /** The signing code waiting for this agreement: its hash, expiry and wrong tries. */
+  otp(id: string): { hash?: string; expiresAt?: string; tries: number; sentAt?: string } {
+    const row = this.db.prepare('SELECT otpHash, otpExpiresAt, otpTries, otpSentAt FROM campaign_agreements WHERE id = ?').get(id) as Row | undefined;
+    return { hash: row?.otpHash ?? undefined, expiresAt: row?.otpExpiresAt ?? undefined, tries: Number(row?.otpTries) || 0, sentAt: row?.otpSentAt ?? undefined };
+  }
+
+  setOtp(id: string, hash: string, expiresAt: string): void {
+    this.db.prepare('UPDATE campaign_agreements SET otpHash = ?, otpExpiresAt = ?, otpTries = 0, otpSentAt = ? WHERE id = ?').run(hash, expiresAt, new Date().toISOString(), id);
+  }
+
+  wrongOtp(id: string): void {
+    this.db.prepare('UPDATE campaign_agreements SET otpTries = otpTries + 1 WHERE id = ?').run(id);
+  }
+
+  setSignature(id: string, signature: AgreementSignature): void {
+    this.db.prepare('UPDATE campaign_agreements SET signature = ? WHERE id = ?').run(JSON.stringify(signature), id);
+  }
+
+  clearOtp(id: string): void {
+    this.db.prepare('UPDATE campaign_agreements SET otpHash = NULL, otpExpiresAt = NULL, otpTries = 0 WHERE id = ?').run(id);
   }
 
   /** Back to the company's default terms. */
@@ -219,7 +265,7 @@ export function liveContent(store: DataStore, agreement: CampaignAgreement): Agr
     clientName: client?.name,
     startDate: iso(campaign?.startDate),
     endDate: iso(campaign?.endDate),
-    items: mine.map((d) => ({ title: d.title, platform: d.platform || undefined, dueDate: iso(d.dueDate) })),
+    items: mine.map((d) => ({ title: d.title, platform: d.platform || undefined, dueDate: iso(d.dueDate), shootDate: iso(d.shootDate) })),
     // The deliverables' cost is what the influencer is paid; an agreed rate stands in when none is priced yet.
     fee: round(cost > 0 ? cost : Number(assigned?.agreedRate) || 0),
     currency,
@@ -262,31 +308,35 @@ export function setAgreementStatus(
   store: DataStore,
   id: string,
   status: AgreementStatus,
-  extra: { name?: string; reason?: string } = {},
+  extra: { name?: string; reason?: string; signature?: Omit<AgreementSignature, 'hash' | 'at'> } = {},
 ): AgreementView {
   const agreement = store.agreements.get(id);
   if (!agreement) throw new Error('Agreement not found.');
   const now = new Date().toISOString();
   const frozen = agreement.snapshot && agreement.status !== 'draft' ? agreement.snapshot : liveContent(store, agreement);
   const outcome = ['acceptedAt', 'acceptedName', 'declinedAt', 'declineReason'] as const;
+  // A pending code never outlives a change of status.
+  store.agreements.clearOtp(id);
   if (status === 'draft') {
     store.agreements.update(id, { status, snapshot: null });
-    store.agreements.clear(id, ['sentAt', ...outcome]);
+    store.agreements.clear(id, ['sentAt', ...outcome, 'signature']);
   } else if (status === 'sent') {
     store.agreements.update(id, { status, snapshot: frozen, sentAt: agreement.sentAt ?? now });
-    store.agreements.clear(id, [...outcome]);
+    store.agreements.clear(id, [...outcome, 'signature']);
   } else if (status === 'accepted') {
     store.agreements.update(id, {
       status, snapshot: frozen, sentAt: agreement.sentAt ?? now, acceptedAt: now,
       acceptedName: extra.name?.trim() || frozen.influencerName,
     });
-    store.agreements.clear(id, ['declinedAt', 'declineReason']);
+    store.agreements.clear(id, ['declinedAt', 'declineReason', 'signature']);
+    // Signed by the influencer (not marked by staff): the proof, fixed to this exact content.
+    if (extra.signature) store.agreements.setSignature(id, { ...extra.signature, hash: agreementHash(frozen), at: now });
   } else {
     store.agreements.update(id, {
       status, snapshot: frozen, sentAt: agreement.sentAt ?? now, declinedAt: now,
       declineReason: extra.reason?.trim() || undefined,
     });
-    store.agreements.clear(id, ['acceptedAt', 'acceptedName']);
+    store.agreements.clear(id, ['acceptedAt', 'acceptedName', 'signature']);
   }
   return agreementView(store, store.agreements.get(id)!);
 }

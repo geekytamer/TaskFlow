@@ -2,12 +2,13 @@
 
 import * as React from 'react';
 import { useParams } from 'next/navigation';
-import { CheckCircle2, Printer, XCircle } from 'lucide-react';
+import { CheckCircle2, MessageCircle, Printer, ShieldCheck, XCircle } from 'lucide-react';
+import { SignaturePad } from '@/components/signature-pad';
 import { useI18n } from '@/context/i18n-context';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
-import { acceptPublicAgreement, declinePublicAgreement, getPublicAgreement, type PublicAgreement } from '@/services/publicService';
+import { acceptPublicAgreement, declinePublicAgreement, getPublicAgreement, requestAgreementCode, type PublicAgreement } from '@/services/publicService';
 
 /**
  * The influencer agreement as the influencer opens it from the link: who,
@@ -29,6 +30,20 @@ export default function PublicAgreementPage() {
   const [reason, setReason] = React.useState('');
   const [busy, setBusy] = React.useState(false);
   const [actionError, setActionError] = React.useState('');
+  const [signature, setSignature] = React.useState('');
+  const [code, setCode] = React.useState('');
+  const [codeSent, setCodeSent] = React.useState<{ sentTo: string; minutes: number } | null>(null);
+  const [codeBusy, setCodeBusy] = React.useState(false);
+
+  const sendCode = async () => {
+    setCodeBusy(true);
+    setActionError('');
+    try {
+      setCodeSent(await requestAgreementCode(id));
+    } catch (e: any) {
+      setActionError(e?.message || tr('Could not send the code.', 'تعذر إرسال الرمز.'));
+    } finally { setCodeBusy(false); }
+  };
 
   React.useEffect(() => {
     const q = new URLSearchParams(window.location.search);
@@ -47,7 +62,9 @@ export default function PublicAgreementPage() {
     setBusy(true);
     setActionError('');
     try {
-      setData(kind === 'accept' ? await acceptPublicAgreement(id, name.trim()) : await declinePublicAgreement(id, reason.trim() || undefined));
+      setData(kind === 'accept'
+        ? await acceptPublicAgreement(id, { name: name.trim(), signature, code: code.trim() || undefined, language })
+        : await declinePublicAgreement(id, reason.trim() || undefined));
       setDeclining(false);
     } catch (e: any) {
       setActionError(e?.message || tr('Something went wrong. Try again.', 'حدث خطأ. حاول مرة ثانية.'));
@@ -142,7 +159,10 @@ export default function PublicAgreementPage() {
                 {data.items.map((item, i) => (
                   <tr key={i} className="border-b">
                     <td className="px-3 py-2 text-slate-500">{i + 1}</td>
-                    <td className="px-3 py-2"><bdi>{item.title}</bdi></td>
+                    <td className="px-3 py-2">
+                      <bdi>{item.title}</bdi>
+                      {item.shootDate && <p className="text-[10.5px] text-slate-500"><Bi en="Filming" ar="التصوير" />: {bothDays(item.shootDate)}</p>}
+                    </td>
                     <td className="px-3 py-2">{item.platform || '—'}</td>
                     <td className="px-3 py-2">{item.dueDate ? bothDays(item.dueDate) : <Bi en="As agreed" ar="حسب الاتفاق" />}</td>
                   </tr>
@@ -182,16 +202,40 @@ export default function PublicAgreementPage() {
             </div>
             <div>
               <p className="text-[11px] text-slate-500"><Bi en="The influencer" ar="المؤثر" /></p>
-              <div className="flex h-16 items-end">
+              <div className="flex min-h-16 flex-col justify-end">
+                {data.status === 'accepted' && data.signature?.image && (
+                  <img src={data.signature.image} alt="" className="max-h-16 max-w-[200px] object-contain" />
+                )}
                 {data.status === 'accepted' && (
                   <span className="text-xs leading-snug text-green-700">
-                    ✓ <Bi en="Accepted electronically" ar="تمت الموافقة إلكترونياً" /><br />{bothDays(data.acceptedAt)}
+                    ✓ <Bi en={data.signature ? 'Signed electronically' : 'Accepted electronically'} ar={data.signature ? 'تم التوقيع إلكترونياً' : 'تمت الموافقة إلكترونياً'} /><br />{bothDays(data.acceptedAt)}
                   </span>
                 )}
               </div>
               <p className="border-t pt-1 font-semibold"><bdi>{data.acceptedName || data.influencerName}</bdi></p>
             </div>
           </section>
+
+          {data.status === 'accepted' && data.signature && (
+            <section className="agreement-keep rounded-md border p-3 text-[11px] leading-relaxed text-slate-600">
+              <p className="mb-1 flex items-center gap-1 font-bold text-slate-800">
+                <ShieldCheck className="h-3.5 w-3.5 text-green-700" /> <Bi en="E-signature certificate" ar="شهادة التوقيع الإلكتروني" />
+              </p>
+              <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5">
+                <span><Bi en="Signed by" ar="الموقّع" /></span><span><bdi>{data.acceptedName}</bdi></span>
+                <span><Bi en="Date and time" ar="التاريخ والوقت" /></span>
+                <span dir="ltr">{new Date(data.signature.at).toLocaleString('en-GB', { timeZone: 'Asia/Muscat', dateStyle: 'medium', timeStyle: 'medium' })} (Muscat)</span>
+                <span><Bi en="Identity check" ar="التحقق من الهوية" /></span>
+                <span>{data.signature.verified
+                  ? <Bi en={`Code sent by WhatsApp to ${data.signature.phone} and entered`} ar={`رمز أُرسل على واتساب إلى ${data.signature.phone} وتم إدخاله`} />
+                  : <Bi en="Name and drawn signature (no code)" ar="الاسم والتوقيع المرسوم (بدون رمز)" />}</span>
+                {data.signature.ip && (<><span>IP</span><span dir="ltr">{data.signature.ip}</span></>)}
+                {data.signature.userAgent && (<><span><Bi en="Device" ar="الجهاز" /></span><span dir="ltr" className="break-all">{data.signature.userAgent}</span></>)}
+                <span><Bi en="Document fingerprint" ar="بصمة المستند" /></span><span dir="ltr" className="break-all font-mono">SHA-256 {data.signature.hash}</span>
+              </div>
+              <p className="mt-1 text-[10px]"><Bi en="Any change to the agreement after signing gives a different fingerprint." ar="أي تعديل على الاتفاقية بعد التوقيع يعطي بصمة مختلفة." /></p>
+            </section>
+          )}
         </div>
       </div>
 
@@ -205,10 +249,29 @@ export default function PublicAgreementPage() {
                 {tr('I have read the agreement and accept its content, fee and terms.', 'قرأت الاتفاقية وأوافق على المحتوى والمبلغ والشروط.')}
               </label>
               <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={tr('Your full name', 'اسمك الكامل')} aria-label={tr('Your full name', 'اسمك الكامل')} />
+              <div>
+                <p className="mb-1 text-sm font-medium">{tr('Your signature', 'توقيعك')}</p>
+                <SignaturePad onChange={setSignature} hint={tr('Sign here with your finger', 'وقّع هنا بإصبعك')} clearLabel={tr('Clear and sign again', 'امسح ووقّع من جديد')} />
+              </div>
+              {data.needsCode && (
+                <div className="space-y-2 rounded-md bg-slate-50 p-3">
+                  <p className="text-sm">{tr('To confirm it is you, we send a code to your WhatsApp', 'للتأكد إنك أنت، نرسل رمز على واتسابك')} <span dir="ltr">{data.codeTo}</span></p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button type="button" size="sm" variant="outline" disabled={codeBusy} onClick={() => void sendCode()} className="gap-1">
+                      <MessageCircle className="h-4 w-4 text-emerald-600" /> {codeSent ? tr('Send again', 'أرسل مرة ثانية') : tr('Send me the code', 'أرسل لي الرمز')}
+                    </Button>
+                    {codeSent && (
+                      <Input inputMode="numeric" autoComplete="one-time-code" maxLength={6} dir="ltr" className="w-32 text-center tracking-widest"
+                        value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))} placeholder="••••••" aria-label={tr('Code', 'الرمز')} />
+                    )}
+                  </div>
+                  {codeSent && <p className="text-xs text-slate-500">{tr(`Valid for ${codeSent.minutes} minutes.`, `صالح لمدة ${codeSent.minutes} دقائق.`)}</p>}
+                </div>
+              )}
               {actionError && <p className="text-sm text-red-600">{actionError}</p>}
               <div className="flex flex-wrap gap-2">
-                <Button disabled={busy || !agree || name.trim().length < 2} onClick={() => void reply('accept')} className="gap-1 bg-green-600 hover:bg-green-700">
-                  <CheckCircle2 className="h-4 w-4" /> {tr('Accept the agreement', 'أوافق على الاتفاقية')}
+                <Button disabled={busy || !agree || name.trim().length < 2 || !signature || (Boolean(data.needsCode) && code.length !== 6)} onClick={() => void reply('accept')} className="gap-1 bg-green-600 hover:bg-green-700">
+                  <CheckCircle2 className="h-4 w-4" /> {tr('Sign the agreement', 'أوقّع على الاتفاقية')}
                 </Button>
                 <Button variant="outline" disabled={busy} onClick={() => setDeclining(true)} className="gap-1">
                   <XCircle className="h-4 w-4" /> {tr('Decline', 'اعتذار')}

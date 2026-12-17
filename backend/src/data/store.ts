@@ -6512,6 +6512,26 @@ export class DataStore {
           this.db.exec(LEAVE_FILES_SCHEMA);
         },
       },
+      {
+        // Campaigns round 2 (owner 2026-12-17): deliverables free on purpose and their shooting
+        // schedule, notes on the proposal, and the influencer's e-signature with its proof.
+        id: '202_campaign_round_2',
+        run: () => {
+          const add = (table: string, col: string, type: string) => {
+            const cols = (this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name);
+            if (!cols.includes(col)) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${type};`);
+          };
+          add('campaign_deliverables', 'noCost', 'INTEGER NOT NULL DEFAULT 0');
+          add('campaign_deliverables', 'shootDate', 'TEXT');
+          add('campaign_deliverables', 'shootPlace', 'TEXT');
+          add('crm_campaigns', 'proposalNotes', 'TEXT');
+          add('campaign_agreements', 'signature', 'TEXT');
+          add('campaign_agreements', 'otpHash', 'TEXT');
+          add('campaign_agreements', 'otpExpiresAt', 'TEXT');
+          add('campaign_agreements', 'otpTries', 'INTEGER NOT NULL DEFAULT 0');
+          add('campaign_agreements', 'otpSentAt', 'TEXT');
+        },
+      },
     ];
 
     migrations.forEach((migration) => {
@@ -13917,6 +13937,7 @@ export class DataStore {
 		      wonAt: updates.wonAt === undefined ? existing.wonAt : updates.wonAt ?? undefined,
 		      lostAt: updates.lostAt === undefined ? existing.lostAt : updates.lostAt ?? undefined,
 		      lostReason: updates.lostReason === undefined ? existing.lostReason : updates.lostReason || undefined,
+		      proposalNotes: updates.proposalNotes === undefined ? existing.proposalNotes : updates.proposalNotes || undefined,
 		      updatedAt: new Date(),
 		    };
 		    if (campaign.status === 'Lost' && existing.status !== 'Lost') {
@@ -13936,7 +13957,7 @@ export class DataStore {
 		         contactId=@contactId, name=@name, status=@status, startDate=@startDate, endDate=@endDate, budget=@budget,
 		         ownerUserId=@ownerUserId, ownerName=@ownerName, visibility=@visibility, notes=@notes,
 		         archivedAt=@archivedAt, invoiceId=@invoiceId, invoiceLocked=@invoiceLocked, clientDiscount=@clientDiscount,
-		         wonAt=@wonAt, lostAt=@lostAt, lostReason=@lostReason, updatedAt=@updatedAt WHERE id=@id`,
+		         wonAt=@wonAt, lostAt=@lostAt, lostReason=@lostReason, proposalNotes=@proposalNotes, updatedAt=@updatedAt WHERE id=@id`,
 		      )
 		      .run(this.serializeCrmCampaign(campaign));
 		    const result = this.getCrmCampaignById(id);
@@ -14095,10 +14116,10 @@ export class DataStore {
 		      .prepare(
 		        `INSERT INTO campaign_deliverables
 		          (id, companyId, campaignId, contactId, vendorContactId, assignedUserId, assignedUserName, title, platform,
-		           dueDate, status, contentUrl, price, cost, fulfillment, vendorBillId, replacesName, discount, discountType, publishedAt, notes, createdAt, updatedAt)
+		           dueDate, status, contentUrl, price, cost, fulfillment, vendorBillId, replacesName, discount, discountType, publishedAt, notes, noCost, shootDate, shootPlace, createdAt, updatedAt)
 		         VALUES
 		          (@id, @companyId, @campaignId, @contactId, @vendorContactId, @assignedUserId, @assignedUserName, @title, @platform,
-		           @dueDate, @status, @contentUrl, @price, @cost, @fulfillment, @vendorBillId, @replacesName, @discount, @discountType, @publishedAt, @notes, @createdAt, @updatedAt)`,
+		           @dueDate, @status, @contentUrl, @price, @cost, @fulfillment, @vendorBillId, @replacesName, @discount, @discountType, @publishedAt, @notes, @noCost, @shootDate, @shootPlace, @createdAt, @updatedAt)`,
 		      )
 		      .run(this.serializeCampaignDeliverable(deliverable));
 		    this.createActivityEvent({
@@ -14162,7 +14183,7 @@ export class DataStore {
 		      platform: updates.platform === undefined ? existing.platform : updates.platform,
 		      dueDate: updates.dueDate === undefined ? existing.dueDate : updates.dueDate ? new Date(updates.dueDate) : undefined,
 		      status: updates.status === undefined ? existing.status : updates.status,
-		      contentUrl: updates.contentUrl === undefined ? existing.contentUrl : updates.contentUrl,
+		      contentUrl: updates.contentUrl === undefined ? existing.contentUrl : updates.contentUrl || undefined,
 		      price: updates.price === undefined ? existing.price : updates.price,
 		      cost: updates.cost === undefined ? existing.cost : updates.cost,
 		      vendorBillId: updates.vendorBillId === undefined ? existing.vendorBillId : updates.vendorBillId,
@@ -14176,7 +14197,11 @@ export class DataStore {
 		      publishedAt: updates.status !== undefined && updates.status !== 'Published' && updates.publishedAt === undefined
 		        ? undefined
 		        : updates.publishedAt === undefined ? existing.publishedAt : updates.publishedAt ? new Date(updates.publishedAt) : undefined,
-		      notes: updates.notes === undefined ? existing.notes : updates.notes,
+		      notes: updates.notes === undefined ? existing.notes : updates.notes || undefined,
+		      noCost: updates.noCost === undefined ? existing.noCost : updates.noCost,
+		      // Absent: unchanged. Null or empty: removed.
+		      shootDate: updates.shootDate === undefined ? existing.shootDate : updates.shootDate ? new Date(updates.shootDate) : undefined,
+		      shootPlace: updates.shootPlace === undefined ? existing.shootPlace : updates.shootPlace || undefined,
 		      updatedAt: new Date(),
 		    };
 		    const stmt = this.db
@@ -14186,7 +14211,7 @@ export class DataStore {
 		         assignedUserName=@assignedUserName, title=@title, platform=@platform, dueDate=@dueDate,
 		         status=@status, contentUrl=@contentUrl, price=@price, cost=@cost, fulfillment=@fulfillment, vendorBillId=@vendorBillId,
 		         replacesName=@replacesName, discount=@discount, discountType=@discountType, publishedAt=@publishedAt, notes=@notes,
-		         updatedAt=@updatedAt WHERE id=@id`,
+		         noCost=@noCost, shootDate=@shootDate, shootPlace=@shootPlace, updatedAt=@updatedAt WHERE id=@id`,
 		      );
 		    this.db.transaction(() => {
 		      syncBill?.();
@@ -14310,7 +14335,7 @@ export class DataStore {
 		      const expenses = round(this.listCampaignExpenses(campaign.id)
 		        .filter((e) => e.status !== 'Rejected')
 		        .reduce((a, e) => a + (e.amount ?? 0), 0));
-		      const missingCost = external.filter((d) => !((d.cost ?? 0) > 0) && !billed(d)).length;
+		      const missingCost = external.filter((d) => !d.noCost && !((d.cost ?? 0) > 0) && !billed(d)).length;
 		      const unbilled = external.filter((d) => (d.cost ?? 0) > 0 && !billed(d)).length;
 		      const lossItems = ds.filter((d) => (d.price ?? 0) > 0 && (d.cost ?? 0) > (d.price ?? 0)).length;
 		      const issues: string[] = [];
@@ -27258,6 +27283,7 @@ export class DataStore {
 		      wonAt: campaign.wonAt ? new Date(campaign.wonAt).toISOString() : null,
 		      lostAt: campaign.lostAt ? new Date(campaign.lostAt).toISOString() : null,
 		      lostReason: campaign.lostReason ?? null,
+		      proposalNotes: campaign.proposalNotes ?? null,
 		      createdAt: campaign.createdAt.toISOString(),
 		      updatedAt: campaign.updatedAt.toISOString(),
 		    };
@@ -27287,6 +27313,7 @@ export class DataStore {
 		      wonAt: row.wonAt ? new Date(row.wonAt) : undefined,
 		      lostAt: row.lostAt ? new Date(row.lostAt) : undefined,
 		      lostReason: row.lostReason ?? undefined,
+		      proposalNotes: row.proposalNotes ?? undefined,
 		      createdAt: new Date(row.createdAt),
 		      updatedAt: new Date(row.updatedAt),
 		    };
@@ -27311,6 +27338,9 @@ export class DataStore {
 		      discountType: deliverable.discount ? (deliverable.discountType ?? 'amount') : null,
 		      publishedAt: deliverable.publishedAt ? deliverable.publishedAt.toISOString() : null,
 		      notes: deliverable.notes ?? null,
+		      noCost: deliverable.noCost ? 1 : 0,
+		      shootDate: deliverable.shootDate ? new Date(deliverable.shootDate).toISOString() : null,
+		      shootPlace: deliverable.shootPlace ?? null,
 		      createdAt: deliverable.createdAt.toISOString(),
 		      updatedAt: deliverable.updatedAt.toISOString(),
 		    };
@@ -27338,6 +27368,9 @@ export class DataStore {
 		      ...deliverableDiscount(row.discount, row.discountType),
 		      publishedAt: row.publishedAt ? new Date(row.publishedAt) : undefined,
 		      notes: row.notes ?? undefined,
+		      noCost: Boolean(row.noCost),
+		      shootDate: row.shootDate ? new Date(row.shootDate) : undefined,
+		      shootPlace: row.shootPlace ?? undefined,
 		      createdAt: new Date(row.createdAt),
 		      updatedAt: new Date(row.updatedAt),
 		    };

@@ -20,7 +20,7 @@ export function useInfluencerPhotos(companyId: string | undefined, version = 0):
   return photos;
 }
 
-const SIZES = { sm: 'h-10 w-10 text-sm', lg: 'h-16 w-16 text-xl' } as const;
+const SIZES = { xs: 'h-6 w-6 text-[10px]', sm: 'h-10 w-10 text-sm', lg: 'h-16 w-16 text-xl' } as const;
 
 const initialsOf = (name: string) =>
   name.trim().split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w.charAt(0).toUpperCase()).join('') || '?';

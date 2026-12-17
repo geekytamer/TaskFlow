@@ -1795,6 +1795,8 @@ export interface CrmCampaign {
   /** When and why the client did not take the offer. */
   lostAt?: Date;
   lostReason?: string;
+  /** Printed on the campaign proposal under the list. */
+  proposalNotes?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -1825,6 +1827,11 @@ export interface CampaignDeliverable {
   /** Off this deliverable's client price; becomes its invoice line's discount. */
   discount?: number;
   discountType?: LineDiscountType;
+  /** No cost on purpose (the influencer does it free, or it is our own work): not a missing cost. */
+  noCost?: boolean;
+  /** When and where it is filmed: the campaign's shooting schedule. */
+  shootDate?: Date;
+  shootPlace?: string;
   createdAt: Date;
   updatedAt: Date;
 }

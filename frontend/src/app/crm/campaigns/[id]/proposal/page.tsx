@@ -8,7 +8,8 @@ import { useI18n } from '@/context/i18n-context';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { useCompanyCurrency } from '@/lib/currency';
-import { getCampaigns, getCampaignDeliverables, type CampaignDeliverable, type CrmCampaign } from '@/services/crmService';
+import { getCampaigns, getCampaignDeliverables, updateCampaign, type CampaignDeliverable, type CrmCampaign } from '@/services/crmService';
+import { Textarea } from '@/components/ui/textarea';
 import { getContacts, type Contact } from '@/services/contactService';
 import { getInvoiceTemplates } from '@/services/financeService';
 import type { InvoiceTemplate } from '@/modules/finance/types';
@@ -34,6 +35,9 @@ export default function CampaignProposalPage() {
   const [contacts, setContacts] = React.useState<Contact[]>([]);
   const [template, setTemplate] = React.useState<InvoiceTemplate | null>(null);
   const [showPrices, setShowPrices] = React.useState(false);
+  // Notes printed under the list; kept on the campaign for the next print.
+  const [notes, setNotes] = React.useState('');
+  const [notesSaved, setNotesSaved] = React.useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState('');
 
@@ -53,6 +57,7 @@ export default function CampaignProposalPage() {
         const found = campaigns.find((c) => c.id === id);
         if (!found) { setError(tr('Campaign not found in this company.', 'الحملة غير موجودة في هذه الشركة.')); return; }
         setCampaign(found);
+        setNotes(found?.proposalNotes ?? '');
         setDeliverables(items);
         setContacts(people);
         setTemplate(templates.find((t) => t.isDefault && (t.docType ?? 'invoice') === 'invoice') || templates.find((t) => (t.docType ?? 'invoice') === 'invoice') || templates[0] || null);
@@ -124,6 +129,26 @@ export default function CampaignProposalPage() {
           <Printer className="me-2 h-4 w-4" /> {tr('Print / Save PDF', 'طباعة / حفظ PDF')}
         </Button>
       </div>
+      <div className="no-print mx-auto mb-6 max-w-[210mm] space-y-1 rounded-lg bg-white p-4 shadow-sm">
+        <label htmlFor="proposal-notes" className="text-sm font-medium text-slate-700">{tr('Notes on the proposal', 'ملاحظات على المقترح')}</label>
+        <Textarea id="proposal-notes" rows={3} dir="auto" value={notes}
+          placeholder={tr('e.g. Prices valid for 14 days; content shot at the client site…', 'مثلاً: الأسعار سارية 14 يوم؛ التصوير في موقع العميل…')}
+          onChange={(e) => { setNotes(e.target.value); setNotesSaved('idle'); }}
+          onBlur={async () => {
+            if (!campaign || notes.trim() === (campaign.proposalNotes ?? '')) return;
+            setNotesSaved('saving');
+            try {
+              setCampaign(await updateCampaign(campaign.id, { proposalNotes: notes.trim() }));
+              setNotesSaved('saved');
+            } catch { setNotesSaved('error'); }
+          }} />
+        <p className="text-xs text-slate-500">
+          {notesSaved === 'saving' ? tr('Saving…', 'جارٍ الحفظ…')
+            : notesSaved === 'saved' ? tr('Saved: they print under the list.', 'تم الحفظ: تطبع تحت القائمة.')
+            : notesSaved === 'error' ? tr('Could not save the notes.', 'تعذر حفظ الملاحظات.')
+            : tr('Printed under the list and kept for next time.', 'تطبع تحت القائمة وتنحفظ للمرة الجاية.')}
+        </p>
+      </div>
 
       <div
         className="proposal-sheet relative mx-auto bg-white shadow-sm"
@@ -177,6 +202,12 @@ export default function CampaignProposalPage() {
           <p style={{ color: '#555', fontSize: 13, marginTop: 12 }}>
             {tr(`${rows.length} influencer${rows.length === 1 ? '' : 's'}`, `${rows.length} مشهور`)}
           </p>
+          {notes.trim() && (
+            <div style={{ marginTop: 22 }}>
+              <p {...editable} style={{ fontWeight: 700, fontSize: 14, margin: '0 0 6px', color: orange, textTransform: 'uppercase' }}>{tr('Notes', 'ملاحظات')}</p>
+              <p dir="auto" style={{ fontSize: 13, color: '#333', whiteSpace: 'pre-line', margin: 0, lineHeight: 1.7 }}>{notes.trim()}</p>
+            </div>
+          )}
         </div>
       </div>
     </div>

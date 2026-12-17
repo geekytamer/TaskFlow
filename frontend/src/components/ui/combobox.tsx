@@ -20,6 +20,10 @@ export interface ComboboxOption {
   label: string;
   /** Optional extra text searched against (e.g. email, code) but not shown as the main label. */
   keywords?: string;
+  /** Shown before the label, e.g. a photo. */
+  icon?: React.ReactNode;
+  /** Small grey text after the label, e.g. a price. */
+  hint?: string;
 }
 
 interface ComboboxProps {
@@ -64,7 +68,10 @@ export function Combobox({
           disabled={disabled}
           className={cn('w-full justify-between font-normal', !selected && 'text-muted-foreground', className)}
         >
-          <span className="truncate">{selected ? selected.label : placeholder}</span>
+          <span className="flex min-w-0 items-center gap-2">
+            {selected?.icon}
+            <span className="truncate">{selected ? selected.label : placeholder}</span>
+          </span>
           <ChevronsUpDown className="ms-2 h-4 w-4 shrink-0 opacity-50" />
         </Button>
       </PopoverTrigger>
@@ -96,7 +103,9 @@ export function Combobox({
                   onSelect={() => { onValueChange(opt.value); setOpen(false); }}
                 >
                   <Check className={cn('me-2 h-4 w-4', value === opt.value ? 'opacity-100' : 'opacity-0')} />
+                  {opt.icon && <span className="me-2 shrink-0">{opt.icon}</span>}
                   <span className="truncate">{opt.label}</span>
+                  {opt.hint && <span className="ms-auto ps-2 text-xs text-muted-foreground">{opt.hint}</span>}
                 </CommandItem>
               ))}
             </CommandGroup>

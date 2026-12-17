@@ -6,7 +6,7 @@ import express, { NextFunction, Request, RequestHandler, Response } from 'expres
 import cors from 'cors';
 import rateLimit from 'express-rate-limit';
 import { verifyPassword, isHashed } from './password';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomInt, randomUUID } from 'node:crypto';
 import { CreditLimitError, DataStore, OpportunityInUseError, type DataStoreOptions } from './data/store';
 import { runDueRecurring } from './finance/recurring-runner';
 import { taskRecurrences } from './tasks/task-recurrence';
@@ -354,8 +354,8 @@ const purchaseOrderStatuses: PurchaseOrderStatus[] = [
 ];
 const salesOrderStatuses: SalesOrderStatus[] = ['Draft', 'Confirmed', 'Invoiced', 'Cancelled'];
 
-import { sendWhatsappText } from './services/whatsappSender';
-import { invoicePdf, PdfUnavailableError } from './pdf/document-pdf';
+import { sendWhatsappMedia, sendWhatsappText } from './services/whatsappSender';
+import { agreementPdf, invoicePdf, PdfUnavailableError } from './pdf/document-pdf';
 import { runCampaignPass } from './services/whatsappCampaigns';
 import { normalizeNiches } from './niches';
 import { subtreeIds, topOf } from './companies/tree';
@@ -2471,6 +2471,18 @@ export function createServer(options: CreateServerOptions = {}) {
 
   // Public quotation (no auth), for the QR on a printed quotation. Only what
   // the client was sent: no opportunity, no internal ids beyond the record.
+  /** The influencer's number, where the signing code goes. */
+  const signingPhone = (agreement: { contactId: string; companyId: string }) => {
+    const phone = store.getContactById(agreement.contactId)?.phone?.trim();
+    if (!phone || phone.replace(/\D/g, '').length < 7) return '';
+    return store.getWhatsappInstanceForCompany(agreement.companyId) ? phone : '';
+  };
+  /** Enough of a number to recognise it, not to read it: +968 •••• 1234. */
+  const maskPhone = (phone?: string) => {
+    const digits = (phone ?? '').replace(/\D/g, '');
+    return digits ? `+${digits.slice(0, 3)} •••• ${digits.slice(-4)}` : null;
+  };
+
   // An influencer agreement by its share link: read it, accept it with a name, or decline.
   const publicAgreement = (id: string) => {
     const agreement = store.agreements.get(id);
@@ -2479,9 +2491,17 @@ export function createServer(options: CreateServerOptions = {}) {
     const brand = templates.find((t) => t.isDefault) || templates[0];
     const company = store.getCompanyById(agreement.companyId);
     const view = agreementView(store, agreement);
+    const sig = agreement.signature;
     return {
       id: view.id, status: view.status, sentAt: view.sentAt, acceptedAt: view.acceptedAt, acceptedName: view.acceptedName,
       declinedAt: view.declinedAt,
+      // Signing asks for a code on WhatsApp when there is a number to send it to.
+      needsCode: Boolean(signingPhone(agreement)),
+      codeTo: maskPhone(signingPhone(agreement)),
+      signature: sig ? {
+        image: sig.image ?? null, verified: sig.verified, phone: maskPhone(sig.phone), ip: sig.ip ?? null,
+        userAgent: sig.userAgent ?? null, hash: sig.hash, at: sig.at,
+      } : null,
       companyName: view.companyName, influencerName: view.influencerName, handles: view.handles,
       campaignName: view.campaignName, clientName: view.clientName, startDate: view.startDate, endDate: view.endDate,
       items: view.items, fee: view.fee, currency: view.currency, terms: view.terms, termsEn: view.termsEn,
@@ -2497,14 +2517,87 @@ export function createServer(options: CreateServerOptions = {}) {
 
   app.get('/public/agreements/:id', handler((req, res) => { res.json(publicAgreement(req.params.id)); }));
 
+  // ── Signing: a code on the influencer's WhatsApp, a drawn signature, and the proof kept with it.
+  const OTP_MINUTES = 10;
+  const OTP_TRIES = 5;
+  const otpHashOf = (id: string, code: string) => createHash('sha256').update(`${id}:${code}`).digest('hex');
+  const clientIp = (req: express.Request) => String(req.ip || req.socket.remoteAddress || '').slice(0, 80) || undefined;
+
+  app.post(
+    '/public/agreements/:id/code',
+    handler(async (req, res) => {
+      const agreement = store.agreements.get(req.params.id);
+      if (!agreement) throw new HttpError(404, 'Agreement not found.');
+      if (agreement.status !== 'sent') throw new HttpError(409, 'This agreement is not open for a reply.');
+      const phone = signingPhone(agreement);
+      if (!phone) throw new HttpError(409, 'There is no number to send a code to.');
+      const last = store.agreements.otp(agreement.id).sentAt;
+      if (last && Date.now() - new Date(last).getTime() < 60_000) throw new HttpError(429, 'Wait a minute before asking for a new code.');
+      const code = String(randomInt(100000, 1000000));
+      const view = agreementView(store, agreement);
+      const text = `رمز التوقيع على اتفاقية حملة "${view.campaignName}": ${code}\nصالح لمدة ${OTP_MINUTES} دقائق. لا تشاركه مع أحد.\n\nSigning code for the "${view.campaignName}" agreement: ${code} (valid ${OTP_MINUTES} minutes; do not share it).`;
+      try {
+        await sendWhatsappText(store, agreement.companyId, phone, text);
+      } catch (error) {
+        logger.warn({ err: error, agreementId: agreement.id }, 'agreement code not sent');
+        throw new HttpError(503, 'We could not send the code on WhatsApp. Please contact the agency.');
+      }
+      // Only its hash is kept: the code itself is nowhere in the database.
+      store.agreements.setOtp(agreement.id, otpHashOf(agreement.id, code), new Date(Date.now() + OTP_MINUTES * 60_000).toISOString());
+      res.json({ sentTo: maskPhone(phone), minutes: OTP_MINUTES });
+    }),
+  );
+
   app.post(
     '/public/agreements/:id/accept',
     handler((req, res) => {
       const agreement = store.agreements.get(req.params.id);
       if (!agreement) throw new HttpError(404, 'Agreement not found.');
       if (agreement.status !== 'sent') throw new HttpError(409, 'This agreement is not open for a reply.');
-      const name = requiredString(asRecord(req.body, 'body').name, 'name', { min: 2 });
-      setAgreementStatus(store, agreement.id, 'accepted', { name: name.slice(0, 200) });
+      const body = asRecord(req.body, 'body');
+      const name = requiredString(body.name, 'name', { min: 2 });
+      const image = optionalString(body.signature);
+      if (!image || !/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(image)) throw new HttpError(400, 'Draw your signature first.');
+      if (image.length > 400_000) throw new HttpError(400, 'The signature is too large.');
+      const phone = signingPhone(agreement);
+      if (phone) {
+        const otp = store.agreements.otp(agreement.id);
+        const code = String(body.code ?? '').replace(/\D/g, '');
+        if (!otp.hash || !otp.expiresAt) throw new HttpError(400, 'Ask for a code first.');
+        if (otp.tries >= OTP_TRIES) throw new HttpError(429, 'Too many wrong codes. Ask for a new one.');
+        if (new Date(otp.expiresAt).getTime() < Date.now()) throw new HttpError(400, 'The code has expired. Ask for a new one.');
+        if (otpHashOf(agreement.id, code) !== otp.hash) {
+          store.agreements.wrongOtp(agreement.id);
+          throw new HttpError(400, 'The code is not right.');
+        }
+      }
+      const view = setAgreementStatus(store, agreement.id, 'accepted', {
+        name: name.slice(0, 200),
+        signature: {
+          image, phone: phone || undefined, verified: Boolean(phone),
+          ip: clientIp(req), userAgent: String(req.headers['user-agent'] ?? '').slice(0, 300) || undefined,
+        },
+      });
+      store.createActivityEvent({
+        companyId: agreement.companyId,
+        actorName: name.slice(0, 200),
+        entityType: 'campaign',
+        entityId: agreement.campaignId,
+        action: 'agreement_signed',
+        summary: `${view.influencerName} signed the agreement${phone ? ' (WhatsApp code confirmed)' : ''}.`,
+        metadata: { agreementId: agreement.id },
+      });
+      // Their copy, signed, on WhatsApp. Best effort: the signature stands either way.
+      if (phone) {
+        const lang = String(body.language ?? 'ar').startsWith('en') ? 'en' : 'ar';
+        void (async () => {
+          const file = await agreementPdf(view, lang);
+          await sendWhatsappMedia(store, agreement.companyId, phone, {
+            data: file.pdf, fileName: file.fileName, mimeType: 'application/pdf',
+            caption: lang === 'ar' ? `نسختك الموقّعة من اتفاقية "${view.campaignName}". شكراً لك.` : `Your signed copy of the "${view.campaignName}" agreement. Thank you.`,
+          });
+        })().catch((error) => logger.warn({ err: error, agreementId: agreement.id }, 'signed agreement copy not sent'));
+      }
       res.json(publicAgreement(agreement.id));
     }),
   );
@@ -5741,6 +5834,8 @@ export function createServer(options: CreateServerOptions = {}) {
 		          ownerName: !managesAll ? existing.ownerName : body.ownerName !== undefined ? optionalString(body.ownerName) : undefined,
 		          visibility: body.visibility !== undefined ? enumValue(body.visibility, 'visibility', ['Public', 'Private'] as ProjectVisibility[]) : undefined,
 		          notes: body.notes !== undefined ? optionalString(body.notes) : undefined,
+		          // Emptied: removed.
+		          proposalNotes: body.proposalNotes !== undefined ? (optionalString(body.proposalNotes) ?? '').slice(0, 5000) : undefined,
 		        }),
 		      );
 		      } catch (error) {
@@ -5997,6 +6092,9 @@ export function createServer(options: CreateServerOptions = {}) {
 		          replacesName: optionalString(body.replacesName),
 		          discount: optionalNumber(body.discount),
 		          discountType: body.discountType === 'percent' ? 'percent' : body.discountType === 'amount' ? 'amount' : undefined,
+		          noCost: body.noCost === true,
+		          shootDate: body.shootDate ? new Date(optionalDateInput(body.shootDate)!) : undefined,
+		          shootPlace: optionalString(body.shootPlace)?.slice(0, 300),
 		        }),
 		      );
 		      res.status(201).json(deliverable);
@@ -6029,9 +6127,13 @@ export function createServer(options: CreateServerOptions = {}) {
 		          platform: body.platform !== undefined ? optionalString(body.platform) : undefined,
 		          dueDate: body.dueDate !== undefined && body.dueDate ? new Date(optionalDateInput(body.dueDate)!) : undefined,
 		          status: body.status !== undefined ? enumValue(body.status, 'status', campaignDeliverableStatuses) : undefined,
-		          contentUrl: body.contentUrl !== undefined ? optionalString(body.contentUrl) : undefined,
+		          // Emptied: removed (the schedule clears a link or a note).
+		          contentUrl: body.contentUrl !== undefined ? optionalString(body.contentUrl) ?? '' : undefined,
 		          publishedAt: body.publishedAt !== undefined && body.publishedAt ? new Date(optionalDateInput(body.publishedAt)!) : undefined,
-		          notes: body.notes !== undefined ? optionalString(body.notes) : undefined,
+		          notes: body.notes !== undefined ? optionalString(body.notes) ?? '' : undefined,
+		          noCost: body.noCost !== undefined ? body.noCost === true : undefined,
+		          shootDate: body.shootDate === undefined ? undefined : body.shootDate ? new Date(optionalDateInput(body.shootDate)!) : (null as unknown as Date),
+		          shootPlace: body.shootPlace !== undefined ? (optionalString(body.shootPlace) ?? '').slice(0, 300) : undefined,
 		          price: body.price !== undefined ? optionalNumber(body.price) : undefined,
 		          cost: body.cost !== undefined ? optionalNumber(body.cost) : undefined,
 		          fulfillment: body.fulfillment !== undefined ? enumValue(body.fulfillment, 'fulfillment', campaignFulfillments) : undefined,
