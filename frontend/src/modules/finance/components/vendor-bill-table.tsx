@@ -85,6 +85,9 @@ import { SectionToolbar } from '@/modules/operations/components/section-toolbar'
 import { useI18n } from '@/context/i18n-context';
 import { ApprovalChip } from '@/modules/approvals/components/approval-chip';
 import { useApprovalStatuses } from '@/modules/approvals/hooks/use-approval-statuses';
+import { usePaper } from '../hooks/use-paper';
+import { billValues, fillUntouched, type PaperField } from '../lib/paper-form';
+import { PaperNote, PaperPicker, PaperPreview } from './paper-reader';
 
 const vendorPaymentMethods = ['Bank Transfer', 'Cash', 'Card', 'Cheque', 'Other'] as const;
 
@@ -432,8 +435,7 @@ export function VendorBillTable() {
     );
   }, [form.supplierId, formCompanyId, purchaseOrders, purchasePayablesMap]);
 
-  const resetForm = (companyId = formCompanyId) =>
-    setForm({
+  const emptyForm = (companyId: string): typeof form => ({
       vendorName: '',
       supplierId: '',
       purchaseOrderId: '',
@@ -447,6 +449,20 @@ export function VendorBillTable() {
       expenseAccountId: '',
       notes: '',
     });
+  const resetForm = (companyId = formCompanyId) => setForm(emptyForm(companyId));
+
+  /** What the paper wrote into the form, to tell it from what the person typed. */
+  const [filled, setFilled] = React.useState<Partial<typeof form>>({});
+  const paper = usePaper('vendor_bill', formCompanyId, (read) => {
+    const own = new Map(ofCompany(suppliers, formCompanyId).map((s) => [s.id, s]));
+    const next = fillUntouched(form, emptyForm(formCompanyId), filled, billValues(read, own, Boolean(companyOf(formCompanyId)?.taxNumber)));
+    setForm(next.form);
+    setFilled(next.filled);
+  });
+  const dropPaper = () => { paper.clear(); setFilled({}); };
+  const note = (field: PaperField, key: keyof typeof form) =>
+    !editingBill && <PaperNote state={paper} field={field} filled={key in filled} edited={key in filled && form[key] !== filled[key]}
+      blank={key === 'dueDate' && filled.dueDate === '' ? tr("Not on the paper. Left empty, it follows the supplier's payment terms, or the bill's date if there are none.", 'غير مذكور في الورقة. إذا تركته فارغًا يُحسب من مدة السداد المتفق عليها مع المورد، أو يكون تاريخ الفاتورة نفسه إن لم تكن هناك مدة.') : undefined} />;
 
   const handleCreate = async () => {
     if (!formCompanyId) return;
@@ -493,7 +509,7 @@ export function VendorBillTable() {
       return;
     }
     try {
-      await createVendorBill(formCompanyId, {
+      const created = await createVendorBill(formCompanyId, {
         vendorName,
         supplierId: form.supplierId || undefined,
         purchaseOrderId: form.purchaseOrderId || undefined,
@@ -507,8 +523,10 @@ export function VendorBillTable() {
         notes: form.notes || undefined,
         expenseAccountId: form.expenseAccountId || undefined,
       });
+      await paper.attachTo(formCompanyId, created.id);
       setOpenCreate(false);
       resetForm();
+      dropPaper();
       await load();
       toast({ title: t('vendorBills.toastCreated') });
     } catch (error: any) {
@@ -518,6 +536,14 @@ export function VendorBillTable() {
         description: error?.message || t('vendorBills.toastCreateFailedDesc'),
       });
     }
+  };
+
+  /** Uploading the paper takes a moment: a second click must not record the bill twice. */
+  const [saving, setSaving] = React.useState(false);
+  const submitBill = async () => {
+    if (saving) return;
+    setSaving(true);
+    try { await handleCreate(); } finally { setSaving(false); }
   };
 
   const openPaymentDialog = async (bill: VendorBill) => {
@@ -753,14 +779,14 @@ export function VendorBillTable() {
           </Button>
           {canCreate && <CreateTargetSelect {...create} />}
           {(canCreate || editingBill) && (
-          <Dialog open={openCreate} onOpenChange={(open) => { setOpenCreate(open); if (open && !editingBill && newIn !== create.target) { setNewIn(create.target); resetForm(create.target); } if (!open && editingBill) { setEditingBill(null); resetForm(newIn || create.target); } }}>
+          <Dialog open={openCreate} onOpenChange={(open) => { setOpenCreate(open); if (!open && paper.file) { dropPaper(); resetForm(newIn || create.target); } if (open && !editingBill && newIn !== create.target) { setNewIn(create.target); resetForm(create.target); } if (!open && editingBill) { setEditingBill(null); resetForm(newIn || create.target); } }}>
             <DialogTrigger asChild>
               <Button disabled={!canCreate}>
                 <FilePlus className="me-2 h-4 w-4" />
                 {t('vendorBills.newBill')}
               </Button>
             </DialogTrigger>
-            <DialogContent className="sm:max-w-2xl">
+            <DialogContent className={paper.file ? 'sm:max-w-5xl' : 'sm:max-w-2xl'}>
               <DialogHeader>
                 <DialogTitle>{editingBill ? tr(`Edit draft ${editingBill.billNumber}`, `تعديل المسودة ${editingBill.billNumber}`) : t('vendorBills.createTitle')}</DialogTitle>
                 <DialogDescription>
@@ -770,6 +796,9 @@ export function VendorBillTable() {
                 </DialogDescription>
                 {inTree && <p className="text-sm font-medium"><bdi>{companyName(formCompanyId)}</bdi></p>}
               </DialogHeader>
+              {!editingBill && <PaperPicker state={paper} />}
+              <div className={paper.file && !editingBill ? 'grid items-start gap-4 lg:grid-cols-[3fr_2fr]' : undefined}>
+              {!editingBill && <PaperPreview state={paper} className="lg:sticky lg:top-0 lg:order-last" />}
               <div className="grid gap-3 py-2 sm:grid-cols-2">
                 <div className="space-y-1">
                   <Label>{t('vendorBills.supplierLabel')}</Label>
@@ -802,6 +831,14 @@ export function VendorBillTable() {
                       ))}
                     </SelectContent>
                   </Select>
+                  {!editingBill && !form.supplierId && Boolean(paper.paper?.supplierChoices.length) && (
+                    <div className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+                      {tr('Is it one of these?', 'هل هو أحد هؤلاء؟')}
+                      {paper.paper!.supplierChoices.map((s) => (
+                        <Button key={s.id} type="button" variant="outline" size="sm" className="h-7 px-2 text-xs" onClick={() => setForm((prev) => ({ ...prev, supplierId: s.id, vendorName: s.name }))}><bdi>{s.name}</bdi></Button>
+                      ))}
+                    </div>
+                  )}
                 </div>
                 <div className="space-y-1">
                   <Label>{t('vendorBills.purchaseOrderLabel')}</Label>
@@ -852,6 +889,7 @@ export function VendorBillTable() {
                     }
                     placeholder={t('vendorBills.vendorNamePlaceholder')}
                   />
+                  {note('supplier', 'vendorName')}
                 </div>
                 <div className="space-y-1">
                   <Label>{t('vendorBills.billNumberLabel')}</Label>
@@ -868,6 +906,7 @@ export function VendorBillTable() {
                     }
                     placeholder={t('vendorBills.referencePlaceholder')}
                   />
+                  {note('reference', 'referenceInvoiceNumber')}
                 </div>
                 <div className="space-y-1">
                   <Label>{t('vendorBills.issueDateLabel')}</Label>
@@ -878,6 +917,7 @@ export function VendorBillTable() {
                       setForm((prev) => ({ ...prev, issueDate: event.target.value }))
                     }
                   />
+                  {note('issueDate', 'issueDate')}
                 </div>
                 <div className="space-y-1">
                   <Label>{t('vendorBills.dueDateLabel')}</Label>
@@ -886,6 +926,7 @@ export function VendorBillTable() {
                     value={form.dueDate}
                     onChange={(event) => setForm((prev) => ({ ...prev, dueDate: event.target.value }))}
                   />
+                  {note('dueDate', 'dueDate')}
                 </div>
                 <div className="space-y-1">
                   <Label>{t('vendorBills.amountLabel')}</Label>
@@ -895,6 +936,7 @@ export function VendorBillTable() {
                     onChange={(event) => setForm((prev) => ({ ...prev, amount: event.target.value }))}
                     placeholder="0.00"
                   />
+                  {note('amount', 'amount')}
                 </div>
                 <div className="space-y-1">
                   <Label>{tr('VAT', 'الضريبة')}</Label>
@@ -908,6 +950,7 @@ export function VendorBillTable() {
                     )}
                   </div>
                   <p className="text-xs text-muted-foreground">{tr('The amount includes this VAT; it is reclaimed as input VAT.', 'المبلغ شامل لهذه الضريبة، وتُسترد كضريبة مدخلات.')}</p>
+                  {note('vat', 'taxRate')}
                 </div>
                 <div className="space-y-1">
                   <Label>{t('vendorBills.statusLabel')}</Label>
@@ -963,11 +1006,12 @@ export function VendorBillTable() {
                   />
                 </div>
               </div>
+              </div>
               <DialogFooter>
-                <Button variant="outline" onClick={() => { setOpenCreate(false); if (editingBill) { setEditingBill(null); resetForm(newIn || create.target); } }}>
+                <Button variant="outline" onClick={() => { setOpenCreate(false); if (paper.file) { dropPaper(); resetForm(newIn || create.target); } if (editingBill) { setEditingBill(null); resetForm(newIn || create.target); } }}>
                   {t('vendorBills.cancel')}
                 </Button>
-            <Button onClick={handleCreate}>{editingBill ? tr('Save changes', 'حفظ التغييرات') : t('vendorBills.createBill')}</Button>
+            <Button onClick={submitBill} disabled={paper.busy || saving}>{editingBill ? tr('Save changes', 'حفظ التغييرات') : t('vendorBills.createBill')}</Button>
             </DialogFooter>
           </DialogContent>
           </Dialog>

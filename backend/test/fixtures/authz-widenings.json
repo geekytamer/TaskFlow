@@ -141,6 +141,8 @@
   "finance:create": [
     "PATCH /vendor-bills/:id/status",
     "PATCH /vendor-bills/:id/template",
+    "POST /companies/:companyId/expenses/read-paper",
+    "POST /companies/:companyId/finance/vendor-bills/read-paper",
     "POST /companies/:companyId/payables/pending/bill",
     "PUT /vendor-bills/:id"
   ],
@@ -380,7 +382,8 @@
     "PUT /companies/:companyId/assistant/settings"
   ],
   "vendor-bills:create": [
-    "POST /companies/:companyId/finance/vendor-bills"
+    "POST /companies/:companyId/finance/vendor-bills",
+    "POST /companies/:companyId/finance/vendor-bills/read-paper"
   ],
   "vendor-bills:delete": [
     "DELETE /vendor-bills/:id"

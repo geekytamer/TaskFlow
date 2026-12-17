@@ -50,3 +50,8 @@ export function mayUseAssistant(s: AssistantSettings, role: UserRole | undefined
   if (!s.enabled) return false;
   return superAdmin || role === 'Admin' || (role !== undefined && s.roles.includes(role));
 }
+
+/** May this person use AI features in this company? Unreadable settings fail closed. */
+export function assistantAllowed(read: () => unknown, role: UserRole | undefined, superAdmin: boolean): boolean {
+  try { return mayUseAssistant(parseAssistantSettings(read(), [], true), role, superAdmin); } catch { return false; }
+}

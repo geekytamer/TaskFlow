@@ -54,7 +54,7 @@ export interface FileRef {
 
 const AUTO_SECTION: Readonly<Record<string, string>> = {
   campaign: 'design',
-  invoice: 'invoices', credit_note: 'invoices', payment: 'invoices', vendor_bill: 'invoices', vendor_payment: 'invoices',
+  invoice: 'invoices', credit_note: 'invoices', payment: 'invoices', vendor_bill: 'invoices', vendor_payment: 'invoices', expense: 'invoices',
 };
 /** Where a file belongs until somebody moves it. */
 export const autoSection = (entityType: string, paperType?: string): string =>

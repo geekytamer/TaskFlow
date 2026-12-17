@@ -70,6 +70,7 @@ const SOURCES: Array<{ value: string; en: string; ar: string }> = [
   { value: 'sales_order', en: 'Sales orders', ar: 'أوامر البيع' },
   { value: 'invoice', en: 'Invoices', ar: 'الفواتير' },
   { value: 'vendor_bill', en: 'Supplier bills', ar: 'فواتير الموردين' },
+  { value: 'expense', en: 'Expenses', ar: 'المصروفات' },
   { value: 'purchase_order', en: 'Purchase orders', ar: 'أوامر الشراء' },
   { value: 'inventory_item', en: 'Items', ar: 'الأصناف' },
   { value: 'employee', en: 'Employees', ar: 'الموظفون' },

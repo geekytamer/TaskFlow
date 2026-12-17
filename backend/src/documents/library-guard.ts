@@ -64,6 +64,7 @@ export function createLibraryGuard({ store, requireCompanyAccess, requireModuleO
       case 'invoice': return store.getInvoiceById(id);
       case 'credit_note': return store.getCreditNoteById(id);
       case 'vendor_bill': return store.getVendorBillById(id);
+      case 'expense': return store.getExpenseById(id);
       case 'sales_order': return store.getSalesOrderById(id);
       case 'quotation': return store.getQuotationById(id);
       case 'delivery': return store.getDeliveryById(id);

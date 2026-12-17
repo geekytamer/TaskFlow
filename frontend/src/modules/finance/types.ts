@@ -649,6 +649,7 @@ export interface ActivityEvent {
 
 export type RecordEntityType =
   | ActivityEvent['entityType']
+  | 'expense'
   | 'contact'
   | 'company'
   | 'ledger_account'

@@ -40,6 +40,10 @@ import type { MissingCompany } from '@/lib/fan-out';
 import { inCompanyCurrencies, newestFirst } from '../lib/finance-rows';
 import { createExpense, deleteExpense, getExpenses, updateExpense } from '@/services/financeService';
 import type { Expense } from '@/modules/finance/types';
+import { RecordSupportPanel } from '@/modules/shared/components/record-support-panel';
+import { usePaper } from '../hooks/use-paper';
+import { expenseValues, fillUntouched } from '../lib/paper-form';
+import { PaperNote, PaperPicker, PaperPreview } from './paper-reader';
 import { Pencil, Plus, Trash2, Receipt } from 'lucide-react';
 import { ApprovalChip } from '@/modules/approvals/components/approval-chip';
 import { useApprovalStatuses } from '@/modules/approvals/hooks/use-approval-statuses';
@@ -51,6 +55,7 @@ const emptyForm = () => ({
   vendor: '',
   description: '',
   paymentMethod: '',
+  reference: '',
   projectId: '',
 });
 
@@ -81,12 +86,12 @@ export function StandaloneExpenseTable() {
   /** The expense being edited; null while recording a new one. */
   const [editing, setEditing] = React.useState<AcrossRow<Expense> | null>(null);
 
-  const closeDialog = () => { setForm(emptyForm()); setEditing(null); setDialogOpen(false); };
+  const closeDialog = () => { setForm(emptyForm()); setEditing(null); setDialogOpen(false); paper.clear(); setFilled({}); };
   const openEdit = (e: AcrossRow<Expense>) => {
     setEditing(e);
     setForm({
       category: e.category, amount: String(e.amount), expenseDate: format(e.expenseDate, 'yyyy-MM-dd'),
-      vendor: e.vendor ?? '', description: e.description ?? '', paymentMethod: e.paymentMethod ?? '', projectId: e.projectId ?? '',
+      vendor: e.vendor ?? '', description: e.description ?? '', paymentMethod: e.paymentMethod ?? '', reference: e.reference ?? '', projectId: e.projectId ?? '',
     });
     setDialogOpen(true);
   };
@@ -95,6 +100,15 @@ export function StandaloneExpenseTable() {
   // Kept from when the form opened: a company answering later never moves what is being written.
   const [newIn, setNewIn] = React.useState('');
   const formCompanyId = editing?.companyId ?? (newIn || create.target);
+  /** What the paper wrote into the form, to tell it from what the person typed. */
+  const [filled, setFilled] = React.useState<Partial<ReturnType<typeof emptyForm>>>({});
+  const paper = usePaper('expense', formCompanyId, (read) => {
+    const next = fillUntouched(form, emptyForm(), filled, expenseValues(read, tr));
+    setForm(next.form);
+    setFilled(next.filled);
+  });
+  const note = (field: 'supplier' | 'reference' | 'issueDate' | 'amount', key: keyof ReturnType<typeof emptyForm>) =>
+    !editing && <PaperNote state={paper} field={field} filled={key in filled} edited={key in filled && form[key] !== filled[key]} />;
   const companyProjects = React.useMemo(
     // A company's costs may go on the projects of the group its work lives in.
     () => projects.filter((p) => p.companyId === formCompanyId || p.companyId === workHomeOf(companies, formCompanyId)),
@@ -154,6 +168,7 @@ export function StandaloneExpenseTable() {
           vendor: form.vendor.trim(),
           description: form.description.trim(),
           paymentMethod: form.paymentMethod.trim(),
+          reference: form.reference.trim(),
           projectId: form.projectId,
         });
         closeDialog();
@@ -167,17 +182,18 @@ export function StandaloneExpenseTable() {
       return;
     }
     try {
-      await createExpense(formCompanyId, {
+      const created = await createExpense(formCompanyId, {
         category: form.category.trim(),
         amount: Number(form.amount),
         expenseDate: form.expenseDate || undefined,
         vendor: form.vendor.trim() || undefined,
         description: form.description.trim() || undefined,
         paymentMethod: form.paymentMethod.trim() || undefined,
+        reference: form.reference.trim() || undefined,
         projectId: form.projectId || undefined,
       });
-      setForm(emptyForm());
-      setDialogOpen(false);
+      await paper.attachTo(formCompanyId, created.id);
+      closeDialog();
       await load();
       toast({ title: tr('Expense recorded', 'تم تسجيل المصروف') });
     } catch (error: any) {
@@ -314,7 +330,7 @@ export function StandaloneExpenseTable() {
       </CardContent>
 
       <Dialog open={dialogOpen} onOpenChange={(v) => { if (!v) closeDialog(); else setDialogOpen(true); }}>
-        <DialogContent className="sm:max-w-lg">
+        <DialogContent className={paper.file ? 'sm:max-w-4xl' : 'sm:max-w-lg'}>
           <DialogHeader>
             <DialogTitle>{editing ? tr('Edit Expense', 'تعديل المصروف') : tr('Record Expense', 'تسجيل مصروف')}</DialogTitle>
             <DialogDescription>
@@ -324,6 +340,12 @@ export function StandaloneExpenseTable() {
             </DialogDescription>
           </DialogHeader>
           {!editing && <CreateTargetSelect choices={create.choices} target={formCompanyId} setTarget={setTarget} />}
+          {!editing && <PaperPicker state={paper} />}
+          {!editing && paper.paper?.vatAmount ? paper.paper.supplierVat && companies.find((c) => c.id === formCompanyId)?.taxNumber && (
+            <p className="text-xs text-muted-foreground">{tr('This paper has VAT. Record it as a vendor bill instead to keep the VAT, so it can be claimed.', 'في هذه الورقة ضريبة قيمة مضافة. سجّلها كفاتورة مورد بدلًا من مصروف ليُحفظ مبلغ الضريبة وتمكن المطالبة به.')}</p>
+          ) : null}
+          <div className={paper.file && !editing ? 'grid items-start gap-4 sm:grid-cols-2' : undefined}>
+          {!editing && <PaperPreview state={paper} className="sm:order-last" />}
           <div className="grid gap-3 py-2 sm:grid-cols-2">
             <div className="space-y-1">
               <Label>{tr('Category', 'الفئة')} *</Label>
@@ -340,6 +362,7 @@ export function StandaloneExpenseTable() {
                 value={form.amount}
                 onChange={(e) => setForm((p) => ({ ...p, amount: e.target.value }))}
               />
+              {note('amount', 'amount')}
             </div>
             <div className="space-y-1">
               <Label>{tr('Date', 'التاريخ')}</Label>
@@ -348,6 +371,7 @@ export function StandaloneExpenseTable() {
                 value={form.expenseDate}
                 onChange={(e) => setForm((p) => ({ ...p, expenseDate: e.target.value }))}
               />
+              {note('issueDate', 'expenseDate')}
             </div>
             <div className="space-y-1">
               <Label>{tr('Vendor', 'المورد')}</Label>
@@ -355,6 +379,15 @@ export function StandaloneExpenseTable() {
                 value={form.vendor}
                 onChange={(e) => setForm((p) => ({ ...p, vendor: e.target.value }))}
               />
+              {note('supplier', 'vendor')}
+            </div>
+            <div className="space-y-1">
+              <Label>{tr('Receipt number', 'رقم الإيصال')}</Label>
+              <Input
+                value={form.reference}
+                onChange={(e) => setForm((p) => ({ ...p, reference: e.target.value }))}
+              />
+              {note('reference', 'reference')}
             </div>
             <div className="space-y-1">
               <Label>{tr('Payment Method', 'طريقة الدفع')}</Label>
@@ -391,11 +424,13 @@ export function StandaloneExpenseTable() {
               />
             </div>
           </div>
+          </div>
+          {editing && <RecordSupportPanel companyId={editing.companyId} entityType="expense" entityId={editing.id} title={tr('Receipt and files', 'الإيصال والملفات')} compact />}
           <DialogFooter>
             <Button variant="outline" onClick={closeDialog}>
               {tr('Cancel', 'إلغاء')}
             </Button>
-            <Button onClick={handleCreate} disabled={saving}>
+            <Button onClick={handleCreate} disabled={saving || paper.busy}>
               {editing ? tr('Save Changes', 'حفظ التغييرات') : tr('Save Expense', 'حفظ المصروف')}
             </Button>
           </DialogFooter>
