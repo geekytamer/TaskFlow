@@ -80,6 +80,7 @@ export function CreateInvoiceSheet({ children, open, onOpenChange, onInvoiceCrea
   // Blank means the company currency; another currency needs its rate to the company currency.
   const [invoiceCurrency, setInvoiceCurrency] = React.useState('');
   const [exchangeRate, setExchangeRate] = React.useState('');
+  const [clientPoNumber, setClientPoNumber] = React.useState('');
   const [manualDescription, setManualDescription] = React.useState('');
   const [manualQuantity, setManualQuantity] = React.useState('1');
   const [manualUnitPrice, setManualUnitPrice] = React.useState('');
@@ -106,6 +107,7 @@ export function CreateInvoiceSheet({ children, open, onOpenChange, onInvoiceCrea
     setSelectedClient(invoiceToEdit.clientId);
     setSelectedSalesOrderId(invoiceToEdit.salesOrderId);
     setSelectedTemplateId(invoiceToEdit.templateId);
+    setClientPoNumber(invoiceToEdit.clientPoNumber ?? '');
     setTaxRate(invoiceToEdit.taxRate ? String(invoiceToEdit.taxRate) : '');
     setSelectedTaskIds([]);
     setManualLines(invoiceToEdit.lineItems.filter((line) => !line.taskId && line.lineType !== 'discount'));
@@ -403,6 +405,7 @@ export function CreateInvoiceSheet({ children, open, onOpenChange, onInvoiceCrea
           templateId: selectedTemplateId || undefined,
           lineItems: selectedLineItems,
           taxRate: Number(taxRate) || 0,
+          clientPoNumber: clientPoNumber.trim(),
         });
         toast({ title: tr(`Invoice ${updated.invoiceNumber} updated`, `تم تحديث الفاتورة ${updated.invoiceNumber}`) });
         onInvoiceCreated();
@@ -435,6 +438,7 @@ export function CreateInvoiceSheet({ children, open, onOpenChange, onInvoiceCrea
         currency: foreignCurrency ?? currencyCode,
         exchangeRate: foreignCurrency ? Number(exchangeRate) : undefined,
         status: 'Draft',
+        clientPoNumber: clientPoNumber.trim() || undefined,
       });
       toast({
         title: t('finance.invoiceCreated'),
@@ -458,6 +462,7 @@ export function CreateInvoiceSheet({ children, open, onOpenChange, onInvoiceCrea
     setSelectedTemplateId(undefined);
     setInvoiceCurrency('');
     setExchangeRate('');
+    setClientPoNumber('');
     setTaxRate(String(STANDARD_VAT_RATE));
     setBillableTasks([]);
     setSelectedTaskIds([]);
@@ -545,6 +550,19 @@ export function CreateInvoiceSheet({ children, open, onOpenChange, onInvoiceCrea
                         ))}
                     </SelectContent>
                 </Select>
+            </div>
+
+            <div className="pe-6">
+              <Label htmlFor="invoice-lpo">{tr('Client LPO number', 'رقم أمر الشراء من العميل (LPO)')}</Label>
+              <Input
+                id="invoice-lpo"
+                className="mt-1"
+                dir="ltr"
+                maxLength={80}
+                value={clientPoNumber}
+                onChange={(e) => setClientPoNumber(e.target.value)}
+                placeholder={tr('Optional', 'اختياري')}
+              />
             </div>
 
             {!invoiceToEdit && (

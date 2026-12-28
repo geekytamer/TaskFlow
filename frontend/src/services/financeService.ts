@@ -836,6 +836,14 @@ export async function createPayment(invoiceId: string, data: PaymentInput): Prom
   return { ...payment, paidAt: toDate(payment.paidAt) || new Date() };
 }
 
+/** The day the client's money arrived. Returns the invoice as it now stands. */
+export async function updatePaymentDate(invoiceId: string, paymentId: string, paidAt: string): Promise<Invoice> {
+  return mapInvoice(await apiFetch<Invoice>(`/invoices/${invoiceId}/payments/${paymentId}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ paidAt }),
+  }));
+}
+
 export async function reversePayment(invoiceId: string, paymentId: string): Promise<Invoice> {
   const invoice = await apiFetch<Invoice>(`/invoices/${invoiceId}/payments/${paymentId}`, {
     method: 'DELETE',
@@ -1296,6 +1304,14 @@ export async function createVendorBillPayment(
     payment: mapVendorBillPayment(response.payment),
     bill: mapVendorBill(response.bill),
   };
+}
+
+/** The day the supplier or influencer was paid. Returns the bill as it now stands. */
+export async function updateVendorBillPaymentDate(billId: string, paymentId: string, paidAt: string): Promise<VendorBill> {
+  return mapVendorBill(await apiFetch<VendorBill>(`/vendor-bills/${billId}/payments/${paymentId}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ paidAt }),
+  }));
 }
 
 export async function reverseVendorBillPayment(billId: string, paymentId: string): Promise<VendorBill> {

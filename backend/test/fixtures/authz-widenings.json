@@ -246,6 +246,7 @@
     "DELETE /credit-notes/:id"
   ],
   "invoices:pay": [
+    "PATCH /invoices/:id/payments/:paymentId",
     "POST /companies/:companyId/intercompany/match-receipt"
   ],
   "invoices:read": [
@@ -388,6 +389,7 @@
   "vendor-bills:pay": [
     "GET /companies/:companyId/finance/vendor-bills/payee-details",
     "GET /vendor-bills/:id/payee",
+    "PATCH /vendor-bills/:id/payments/:paymentId",
     "POST /companies/:companyId/intercompany/match-payment"
   ],
   "vendor-bills:read": [

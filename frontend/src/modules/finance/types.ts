@@ -111,6 +111,8 @@ export interface Invoice {
   total: number;
   status: InvoiceStatus;
   notes?: string;
+  /** The client's purchase order (LPO) number. */
+  clientPoNumber?: string;
   currency?: string;
   /** How many company-currency units one unit of `currency` is worth; 1 for the company currency. */
   exchangeRate?: number;

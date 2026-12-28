@@ -1331,6 +1331,7 @@ test('health endpoint reports status and applied migrations', async () => {
     '200_library_file_grants',
     '201_leave_balance_and_files',
     '202_campaign_round_2',
+    '203_invoice_client_po',
   ]);
 });
 
