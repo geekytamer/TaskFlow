@@ -116,6 +116,8 @@ export interface PendingPayable {
   description: string;
   /** Set when part of it has already been billed (purchase orders). */
   alreadyBilled?: number;
+  /** 'due' once the goods came or the work was published; 'upcoming' while it is only agreed. */
+  stage: 'due' | 'upcoming';
 }
 
 /** One employee's accrued end-of-service entitlement at a point in time. */
