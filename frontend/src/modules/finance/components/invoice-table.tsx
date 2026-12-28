@@ -67,6 +67,7 @@ import { CreateInvoiceSheet } from './create-invoice-sheet';
 import { LpoNumber } from './lpo-number';
 import { ReviewFlagFilter, ReviewFlagMark, reviewRow } from './review-flag';
 import { WideTable } from './wide-table';
+import { noteFor } from '../lib/note-language';
 import { PaymentDate } from './payment-date';
 import { downloadCsv } from '@/modules/finance/lib/csv';
 import { useI18n } from '@/context/i18n-context';
@@ -862,7 +863,7 @@ export function InvoiceTable() {
                                         />
                                       </TableCell>
                                       <TableCell>{payment.method || '—'}</TableCell>
-                                      <TableCell>{payment.note || '—'}</TableCell>
+                                      <TableCell>{noteFor(payment.note, language) || '—'}</TableCell>
                                       <TableCell className="text-end">{amountIn(payment.amount, invoice.currency, invoice.companyId)}</TableCell>
                                       <TableCell className="text-end">
                                         <Button
