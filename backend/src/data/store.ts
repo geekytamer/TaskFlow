@@ -6532,6 +6532,14 @@ export class DataStore {
           add('campaign_agreements', 'otpSentAt', 'TEXT');
         },
       },
+      {
+        // The client's purchase order (LPO) number, until now typed into the notes (owner 2026-12-28).
+        id: '203_invoice_client_po',
+        run: () => {
+          const cols = (this.db.prepare("PRAGMA table_info('invoices')").all() as Array<{ name: string }>).map((c) => c.name);
+          if (!cols.includes('clientPoNumber')) this.db.exec('ALTER TABLE invoices ADD COLUMN clientPoNumber TEXT;');
+        },
+      },
     ];
 
     migrations.forEach((migration) => {
@@ -21569,7 +21577,7 @@ export class DataStore {
     const createCore = this.db.transaction(() => {
       this.db
         .prepare(
-          'INSERT INTO invoices (id, invoiceNumber, companyId, clientId, contactId, salesOrderId, templateId, templateSnapshot, campaignId, issueDate, dueDate, lineItems, total, status, notes, currency, exchangeRate, taxRate, sentAt, paidAt) VALUES (@id, @invoiceNumber, @companyId, @clientId, @contactId, @salesOrderId, @templateId, @templateSnapshot, @campaignId, @issueDate, @dueDate, @lineItems, @total, @status, @notes, @currency, @exchangeRate, @taxRate, @sentAt, @paidAt)',
+          'INSERT INTO invoices (id, invoiceNumber, companyId, clientId, contactId, salesOrderId, templateId, templateSnapshot, campaignId, issueDate, dueDate, lineItems, total, status, notes, clientPoNumber, currency, exchangeRate, taxRate, sentAt, paidAt) VALUES (@id, @invoiceNumber, @companyId, @clientId, @contactId, @salesOrderId, @templateId, @templateSnapshot, @campaignId, @issueDate, @dueDate, @lineItems, @total, @status, @notes, @clientPoNumber, @currency, @exchangeRate, @taxRate, @sentAt, @paidAt)',
         )
         .run({
           ...newInvoice,
@@ -21582,6 +21590,7 @@ export class DataStore {
           dueDate: newInvoice.dueDate.toISOString(),
           lineItems: JSON.stringify(normalizedLineItems),
           notes: newInvoice.notes ?? null,
+          clientPoNumber: newInvoice.clientPoNumber || null,
           currency: newInvoice.currency ?? 'USD',
           exchangeRate: Number(newInvoice.exchangeRate) > 0 ? Number(newInvoice.exchangeRate) : 1,
           taxRate: newInvoice.taxRate ?? 0,
@@ -21786,6 +21795,8 @@ export class DataStore {
       dueDate: (updates.dueDate ? new Date(updates.dueDate) : new Date(existing.dueDate)).toISOString(),
       lineItems: JSON.stringify(nextLineItems),
       notes: updates.notes ?? existing.notes,
+      // An empty number clears it; one that was not sent stays.
+      clientPoNumber: (updates.clientPoNumber ?? existing.clientPoNumber) || null,
       salesOrderId: updates.salesOrderId ?? existing.salesOrderId,
       templateId: updates.templateId ?? existing.templateId,
       ...this.resolveTransactionCurrency(
@@ -21812,7 +21823,7 @@ export class DataStore {
     const updateCore = this.db.transaction(() => {
       this.db
         .prepare(
-          'UPDATE invoices SET invoiceNumber=@invoiceNumber, companyId=@companyId, clientId=@clientId, salesOrderId=@salesOrderId, templateId=@templateId, templateSnapshot=@templateSnapshot, issueDate=@issueDate, dueDate=@dueDate, lineItems=@lineItems, total=@total, status=@status, notes=@notes, currency=@currency, exchangeRate=@exchangeRate, taxRate=@taxRate, sentAt=@sentAt, paidAt=@paidAt WHERE id=@id',
+          'UPDATE invoices SET invoiceNumber=@invoiceNumber, companyId=@companyId, clientId=@clientId, salesOrderId=@salesOrderId, templateId=@templateId, templateSnapshot=@templateSnapshot, issueDate=@issueDate, dueDate=@dueDate, lineItems=@lineItems, total=@total, status=@status, notes=@notes, clientPoNumber=@clientPoNumber, currency=@currency, exchangeRate=@exchangeRate, taxRate=@taxRate, sentAt=@sentAt, paidAt=@paidAt WHERE id=@id',
         )
         .run({
           ...merged,
@@ -21861,6 +21872,7 @@ export class DataStore {
       lineItems: this.normalizeInvoiceLineItems(this.parseJson(row.lineItems) || []),
       total,
       notes: row.notes ?? undefined,
+      clientPoNumber: row.clientPoNumber ?? undefined,
       currency: row.currency ?? 'USD',
       exchangeRate: Number(row.exchangeRate) > 0 ? Number(row.exchangeRate) : 1,
       taxRate: row.taxRate ?? 0,
@@ -22326,7 +22338,8 @@ export class DataStore {
     let status: InvoiceStatus = invoice.status;
     let paidAt = invoice.paidAt ? invoice.paidAt.toISOString() : null;
 
-    if (paidTotal >= invoice.total - 0.0001) {
+    // A credit note settles its part: payments need only cover the rest.
+    if (paidTotal > 0 && paidTotal + (invoice.creditedAmount ?? 0) >= invoice.total - 0.0001) {
       status = 'Paid';
       paidAt = payments[payments.length - 1]?.paidAt.toISOString() ?? new Date().toISOString();
     } else if (paidTotal > 0 || status === 'Paid') {
@@ -22386,6 +22399,62 @@ export class DataStore {
       return invoice;
     });
     return trx();
+  }
+
+  /**
+   * Corrects the day money really moved. The ledger entry keeps its lines and
+   * only changes date, so a line matched to a bank statement stays matched.
+   */
+  private moveMoneyDate(companyId: string, sourceType: 'invoice_payment' | 'vendor_bill_payment', paymentId: string, from: Date, to: Date) {
+    this.assertOpenFinancialDate(companyId, from, 'Payment date');
+    this.assertOpenFinancialDate(companyId, to, 'Payment date');
+    const closed = this.db.prepare(
+      `SELECT 1 FROM bank_statement_lines b
+         JOIN bank_statements s ON s.id = b.statementId AND s.status <> 'open'
+         JOIN journal_lines l ON l.id = b.journalLineId
+         JOIN journal_entries e ON e.id = l.entryId
+        WHERE e.sourceType = ? AND e.sourceId = ? LIMIT 1`,
+    ).get(sourceType, paymentId);
+    if (closed) throw new Error('This payment is matched in a reconciled bank statement. Reopen the statement to change its date.');
+    this.db.prepare('UPDATE journal_entries SET entryDate = ? WHERE sourceType = ? AND sourceId = ?').run(to.toISOString(), sourceType, paymentId);
+  }
+
+  updateInvoicePaymentDate(paymentId: string, paidAt: Date): Invoice | undefined {
+    const row = this.db.prepare('SELECT * FROM payments WHERE id = ?').get(paymentId) as any;
+    const invoice = row ? this.getInvoiceById(row.invoiceId) : undefined;
+    if (!invoice) return undefined;
+    return this.db.transaction(() => {
+      this.moveMoneyDate(invoice.companyId, 'invoice_payment', paymentId, new Date(row.paidAt), paidAt);
+      this.db.prepare('UPDATE payments SET paidAt = ? WHERE id = ?').run(paidAt.toISOString(), paymentId);
+      if (invoice.status === 'Paid') {
+        this.db.prepare('UPDATE invoices SET paidAt = (SELECT MAX(paidAt) FROM payments WHERE invoiceId = ?) WHERE id = ?').run(invoice.id, invoice.id);
+      }
+      this.createActivityEvent({
+        companyId: invoice.companyId, entityType: 'invoice', entityId: invoice.id, action: 'payment_date_changed',
+        summary: `Payment date changed for invoice ${invoice.invoiceNumber}.`,
+        metadata: { paymentId, amount: Number(row.amount), from: row.paidAt, to: paidAt.toISOString() },
+      });
+      return this.getInvoiceById(invoice.id);
+    })();
+  }
+
+  updateVendorBillPaymentDate(paymentId: string, paidAt: Date): VendorBill | undefined {
+    const row = this.db.prepare('SELECT * FROM vendor_bill_payments WHERE id = ?').get(paymentId) as any;
+    const bill = row ? this.getVendorBillById(row.billId) : undefined;
+    if (!bill) return undefined;
+    return this.db.transaction(() => {
+      this.moveMoneyDate(bill.companyId, 'vendor_bill_payment', paymentId, new Date(row.paidAt), paidAt);
+      this.db.prepare('UPDATE vendor_bill_payments SET paidAt = ? WHERE id = ?').run(paidAt.toISOString(), paymentId);
+      if (bill.status === 'Paid') {
+        this.db.prepare('UPDATE vendor_bills SET paidAt = (SELECT MAX(paidAt) FROM vendor_bill_payments WHERE billId = ?) WHERE id = ?').run(bill.id, bill.id);
+      }
+      this.createActivityEvent({
+        companyId: bill.companyId, entityType: 'vendor_bill', entityId: bill.id, action: 'payment_date_changed',
+        summary: `Payment date changed for vendor bill ${bill.billNumber}.`,
+        metadata: { paymentId, amount: Number(row.amount), from: row.paidAt, to: paidAt.toISOString() },
+      });
+      return this.getVendorBillById(bill.id);
+    })();
   }
 
   listLedgerAccounts(companyId: string): LedgerAccount[] {

@@ -54,6 +54,7 @@ export const TOKEN_GROUPS: { group: string; tokens: { token: string; label: stri
       { token: 'invoice.status', label: 'Status' },
       { token: 'invoice.issueDate', label: 'Issue date' },
       { token: 'invoice.dueDate', label: 'Due date' },
+      { token: 'invoice.poNumber', label: 'Client LPO number' },
       { token: 'invoice.currency', label: 'Currency' },
       { token: 'invoice.subtotal', label: 'Subtotal' },
       { token: 'invoice.tax', label: 'Tax amount' },
@@ -133,7 +134,7 @@ export function templateSlots(doc: unknown, language?: DocLanguage): Array<{ slo
 }
 
 const AR_TOKEN_LABELS: Record<string, string> = {
-  Invoice: 'الفاتورة', 'Invoice number': 'رقم الفاتورة', 'Issue date': 'تاريخ الإصدار', 'Due date': 'تاريخ الاستحقاق', Currency: 'العملة',
+  Invoice: 'الفاتورة', 'Invoice number': 'رقم الفاتورة', 'Issue date': 'تاريخ الإصدار', 'Due date': 'تاريخ الاستحقاق', 'Client LPO number': 'رقم أمر الشراء (LPO)', Currency: 'العملة',
   Subtotal: 'المجموع قبل الضريبة', 'Tax amount': 'مبلغ الضريبة', Total: 'الإجمالي',
   Document: 'المستند', Client: 'العميل', Company: 'الشركة', 'Filled in per document': 'يُملأ لكل مستند',
   'Document number': 'رقم المستند', 'Document date': 'تاريخ المستند', Status: 'الحالة', Notes: 'الملاحظات',
@@ -220,6 +221,7 @@ export function sheetTokenGroups(docType: TemplateDocumentType, language: string
       number,
       ['invoice.issueDate', 'Issue date', 'تاريخ الإصدار'],
       ...(money ? [quote ? ['invoice.dueDate', 'Valid until', 'صالح حتى'] : ['invoice.dueDate', 'Due date', 'تاريخ الاستحقاق']] as Pair[] : []),
+      ...(docType === 'invoice' ? [['invoice.poNumber', 'Client LPO number', 'رقم أمر الشراء (LPO)']] as Pair[] : []),
       ...(quote ? [['fields.validity', 'Validity in days', 'مدة العرض بالأيام'], ['owner.name', 'Salesperson', 'مندوب المبيعات'], ['owner.title', 'Salesperson title', 'وظيفة المندوب'], ['owner.email', 'Salesperson email', 'بريد المندوب']] as Pair[] : []),
       ...(money ? [['invoice.currency', 'Currency', 'العملة'], ['invoice.subtotal', 'Subtotal', 'المجموع قبل الضريبة'], ['invoice.tax', 'Tax', 'الضريبة'], ['invoice.total', 'Total', 'الإجمالي']] as Pair[] : []),
       ['invoice.notes', 'Notes', 'الملاحظات'],
@@ -305,6 +307,7 @@ export function resolveToken(token: string, ctx: DocDataContext): string {
     case 'document.date':
     case 'invoice.issueDate': return fmtDate(invoice.issueDate, ctx.locale);
     case 'invoice.dueDate': return fmtDate(invoice.dueDate, ctx.locale);
+    case 'invoice.poNumber': return invoice.clientPoNumber || '';
     case 'invoice.currency': return invoice.currency || 'USD';
     case 'invoice.subtotal': return ctx.formatMoney(ctx.subtotal);
     case 'invoice.tax': return ctx.formatMoney(ctx.taxAmount);

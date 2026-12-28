@@ -2319,6 +2319,7 @@ export function createServer(options: CreateServerOptions = {}) {
           ? enumValue(record.status, 'status', invoiceStatuses)
           : undefined,
       notes: record.notes !== undefined ? optionalString(record.notes) : undefined,
+      clientPoNumber: record.clientPoNumber !== undefined ? (optionalString(record.clientPoNumber)?.trim() ?? '') : undefined,
       currency: record.currency !== undefined ? optionalString(record.currency) : undefined,
       exchangeRate: record.exchangeRate !== undefined ? optionalNumber(record.exchangeRate) : undefined,
       taxRate: record.taxRate !== undefined ? optionalNumber(record.taxRate) : undefined,
@@ -8451,6 +8452,7 @@ export function createServer(options: CreateServerOptions = {}) {
             total: 0,
             status: payload.status || 'Draft',
             notes: payload.notes,
+            clientPoNumber: payload.clientPoNumber,
             currency: payload.currency,
             exchangeRate: payload.exchangeRate,
             taxRate: payload.taxRate,
@@ -8511,9 +8513,9 @@ export function createServer(options: CreateServerOptions = {}) {
       if (!existing) throw new HttpError(404, 'Invoice not found.');
       requireCompanyRoles(req, existing.companyId, companyManagementRoles);
       // Once an invoice is sent, its money and parties are fixed: corrections go
-      // through a credit note. Notes, due date and template can still change.
+      // through a credit note. Notes, LPO number, due date and template can still change.
       if (existing.status !== 'Draft') {
-        const allowed = new Set(['notes', 'dueDate', 'templateId', 'overrideCreditLimit']);
+        const allowed = new Set(['notes', 'clientPoNumber', 'dueDate', 'templateId', 'overrideCreditLimit']);
         const changing = Object.keys(asRecord(req.body, 'body')).filter((k) => !allowed.has(k));
         if (changing.length) {
           throw new HttpError(409, `A ${existing.status.toLowerCase()} invoice cannot change ${changing.join(', ')}. Issue a credit note instead.`);
@@ -8608,6 +8610,33 @@ export function createServer(options: CreateServerOptions = {}) {
         throw new HttpError(400, error instanceof Error ? error.message : 'Could not create payment.');
       }
       res.status(201).json(payment);
+    }),
+  );
+
+  /** The day money moved: required, and not in the future (a day ahead of UTC is still today somewhere). */
+  const moneyDate = (value: unknown): Date => {
+    const date = new Date(requiredDateInput(value, 'paidAt'));
+    if (date.getTime() > Date.now() + 14 * 3_600_000) throw new HttpError(400, 'The payment date cannot be in the future.');
+    return date;
+  };
+
+  app.patch(
+    '/invoices/:id/payments/:paymentId',
+    authMiddleware,
+    handler((req, res) => {
+      const record = store.getInvoiceById(req.params.id);
+      if (!record) throw new HttpError(404, 'Invoice not found.');
+      requireCompanyRoles(req, record.companyId, companyManagementRoles);
+      if (!store.listPayments(req.params.id).some((p) => p.id === req.params.paymentId)) throw new HttpError(404, 'Payment not found.');
+      const paidAt = moneyDate(asRecord(req.body, 'body').paidAt);
+      let updated;
+      try {
+        updated = withActor(req, () => store.updateInvoicePaymentDate(req.params.paymentId, paidAt));
+      } catch (error) {
+        throw new HttpError(400, error instanceof Error ? error.message : 'Could not change the payment date.');
+      }
+      if (!updated) throw new HttpError(404, 'Payment not found.');
+      res.json(updated);
     }),
   );
 
@@ -9051,6 +9080,26 @@ export function createServer(options: CreateServerOptions = {}) {
       // Held for approval: 202, nothing paid yet.
       if (result.hold) res.status(202).json({ held: true, hold: result.hold, bill: result.bill });
       else res.status(201).json(result);
+    }),
+  );
+
+  app.patch(
+    '/vendor-bills/:id/payments/:paymentId',
+    authMiddleware,
+    handler((req, res) => {
+      const record = store.getVendorBillById(req.params.id);
+      if (!record) throw new HttpError(404, 'Vendor bill not found.');
+      requireCompanyRoles(req, record.companyId, companyManagementRoles);
+      if (!store.listVendorBillPayments(req.params.id).some((p) => p.id === req.params.paymentId)) throw new HttpError(404, 'Payment not found.');
+      const paidAt = moneyDate(asRecord(req.body, 'body').paidAt);
+      let updated;
+      try {
+        updated = withActor(req, () => store.updateVendorBillPaymentDate(req.params.paymentId, paidAt));
+      } catch (error) {
+        throw new HttpError(400, error instanceof Error ? error.message : 'Could not change the payment date.');
+      }
+      if (!updated) throw new HttpError(404, 'Payment not found.');
+      res.json(updated);
     }),
   );
 

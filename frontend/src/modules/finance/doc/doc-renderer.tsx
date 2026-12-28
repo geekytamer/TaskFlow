@@ -28,6 +28,7 @@ import { RichNodeView } from './rich-text';
 import { BODY_KEY, withWrittenBody } from '@/modules/documents/written-body';
 import { stampSpot } from './free-stamp';
 import { applyLook, hasEdge } from './looks';
+import { withLpoRow } from './lpo-row';
 import { applyWords, hasWord, localizeDocLabels } from './words';
 import { docStrings, isRtlLocale, localizeLabel, type DocStrings } from './strings';
 import { discountTotals } from '@/lib/discount';
@@ -304,8 +305,9 @@ export function DocRenderer({
     const directed = direction ? { ...written, direction } : written;
     const locale = directed.direction === 'rtl' ? 'ar' : directed.direction === 'ltr' ? 'en' : undefined;
     const body = localizeDocLabels(directed.body, docStrings(locale), template?.docType === 'quote');
-    return { ...directed, body: applyWords(body, directed.words, isRtlLocale(locale) ? 'ar' : 'en') };
-  }, [designDoc, writtenBody, direction, template?.docType]);
+    const worded = applyWords(body, directed.words, isRtlLocale(locale) ? 'ar' : 'en');
+    return { ...directed, body: withLpoRow(worded, invoice.clientPoNumber, docStrings(locale).poNumber) };
+  }, [designDoc, writtenBody, direction, template?.docType, invoice.clientPoNumber]);
   // Only standard-rated lines carry VAT (the same rule the server totals and posts with).
   const vat = invoiceVat(countedLines(invoice.lineItems), invoice.taxRate || 0);
   const subtotal = vat.net;

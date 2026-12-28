@@ -43,6 +43,7 @@ import {
   bulkUpdateInvoiceStatus,
   createPayment,
   reversePayment,
+  updatePaymentDate,
   downloadInvoicePdf,
   createCreditNote,
   getInvoices,
@@ -63,6 +64,8 @@ import { format } from 'date-fns';
 import { EmailInvoiceButton } from './email-invoice-button';
 import { getClients } from '@/services/financeService';
 import { CreateInvoiceSheet } from './create-invoice-sheet';
+import { LpoNumber } from './lpo-number';
+import { PaymentDate } from './payment-date';
 import { downloadCsv } from '@/modules/finance/lib/csv';
 import { useI18n } from '@/context/i18n-context';
 import { SectionToolbar } from '@/modules/operations/components/section-toolbar';
@@ -121,6 +124,7 @@ export function InvoiceTable() {
   const [creditPending, setCreditPending] = React.useState(false);
   const [paymentAmount, setPaymentAmount] = React.useState('');
   const [paymentMethod, setPaymentMethod] = React.useState('');
+  const [paymentDay, setPaymentDay] = React.useState(() => format(new Date(), 'yyyy-MM-dd'));
   const [paymentNote, setPaymentNote] = React.useState('');
   const [payments, setPayments] = React.useState<Payment[]>([]);
   const [paymentLoading, setPaymentLoading] = React.useState(false);
@@ -297,6 +301,7 @@ export function InvoiceTable() {
 
       return [
         invoice.invoiceNumber,
+        invoice.clientPoNumber || '',
         getClientName(invoice.clientId, invoice.contactId),
         invoice.status,
         taskText,
@@ -369,6 +374,7 @@ export function InvoiceTable() {
     setPaymentAmount(String(invoice.outstandingAmount || 0));
     setPaymentMethod('');
     setPaymentNote('');
+    setPaymentDay(format(new Date(), 'yyyy-MM-dd'));
     setPayments([]);
     setReversingPaymentId(null);
     setPaymentLoading(true);
@@ -492,6 +498,7 @@ export function InvoiceTable() {
                   [
                     ...(inTree ? ['company'] : []),
                     'invoiceNumber',
+                    'lpoNumber',
                     'client',
                     'issueDate',
                     'dueDate',
@@ -502,6 +509,7 @@ export function InvoiceTable() {
                   filteredInvoices.map((invoice) => [
                     ...(inTree ? [companyName(invoice.companyId)] : []),
                     invoice.invoiceNumber,
+                    invoice.clientPoNumber || '',
                     getClientName(invoice.clientId, invoice.contactId),
                     invoice.issueDate.toISOString(),
                     invoice.dueDate.toISOString(),
@@ -595,7 +603,11 @@ export function InvoiceTable() {
           <TableBody>
             {filteredInvoices.map((invoice) => (
               <TableRow key={invoice.id}>
-                <TableCell className="font-medium">{invoice.invoiceNumber}<CompanyLabel companyId={invoice.companyId} /></TableCell>
+                <TableCell className="font-medium">
+                  {invoice.invoiceNumber}
+                  <CompanyLabel companyId={invoice.companyId} />
+                  <LpoNumber invoice={invoice} canEdit={canManage(invoice.companyId)} onSaved={() => fetchData({ quiet: true })} />
+                </TableCell>
                 <TableCell>{getClientName(invoice.clientId, invoice.contactId)}</TableCell>
                 <TableCell>{format(invoice.issueDate, 'MMM d, yyyy')}</TableCell>
                 <TableCell>{format(invoice.dueDate, 'MMM d, yyyy')}</TableCell>
@@ -752,7 +764,17 @@ export function InvoiceTable() {
                                   <div className="text-lg font-semibold">{amountIn(invoice.outstandingAmount || 0, invoice.currency, invoice.companyId)}</div>
                                 </div>
                               </div>
-                              <div className="grid gap-3 sm:grid-cols-3">
+                              <div className="grid gap-3 sm:grid-cols-2">
+                                <div className="space-y-1">
+                                  <Label htmlFor="payment-received-on">{tr('Date received', 'تاريخ الاستلام')}</Label>
+                                  <Input
+                                    id="payment-received-on"
+                                    type="date"
+                                    value={paymentDay}
+                                    max={format(new Date(), 'yyyy-MM-dd')}
+                                    onChange={(e) => setPaymentDay(e.target.value)}
+                                  />
+                                </div>
                                 <div className="space-y-1">
                                   <Label>{t('invoiceTable.amountLabel')}</Label>
                                   <Input
@@ -822,7 +844,17 @@ export function InvoiceTable() {
                                 {!paymentLoading &&
                                   payments.map((payment) => (
                                     <TableRow key={payment.id}>
-                                      <TableCell>{format(payment.paidAt, 'MMM d, yyyy')}</TableCell>
+                                      <TableCell>
+                                        <PaymentDate
+                                          paidAt={payment.paidAt}
+                                          onSave={async (day) => {
+                                            const updated = await updatePaymentDate(invoice.id, payment.id, day);
+                                            setPayments(await getPayments(invoice.id));
+                                            setPaymentDialog({ open: true, invoice: updated });
+                                            await fetchData({ quiet: true });
+                                          }}
+                                        />
+                                      </TableCell>
                                       <TableCell>{payment.method || '—'}</TableCell>
                                       <TableCell>{payment.note || '—'}</TableCell>
                                       <TableCell className="text-end">{amountIn(payment.amount, invoice.currency, invoice.companyId)}</TableCell>
@@ -907,6 +939,7 @@ export function InvoiceTable() {
                                   amount,
                                   method: paymentMethod || undefined,
                                   note: paymentNote || undefined,
+                                  paidAt: new Date(paymentDay),
                                 });
                                 setPaymentDialog({ open: false });
                                 setPayments([]);
@@ -923,7 +956,7 @@ export function InvoiceTable() {
                                 });
                               }
                             }}
-                            disabled={!paymentAmount}
+                            disabled={!paymentAmount || !paymentDay}
                           >
                             {t('invoiceTable.savePayment')}
                           </Button>

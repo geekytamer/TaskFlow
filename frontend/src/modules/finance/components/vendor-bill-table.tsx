@@ -46,6 +46,7 @@ import {
   bulkUpdateVendorBillStatus,
   createVendorBillPayment,
   reverseVendorBillPayment,
+  updateVendorBillPaymentDate,
   createVendorBill,
   updateVendorBill,
   getLedgerAccounts,
@@ -74,6 +75,7 @@ import { downloadCsv } from '@/modules/finance/lib/csv';
 import Link from 'next/link';
 import { RecordSupportPanel } from '@/modules/shared/components/record-support-panel';
 import { VendorBillPayeeCard } from './vendor-bill-payee';
+import { PaymentDate } from './payment-date';
 import { BASE_FILTERS, DocFilterBar, FilterSelect, useUrlFilters } from './doc-filter-bar';
 import { inPeriod, isOpenDoc, isPartlyPaid, matchesDue, periodRange, type DueFilter, type PeriodFilter } from '../lib/doc-filters';
 import { getCampaigns, type CrmCampaign } from '@/services/crmService';
@@ -1479,7 +1481,17 @@ export function VendorBillTable() {
                     {!paymentLoading &&
                       billPayments.map((payment) => (
                         <TableRow key={payment.id}>
-                          <TableCell>{format(payment.paidAt, 'MMM d, yyyy')}</TableCell>
+                          <TableCell>
+                            <PaymentDate
+                              paidAt={payment.paidAt}
+                              onSave={async (day) => {
+                                const updated = await updateVendorBillPaymentDate(selectedBill.id, payment.id, day);
+                                setBillPayments(await getVendorBillPayments(selectedBill.id));
+                                setSelectedBill(updated);
+                                await load();
+                              }}
+                            />
+                          </TableCell>
                           <TableCell>{payment.method || '—'}</TableCell>
                           <TableCell>{payment.note || '—'}</TableCell>
                           <TableCell className="text-end">{amount(payment.amount, selectedBill.companyId)}</TableCell>

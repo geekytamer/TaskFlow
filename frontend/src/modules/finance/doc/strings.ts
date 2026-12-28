@@ -10,6 +10,7 @@ export interface DocStrings {
   billTo: string;
   issueDate: string;
   dueDate: string;
+  poNumber: string;
   currency: string;
   terms: string;
   notes: string;
@@ -53,6 +54,7 @@ const EN: DocStrings = {
   billTo: 'Bill To',
   issueDate: 'Issue date',
   dueDate: 'Due date',
+  poNumber: 'LPO No.',
   currency: 'Currency',
   terms: 'Terms',
   notes: 'Notes',
@@ -96,6 +98,7 @@ const AR: DocStrings = {
   billTo: 'فاتورة إلى',
   issueDate: 'تاريخ الإصدار',
   dueDate: 'تاريخ الاستحقاق',
+  poNumber: 'رقم أمر الشراء',
   currency: 'العملة',
   terms: 'الشروط والأحكام',
   notes: 'ملاحظات',
