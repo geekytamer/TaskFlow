@@ -1308,6 +1308,17 @@ export async function createVendorBillPayment(
   };
 }
 
+/** Marks an invoice or bill for review with its reason; null removes the mark. */
+export async function setReviewFlag(
+  kind: 'invoice' | 'vendor_bill', id: string, flag: 'yellow' | 'red' | null, note?: string,
+): Promise<{ reviewFlag?: 'yellow' | 'red'; reviewNote?: string }> {
+  const doc = await apiFetch<any>(`/${kind === 'invoice' ? 'invoices' : 'vendor-bills'}/${id}/review-flag`, {
+    method: 'PATCH',
+    body: JSON.stringify(flag ? { flag, note } : { flag: null }),
+  });
+  return { reviewFlag: doc.reviewFlag, reviewNote: doc.reviewNote };
+}
+
 /** The day the supplier or influencer was paid. Returns the bill as it now stands. */
 export async function updateVendorBillPaymentDate(billId: string, paymentId: string, paidAt: string): Promise<VendorBill> {
   return mapVendorBill(await apiFetch<VendorBill>(`/vendor-bills/${billId}/payments/${paymentId}`, {

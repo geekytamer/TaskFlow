@@ -113,6 +113,9 @@ export interface Invoice {
   notes?: string;
   /** The client's purchase order (LPO) number. */
   clientPoNumber?: string;
+  /** Our own review mark: yellow needs checking, red needs correcting. */
+  reviewFlag?: ReviewFlag;
+  reviewNote?: string;
   currency?: string;
   /** How many company-currency units one unit of `currency` is worth; 1 for the company currency. */
   exchangeRate?: number;
@@ -554,7 +557,12 @@ export interface ProfitAndLossReport {
 export type VendorBillStatus = 'Draft' | 'Approved' | 'Paid' | 'Overdue';
 export const vendorBillStatuses: VendorBillStatus[] = ['Draft', 'Approved', 'Paid', 'Overdue'];
 
+export type ReviewFlag = 'yellow' | 'red';
+
 export interface VendorBill {
+  /** Our own review mark: yellow needs checking, red needs correcting. */
+  reviewFlag?: ReviewFlag;
+  reviewNote?: string;
   id: string;
   companyId: string;
   vendorName: string;

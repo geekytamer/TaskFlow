@@ -368,6 +368,8 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, RoutePermission>> = {
   'POST /companies/:companyId/whatsapp/send': { module: 'whatsapp', action: 'send' },
   'GET /invoices/:id/payments': { module: 'invoices', action: 'pay' },
   'POST /invoices/:id/payments': { module: 'invoices', action: 'pay' },
+  'PATCH /invoices/:id/review-flag': { module: 'invoices', action: 'write' },
+  'PATCH /vendor-bills/:id/review-flag': { module: 'vendor-bills', action: 'write' },
   'PATCH /invoices/:id/payments/:paymentId': { module: 'invoices', action: 'pay' },
   'GET /vendor-bills/:id/payments': { module: 'vendor-bills', action: 'pay' },
   'POST /vendor-bills/:id/payments': { module: 'vendor-bills', action: 'pay' },

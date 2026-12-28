@@ -2457,8 +2457,10 @@ export function createServer(options: CreateServerOptions = {}) {
       const client =
         (invoice.clientId ? store.getClientById(invoice.clientId) : undefined) ||
         (invoice.contactId ? store.getClientById(invoice.contactId) : undefined);
+      // The review mark is ours, not the client's.
+      const { reviewFlag: _flag, reviewNote: _note, ...sent } = invoice;
       res.json({
-        invoice,
+        invoice: sent,
         template,
         company: companyRecord
           ? { id: companyRecord.id, name: companyRecord.name, address: companyRecord.address, logoUrl: companyRecord.logoUrl }
@@ -8610,6 +8612,42 @@ export function createServer(options: CreateServerOptions = {}) {
         throw new HttpError(400, error instanceof Error ? error.message : 'Could not create payment.');
       }
       res.status(201).json(payment);
+    }),
+  );
+
+  /** Internal review mark: yellow or red with its reason, or null to remove it. */
+  const parseReviewFlag = (raw: unknown): { flag: 'yellow' | 'red' | null; note?: string } => {
+    const body = asRecord(raw, 'body');
+    if (body.flag !== null && body.flag !== 'yellow' && body.flag !== 'red') throw new HttpError(400, 'flag must be yellow, red or null.');
+    const note = optionalString(body.note)?.trim();
+    if (body.flag && !note) throw new HttpError(400, 'Write what needs checking.');
+    if (note && note.length > 500) throw new HttpError(400, 'The reason is too long (500 characters at most).');
+    return { flag: body.flag, note };
+  };
+
+  app.patch(
+    '/invoices/:id/review-flag',
+    authMiddleware,
+    handler((req, res) => {
+      const record = store.getInvoiceById(req.params.id);
+      if (!record) throw new HttpError(404, 'Invoice not found.');
+      requireCompanyRoles(req, record.companyId, companyManagementRoles);
+      const { flag, note } = parseReviewFlag(req.body);
+      withActor(req, () => store.setReviewFlag('invoice', record.id, flag, note));
+      res.json(store.getInvoiceById(record.id));
+    }),
+  );
+
+  app.patch(
+    '/vendor-bills/:id/review-flag',
+    authMiddleware,
+    handler((req, res) => {
+      const record = store.getVendorBillById(req.params.id);
+      if (!record) throw new HttpError(404, 'Vendor bill not found.');
+      requireCompanyRoles(req, record.companyId, companyManagementRoles);
+      const { flag, note } = parseReviewFlag(req.body);
+      withActor(req, () => store.setReviewFlag('vendor_bill', record.id, flag, note));
+      res.json(store.getVendorBillById(record.id));
     }),
   );
 

@@ -65,6 +65,7 @@ import { EmailInvoiceButton } from './email-invoice-button';
 import { getClients } from '@/services/financeService';
 import { CreateInvoiceSheet } from './create-invoice-sheet';
 import { LpoNumber } from './lpo-number';
+import { ReviewFlagFilter, ReviewFlagMark, reviewRow } from './review-flag';
 import { PaymentDate } from './payment-date';
 import { downloadCsv } from '@/modules/finance/lib/csv';
 import { useI18n } from '@/context/i18n-context';
@@ -81,7 +82,7 @@ import { useApprovalStatuses } from '@/modules/approvals/hooks/use-approval-stat
 import { BASE_FILTERS, DocFilterBar, FilterSelect, useUrlFilters } from './doc-filter-bar';
 import { inPeriod, isOpenDoc, isPartlyPaid, matchesDue, periodRange, type DueFilter, type PeriodFilter } from '../lib/doc-filters';
 
-const AR_FILTERS = { ...BASE_FILTERS, status: 'all', currency: '', sent: 'all' };
+const AR_FILTERS = { ...BASE_FILTERS, status: 'all', currency: '', sent: 'all', review: 'all' };
 
 /**
  * A company's invoices; with a whole group open, every company's in one list.
@@ -288,6 +289,7 @@ export function InvoiceTable() {
       if (fv.campaign && invoice.campaignId !== fv.campaign) return false;
       if (fv.partial === '1' && !isPartlyPaid(invoice.paidAmount, invoice.outstandingAmount)) return false;
       if (fv.currency && (invoice.currency || currencyOf(invoice.companyId) || '') !== fv.currency) return false;
+      if (fv.review !== 'all' && invoice.reviewFlag !== fv.review) return false;
       if (fv.sent === 'sent' && !sentTimes[invoice.id]) return false;
       if (fv.sent === 'not-sent' && (invoice.status === 'Draft' || sentTimes[invoice.id])) return false;
 
@@ -582,6 +584,7 @@ export function InvoiceTable() {
           </>
         )}
       />
+      <ReviewFlagFilter docs={invoices} value={fv.review} onChange={(v) => filters.set('review', v)} />
       </div>
       <div className="overflow-x-auto rounded-lg border" data-tutorial="invoice-table">
         <Table>
@@ -602,11 +605,13 @@ export function InvoiceTable() {
           </TableHeader>
           <TableBody>
             {filteredInvoices.map((invoice) => (
-              <TableRow key={invoice.id}>
+              <TableRow key={invoice.id} className={invoice.reviewFlag && reviewRow[invoice.reviewFlag]}>
                 <TableCell className="font-medium">
                   {invoice.invoiceNumber}
                   <CompanyLabel companyId={invoice.companyId} />
                   <LpoNumber invoice={invoice} canEdit={canManage(invoice.companyId)} onSaved={() => fetchData({ quiet: true })} />
+                  <ReviewFlagMark kind="invoice" doc={invoice} canEdit={canManage(invoice.companyId)}
+                    onSaved={(mark) => setInvoices((list) => list.map((i) => (i.id === invoice.id ? { ...i, ...mark } : i)))} />
                 </TableCell>
                 <TableCell>{getClientName(invoice.clientId, invoice.contactId)}</TableCell>
                 <TableCell>{format(invoice.issueDate, 'MMM d, yyyy')}</TableCell>
