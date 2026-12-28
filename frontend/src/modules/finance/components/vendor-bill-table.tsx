@@ -78,6 +78,7 @@ import { VendorBillPayeeCard } from './vendor-bill-payee';
 import { PaymentDate } from './payment-date';
 import { ReviewFlagFilter, ReviewFlagMark, reviewRow } from './review-flag';
 import { WideTable } from './wide-table';
+import { noteFor } from '../lib/note-language';
 import { BASE_FILTERS, DocFilterBar, FilterSelect, useUrlFilters } from './doc-filter-bar';
 import { inPeriod, isOpenDoc, isPartlyPaid, matchesDue, periodRange, type DueFilter, type PeriodFilter } from '../lib/doc-filters';
 import { getCampaigns, type CrmCampaign } from '@/services/crmService';
@@ -1501,7 +1502,7 @@ export function VendorBillTable() {
                             />
                           </TableCell>
                           <TableCell>{payment.method || '—'}</TableCell>
-                          <TableCell>{payment.note || '—'}</TableCell>
+                          <TableCell>{noteFor(payment.note, language) || '—'}</TableCell>
                           <TableCell className="text-end">{amount(payment.amount, selectedBill.companyId)}</TableCell>
                           <TableCell className="text-end">
                             <Button

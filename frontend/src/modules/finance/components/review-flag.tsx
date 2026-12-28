@@ -10,6 +10,7 @@ import { useI18n } from '@/context/i18n-context';
 import { useToast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
 import { setReviewFlag } from '@/services/financeService';
+import { noteFor } from '../lib/note-language';
 import type { ReviewFlag } from '../types';
 
 const FLAGS: ReviewFlag[] = ['yellow', 'red'];
@@ -28,7 +29,7 @@ export const reviewRow: Record<ReviewFlag, string> = {
 function useFlagText() {
   const { language } = useI18n();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
-  return { tr, label: { yellow: tr('To check', 'للمراجعة'), red: tr('To correct', 'للتعديل') } as Record<ReviewFlag, string> };
+  return { tr, language, label: { yellow: tr('To check', 'للمراجعة'), red: tr('To correct', 'للتعديل') } as Record<ReviewFlag, string> };
 }
 
 type Marked = { id: string; reviewFlag?: ReviewFlag; reviewNote?: string };
@@ -38,7 +39,7 @@ export type ReviewMark = { reviewFlag?: ReviewFlag; reviewNote?: string };
 export function ReviewFlagMark({ kind, doc, canEdit, onSaved }: {
   kind: 'invoice' | 'vendor_bill'; doc: Marked; canEdit: boolean; onSaved: (mark: ReviewMark) => void;
 }) {
-  const { tr, label } = useFlagText();
+  const { tr, language, label } = useFlagText();
   const { toast } = useToast();
   const [open, setOpen] = React.useState(false);
   const [flag, setFlag] = React.useState<ReviewFlag>('yellow');
@@ -49,7 +50,7 @@ export function ReviewFlagMark({ kind, doc, canEdit, onSaved }: {
   const mark = current && (
     <span className={cn('mt-1 flex w-56 items-start gap-1.5 rounded px-1.5 py-1 text-start text-xs font-normal', chip[current])}>
       <Flag className={cn('mt-0.5 h-3 w-3 shrink-0', icon[current])} aria-hidden />
-      <span className="min-w-0 whitespace-normal break-words"><span className="font-semibold">{label[current]}</span>{doc.reviewNote ? `: ${doc.reviewNote}` : ''}</span>
+      <span className="min-w-0 whitespace-normal break-words"><span className="font-semibold">{label[current]}</span>{doc.reviewNote ? `: ${noteFor(doc.reviewNote, language)}` : ''}</span>
     </span>
   );
   if (!canEdit) return mark ?? null;
