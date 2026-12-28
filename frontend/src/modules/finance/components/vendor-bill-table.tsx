@@ -77,6 +77,7 @@ import { RecordSupportPanel } from '@/modules/shared/components/record-support-p
 import { VendorBillPayeeCard } from './vendor-bill-payee';
 import { PaymentDate } from './payment-date';
 import { ReviewFlagFilter, ReviewFlagMark, reviewRow } from './review-flag';
+import { WideTable } from './wide-table';
 import { BASE_FILTERS, DocFilterBar, FilterSelect, useUrlFilters } from './doc-filter-bar';
 import { inPeriod, isOpenDoc, isPartlyPaid, matchesDue, periodRange, type DueFilter, type PeriodFilter } from '../lib/doc-filters';
 import { getCampaigns, type CrmCampaign } from '@/services/crmService';
@@ -1020,7 +1021,7 @@ export function VendorBillTable() {
         {t('vendorBills.helperText')} <span className="font-medium">{t('vendorBills.helperRecordPayment')}</span>{t('vendorBills.helperTextSuffix')}
       </div>
 
-      <div className="overflow-x-auto rounded-lg border">
+      <WideTable>
         <Table>
           <TableHeader>
             <TableRow>
@@ -1213,7 +1214,7 @@ export function VendorBillTable() {
             )}
           </TableBody>
         </Table>
-      </div>
+      </WideTable>
 
       <Dialog open={Boolean(preview)} onOpenChange={(open) => !open && setPreview(null)}>
         <DialogContent className="max-h-[90vh] max-w-4xl overflow-y-auto">
