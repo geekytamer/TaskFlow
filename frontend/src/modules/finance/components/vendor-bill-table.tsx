@@ -76,11 +76,12 @@ import Link from 'next/link';
 import { RecordSupportPanel } from '@/modules/shared/components/record-support-panel';
 import { VendorBillPayeeCard } from './vendor-bill-payee';
 import { PaymentDate } from './payment-date';
+import { ReviewFlagFilter, ReviewFlagMark, reviewRow } from './review-flag';
 import { BASE_FILTERS, DocFilterBar, FilterSelect, useUrlFilters } from './doc-filter-bar';
 import { inPeriod, isOpenDoc, isPartlyPaid, matchesDue, periodRange, type DueFilter, type PeriodFilter } from '../lib/doc-filters';
 import { getCampaigns, type CrmCampaign } from '@/services/crmService';
 
-const AP_FILTERS = { ...BASE_FILTERS, status: 'all', source: 'all', payout: 'all' };
+const AP_FILTERS = { ...BASE_FILTERS, status: 'all', source: 'all', payout: 'all', review: 'all' };
 import { VendorBillDocument } from './vendor-bill-document';
 import type { VendorBillDocumentPayload } from '@/services/financeService';
 import { SectionToolbar } from '@/modules/operations/components/section-toolbar';
@@ -364,6 +365,7 @@ export function VendorBillTable() {
       if (fv.campaign && bill.campaignId !== fv.campaign) return false;
       if (fv.partial === '1' && !isPartlyPaid(bill.paidAmount, bill.outstandingAmount)) return false;
       if (fv.source !== 'all' && (bill.source?.type ?? 'manual') !== fv.source) return false;
+      if (fv.review !== 'all' && bill.reviewFlag !== fv.review) return false;
       if (fv.payout === 'saved' && payeeDetails.bills[bill.id] !== 'saved') return false;
       if (fv.payout === 'none' && payeeDetails.bills[bill.id] === 'saved') return false;
 
@@ -1011,6 +1013,7 @@ export function VendorBillTable() {
           </>
         )}
       />
+      <ReviewFlagFilter docs={bills} value={fv.review} onChange={(v) => filters.set('review', v)} />
       </div>
 
       <div className="rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50 dark:bg-blue-500/10 px-3 py-2 text-sm text-blue-900 dark:text-blue-300">
@@ -1045,8 +1048,12 @@ export function VendorBillTable() {
               </TableRow>
             ) : (
               filteredBills.map((bill) => (
-                <TableRow key={bill.id}>
-                  <TableCell className="font-medium">{bill.billNumber}<CompanyLabel companyId={bill.companyId} /></TableCell>
+                <TableRow key={bill.id} className={bill.reviewFlag && reviewRow[bill.reviewFlag]}>
+                  <TableCell className="font-medium">
+                    {bill.billNumber}<CompanyLabel companyId={bill.companyId} />
+                    <ReviewFlagMark kind="vendor_bill" doc={bill} canEdit={canManage(bill.companyId)}
+                      onSaved={(mark) => setBills((list) => list.map((b) => (b.id === bill.id ? { ...b, ...mark } : b)))} />
+                  </TableCell>
                   <TableCell>
                     <div className="space-y-1">
                       <div>{bill.vendorName}</div>

@@ -776,6 +776,8 @@ export interface InvoiceLineItem {
 
 export type VatTreatment = 'standard' | 'zero' | 'exempt' | 'out_of_scope';
 
+export type ReviewFlag = 'yellow' | 'red';
+
 export interface Invoice {
   id: string;
   invoiceNumber: string;
@@ -794,6 +796,9 @@ export interface Invoice {
   notes?: string;
   /** The client's purchase order (LPO) number, printed on the invoice. */
   clientPoNumber?: string;
+  /** Internal: the finance team's review mark. Yellow needs checking, red needs correcting. Never shown to the client or vendor. */
+  reviewFlag?: ReviewFlag;
+  reviewNote?: string;
   currency?: string;
   /**
    * Units of company (base) currency per unit of `currency`. 1 when the invoice
@@ -1260,6 +1265,9 @@ export interface ProfitAndLossReport {
 export type VendorBillStatus = 'Draft' | 'Approved' | 'Paid' | 'Overdue';
 
 export interface VendorBill {
+  /** Internal: the finance team's review mark. Yellow needs checking, red needs correcting. Never shown to the client or vendor. */
+  reviewFlag?: ReviewFlag;
+  reviewNote?: string;
   id: string;
   companyId: string;
   vendorName: string;

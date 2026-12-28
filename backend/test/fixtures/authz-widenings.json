@@ -139,6 +139,7 @@
     "PUT /work-templates/:id"
   ],
   "finance:create": [
+    "PATCH /vendor-bills/:id/review-flag",
     "PATCH /vendor-bills/:id/status",
     "PATCH /vendor-bills/:id/template",
     "POST /companies/:companyId/payables/pending/bill",
@@ -236,6 +237,7 @@
     "POST /inventory-items/:id/restore"
   ],
   "invoices:create": [
+    "PATCH /invoices/:id/review-flag",
     "PATCH /invoices/:id/status",
     "POST /invoices/:id/intercompany-bill",
     "PUT /companies/:companyId/client-reminders",
@@ -254,6 +256,7 @@
     "GET /companies/:companyId/invoices/sent"
   ],
   "invoices:write": [
+    "PATCH /invoices/:id/review-flag",
     "POST /companies/:companyId/invoice-templates",
     "POST /companies/:companyId/invoices/bulk-status",
     "POST /invoices/:id/intercompany-bill"
@@ -397,6 +400,7 @@
     "GET /companies/:companyId/finance/vendor-bills"
   ],
   "vendor-bills:write": [
+    "PATCH /vendor-bills/:id/review-flag",
     "POST /companies/:companyId/finance/vendor-bills/bulk-status"
   ],
   "whatsapp:create": [

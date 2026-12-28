@@ -198,6 +198,7 @@ import {
   ContributionRole,
   ContributionSourceType,
   contributionRoles,
+  ReviewFlag,
   Invoice,
   CompanyIdentity,
   InvoiceTemplate,
@@ -6538,6 +6539,18 @@ export class DataStore {
         run: () => {
           const cols = (this.db.prepare("PRAGMA table_info('invoices')").all() as Array<{ name: string }>).map((c) => c.name);
           if (!cols.includes('clientPoNumber')) this.db.exec('ALTER TABLE invoices ADD COLUMN clientPoNumber TEXT;');
+        },
+      },
+      {
+        // Yellow or red review mark with its reason on invoices and vendor bills (owner 2026-12-28).
+        id: '204_review_flags',
+        run: () => {
+          for (const table of ['invoices', 'vendor_bills']) {
+            const cols = (this.db.prepare(`PRAGMA table_info('${table}')`).all() as Array<{ name: string }>).map((c) => c.name);
+            for (const col of ['reviewFlag', 'reviewNote']) {
+              if (!cols.includes(col)) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} TEXT;`);
+            }
+          }
         },
       },
     ];
@@ -21884,6 +21897,8 @@ export class DataStore {
       total,
       notes: row.notes ?? undefined,
       clientPoNumber: row.clientPoNumber ?? undefined,
+      reviewFlag: row.reviewFlag ?? undefined,
+      reviewNote: row.reviewNote ?? undefined,
       currency: row.currency ?? 'USD',
       exchangeRate: Number(row.exchangeRate) > 0 ? Number(row.exchangeRate) : 1,
       taxRate: row.taxRate ?? 0,
@@ -22465,6 +22480,22 @@ export class DataStore {
         metadata: { paymentId, amount: Number(row.amount), from: row.paidAt, to: paidAt.toISOString() },
       });
       return this.getVendorBillById(bill.id);
+    })();
+  }
+
+  /** Marks an invoice or bill for review, or clears the mark (null). Touches no amount, status or ledger entry. */
+  setReviewFlag(kind: 'invoice' | 'vendor_bill', id: string, flag: ReviewFlag | null, note?: string): void {
+    const doc = kind === 'invoice' ? this.getInvoiceById(id) : this.getVendorBillById(id);
+    if (!doc) throw new Error('Document not found.');
+    const reviewNote = flag ? note?.trim() || null : null;
+    this.db.transaction(() => {
+      this.db.prepare(`UPDATE ${kind === 'invoice' ? 'invoices' : 'vendor_bills'} SET reviewFlag = ?, reviewNote = ? WHERE id = ?`).run(flag, reviewNote, id);
+      const number = 'invoiceNumber' in doc ? doc.invoiceNumber : doc.billNumber;
+      this.createActivityEvent({
+        companyId: doc.companyId, entityType: kind, entityId: id, action: flag ? 'review_flagged' : 'review_cleared',
+        summary: `${kind === 'invoice' ? 'Invoice' : 'Vendor bill'} ${number} ${flag ? `marked ${flag} for review` : 'review mark removed'}.`,
+        metadata: { from: doc.reviewFlag, to: flag ?? undefined, note: reviewNote ?? undefined },
+      });
     })();
   }
 
@@ -27245,6 +27276,8 @@ export class DataStore {
       taxRate: Number(row.taxRate) || 0,
       status: row.status as VendorBillStatus,
       notes: row.notes ?? undefined,
+      reviewFlag: row.reviewFlag ?? undefined,
+      reviewNote: row.reviewNote ?? undefined,
       expenseAccountId: row.expenseAccountId ?? undefined,
       templateId: row.templateId ?? undefined,
       paidAt: row.paidAt ? new Date(row.paidAt) : undefined,
