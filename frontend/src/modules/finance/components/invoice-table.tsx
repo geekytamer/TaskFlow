@@ -66,6 +66,7 @@ import { getClients } from '@/services/financeService';
 import { CreateInvoiceSheet } from './create-invoice-sheet';
 import { LpoNumber } from './lpo-number';
 import { ReviewFlagFilter, ReviewFlagMark, reviewRow } from './review-flag';
+import { WideTable } from './wide-table';
 import { PaymentDate } from './payment-date';
 import { downloadCsv } from '@/modules/finance/lib/csv';
 import { useI18n } from '@/context/i18n-context';
@@ -586,7 +587,7 @@ export function InvoiceTable() {
       />
       <ReviewFlagFilter docs={invoices} value={fv.review} onChange={(v) => filters.set('review', v)} />
       </div>
-      <div className="overflow-x-auto rounded-lg border" data-tutorial="invoice-table">
+      <WideTable data-tutorial="invoice-table">
         <Table>
           <TableHeader>
             <TableRow>
@@ -985,7 +986,7 @@ export function InvoiceTable() {
             )}
           </TableBody>
         </Table>
-      </div>
+      </WideTable>
       <Dialog open={Boolean(previewInvoice)} onOpenChange={(open) => !open && setPreviewInvoice(null)}>
         <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-5xl">
           <DialogHeader>
