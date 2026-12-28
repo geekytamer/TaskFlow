@@ -5,7 +5,8 @@ import Link from 'next/link';
 import { format } from 'date-fns';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardDescription } from '@/components/ui/card';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import {
   Dialog,
   DialogContent,
@@ -17,7 +18,6 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
 import { CompanyLabel } from '@/modules/groups/components/company-cell';
 import { CurrencyTotals } from '@/modules/groups/components/currency-totals';
@@ -26,18 +26,20 @@ import { useCompanyAccess } from '@/modules/groups/hooks/use-company-access';
 import { useModuleSkip } from '@/modules/groups/hooks/use-module-skip';
 import { useRowMoney } from '@/modules/groups/hooks/use-row-money';
 import { inCompanyCurrencies } from '../lib/finance-rows';
+import { groupPayables } from '../lib/payable-groups';
 import { useI18n } from '@/context/i18n-context';
 import { useToast } from '@/hooks/use-toast';
 import { billPendingPayable, getPendingPayables, type PendingPayable } from '@/services/financeService';
-import { ArrowUpRight, FilePlus2, RefreshCw, ShoppingCart, Megaphone } from 'lucide-react';
+import { ArrowUpRight, ChevronDown, FilePlus2, RefreshCw, ShoppingCart, Megaphone } from 'lucide-react';
 
 /**
  * Money the company owes that nobody has raised a bill for yet: goods received
  * against a purchase order, and campaign deliverables handed to an external
  * vendor. Both are real obligations the moment they happen, but until a vendor
  * bill exists they sit outside AP, so payables ageing understates what is due.
- * This panel shows them with the source that created them and turns any of
- * them into a draft bill.
+ * This panel stays closed above the bills and shows only what is due; opened,
+ * it groups each campaign's work on one line, keeps agreed work that is not
+ * delivered yet under Upcoming, and turns any of them into a draft bill.
  */
 
 const sourceIcon = {
@@ -152,103 +154,113 @@ export function PendingPayablesPanel({ onBilled }: { onBilled?: () => void }) {
     }
   };
 
-  const total = inCompanyCurrencies(rows, currencyOf, (row) => row.amount, baseCurrency);
+  const due = rows.filter((row) => row.stage === 'due');
+  const upcoming = rows.filter((row) => row.stage === 'upcoming');
+  const totalOf = (list: AcrossRow<PendingPayable>[]) => <CurrencyTotals totals={inCompanyCurrencies(list, currencyOf, (row) => row.amount, baseCurrency)} />;
   // A single company shows the button as before; in a group each row asks its own company.
   const canBill = (companyId: string) => !inTree || accessOf(companyId).can('vendor-bills.create');
 
+  const groupList = (list: AcrossRow<PendingPayable>[]) => (
+    <ul className="divide-y rounded-md border">
+      {groupPayables(list).map((group) => {
+        const Icon = sourceIcon[group.sourceType];
+        return (
+          <li key={group.key}>
+            <Collapsible>
+              <CollapsibleTrigger className="group flex w-full items-center gap-3 px-3 py-2.5 text-start text-sm hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+                <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-180" />
+                <Icon className="h-4 w-4 shrink-0 text-muted-foreground" />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-medium">{group.title}</span>
+                  <CompanyLabel companyId={group.companyId} />
+                </span>
+                <Badge variant="secondary" className="tabular-nums">{group.rows.length}</Badge>
+                <span className="whitespace-nowrap font-semibold tabular-nums">{money(group.amount, group.companyId)}</span>
+              </CollapsibleTrigger>
+              <CollapsibleContent>
+                <ul className="divide-y border-t bg-muted/20">
+                  {group.rows.map((row) => (
+                    <li key={row.sourceId} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 ps-10 text-sm">
+                      <span className="min-w-0 flex-1 basis-40">
+                        <span className="block font-medium">{row.vendorName}</span>
+                        <span className="block text-xs text-muted-foreground">
+                          {row.sourceType === 'campaign_deliverable' ? row.sourceLabel : row.sourceContext}
+                          {row.alreadyBilled ? ` · ${tr('Already billed', 'مفوتر سابقاً')} ${money(row.alreadyBilled, row.companyId)}` : ''}
+                        </span>
+                      </span>
+                      <span className="tabular-nums">{money(row.amount, row.companyId)}</span>
+                      {canBill(row.companyId) && (
+                        <Button size="sm" variant="outline" onClick={() => openPreview(row)}>
+                          {tr('Preview & bill', 'معاينة وفوترة')}
+                        </Button>
+                      )}
+                    </li>
+                  ))}
+                  <li className="px-3 py-2 ps-10">
+                    <Link href={group.sourceRoute} className="inline-flex items-center gap-1 text-xs text-primary hover:underline">
+                      {group.sourceType === 'campaign_deliverable' ? tr('Open the campaign', 'فتح الحملة') : tr('Open the purchase order', 'فتح أمر الشراء')}
+                      <ArrowUpRight className="h-3 w-3" />
+                    </Link>
+                  </li>
+                </ul>
+              </CollapsibleContent>
+            </Collapsible>
+          </li>
+        );
+      })}
+    </ul>
+  );
+
   return (
     <Card data-tutorial="finance-pending-payables">
-      <CardHeader className="flex flex-row items-start justify-between gap-4 space-y-0">
-        <div className="space-y-1">
-          <CardTitle className="flex items-center gap-2">
-            <FilePlus2 className="h-5 w-5" />
-            {tr('Payables awaiting a bill', 'مستحقات بانتظار الفوترة')}
-          </CardTitle>
-          <CardDescription>
-            {tr(
-              'Amounts you already owe that have no vendor bill yet — received purchase orders and externally fulfilled campaign deliverables. Preview the source, then raise the bill.',
-              'مبالغ مستحقة عليكم ولم تُصدر لها فاتورة مورّد بعد — أوامر شراء مستلمة ومخرجات حملات نُفّذت خارجياً. عاين المصدر ثم أنشئ الفاتورة.',
-            )}
-          </CardDescription>
-        </div>
-        <div className="flex items-center gap-2">
-          {rows.length > 0 && (
-            <span className="whitespace-nowrap text-sm font-semibold tabular-nums"><CurrencyTotals totals={total} /></span>
+      <Collapsible>
+        <CollapsibleTrigger className="group flex w-full items-center gap-3 rounded-lg px-4 py-3 text-start hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <FilePlus2 className="h-5 w-5 shrink-0" />
+          <span className="min-w-0 flex-1 font-semibold">{tr('Payables awaiting a bill', 'مستحقات بانتظار الفوترة')}</span>
+          {loading ? (
+            <Skeleton className="h-5 w-24" />
+          ) : due.length > 0 ? (
+            <>
+              <Badge variant="secondary" className="tabular-nums">{due.length}</Badge>
+              <span className="whitespace-nowrap text-sm font-semibold tabular-nums">{totalOf(due)}</span>
+            </>
+          ) : (
+            <span className="text-sm text-muted-foreground">{tr('Nothing due', 'لا يوجد مستحق')}</span>
           )}
-          <Button variant="outline" size="icon" onClick={() => load()} title={tr('Refresh', 'تحديث')}>
-            <RefreshCw className="h-4 w-4" />
-          </Button>
-        </div>
-      </CardHeader>
-      <CardContent className="space-y-3">
-        {loading ? (
-          <div className="space-y-2">
-            <Skeleton className="h-10 w-full" />
-            <Skeleton className="h-10 w-full" />
-          </div>
-        ) : rows.length === 0 ? (
-          <div className="rounded-md border border-dashed p-6 text-center text-sm text-muted-foreground">
-            {tr('Nothing outstanding — every received order and external deliverable has been billed.', 'لا توجد مستحقات — كل أمر مستلم ومخرج خارجي تمت فوترته.')}
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>{tr('Source', 'المصدر')}</TableHead>
-                  <TableHead>{tr('Vendor', 'المورّد')}</TableHead>
-                  <TableHead>{tr('Description', 'الوصف')}</TableHead>
-                  <TableHead className="text-end">{tr('Already billed', 'مفوتر سابقاً')}</TableHead>
-                  <TableHead className="text-end">{tr('Outstanding', 'المتبقي')}</TableHead>
-                  <TableHead className="text-end">{tr('Action', 'إجراء')}</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {rows.map((row) => {
-                  const Icon = sourceIcon[row.sourceType];
-                  return (
-                    <TableRow key={`${row.sourceType}-${row.sourceId}`}>
-                      <TableCell>
-                        <div className="flex items-start gap-2">
-                          <Icon className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
-                          <div className="space-y-0.5">
-                            <Link
-                              href={row.sourceRoute}
-                              className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
-                            >
-                              {row.sourceLabel}
-                              <ArrowUpRight className="h-3 w-3" />
-                            </Link>
-                            <p className="text-xs text-muted-foreground">
-                              {row.sourceType === 'purchase_order'
-                                ? tr('Purchase order', 'أمر شراء')
-                                : tr('Campaign deliverable', 'مخرج حملة')}
-                              {row.sourceContext ? ` · ${row.sourceContext}` : ''}
-                            </p>
-                          </div>
-                        </div>
-                      </TableCell>
-                      <TableCell>{row.vendorName}<CompanyLabel companyId={row.companyId} /></TableCell>
-                      <TableCell className="max-w-[22rem] text-sm text-muted-foreground">{row.description}</TableCell>
-                      <TableCell className="text-end tabular-nums text-muted-foreground">
-                        {row.alreadyBilled ? money(row.alreadyBilled, row.companyId) : '—'}
-                      </TableCell>
-                      <TableCell className="text-end font-semibold tabular-nums">{money(row.amount, row.companyId)}</TableCell>
-                      <TableCell className="text-end">
-                        {canBill(row.companyId) && (
-                          <Button size="sm" variant="outline" onClick={() => openPreview(row)}>
-                            {tr('Preview & bill', 'معاينة وفوترة')}
-                          </Button>
-                        )}
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
-          </div>
-        )}
-      </CardContent>
+          <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-180" />
+        </CollapsibleTrigger>
+        <CollapsibleContent>
+          <CardContent className="space-y-3 pt-1">
+            <div className="flex items-start justify-between gap-3">
+              <CardDescription>
+                {tr(
+                  'Published campaign work and received orders that have no vendor bill yet.',
+                  'شغل حملات منشور وأوامر شراء مستلمة، ولم تُصدر لها فاتورة مورّد بعد.',
+                )}
+              </CardDescription>
+              <Button variant="ghost" size="icon" className="shrink-0" onClick={() => load()} title={tr('Refresh', 'تحديث')} aria-label={tr('Refresh', 'تحديث')}>
+                <RefreshCw className="h-4 w-4" />
+              </Button>
+            </div>
+            {due.length > 0 ? groupList(due) : !loading && (
+              <p className="rounded-md border border-dashed p-4 text-center text-sm text-muted-foreground">
+                {tr('Everything published or received has a bill.', 'كل ما نُشر أو استُلم له فاتورة.')}
+              </p>
+            )}
+            {upcoming.length > 0 && (
+              <Collapsible>
+                <CollapsibleTrigger className="group flex w-full items-center gap-3 rounded-md px-3 py-2 text-start text-sm text-muted-foreground hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                  <ChevronDown className="h-4 w-4 shrink-0 transition-transform group-data-[state=open]:rotate-180" />
+                  <span className="min-w-0 flex-1">{tr('Upcoming: agreed, not published or received yet', 'قادم: متفق عليه ولم يُنشر أو يُستلم بعد')}</span>
+                  <Badge variant="outline" className="tabular-nums">{upcoming.length}</Badge>
+                  <span className="whitespace-nowrap tabular-nums">{totalOf(upcoming)}</span>
+                </CollapsibleTrigger>
+                <CollapsibleContent className="pt-2">{groupList(upcoming)}</CollapsibleContent>
+              </Collapsible>
+            )}
+          </CardContent>
+        </CollapsibleContent>
+      </Collapsible>
 
       <Dialog open={Boolean(selected)} onOpenChange={(open) => !open && setSelected(null)}>
         <DialogContent className="max-w-lg">

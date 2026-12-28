@@ -1156,6 +1156,8 @@ export interface PendingPayable {
   currency: string;
   description: string;
   alreadyBilled?: number;
+  /** 'due' once the goods came or the work was published; 'upcoming' while it is only agreed. */
+  stage: 'due' | 'upcoming';
 }
 
 /** Amounts owed that have not been turned into a vendor bill yet. */

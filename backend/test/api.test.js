@@ -980,6 +980,42 @@ test('gratuity accrues per service tier and posts the movement to the ledger', a
   assert.equal(store.getTrialBalance('1', later).isBalanced, true);
 });
 
+test('pending payables tell what is owed now from what is still to come', () => {
+  const store = new DataStore({ dbPath: path.join(makeTmpDir('taskflow-payables-stage-'), 'taskflow.db'), seedOnEmpty: true });
+  const vendor = store.createContact({ companyId: '1', name: 'Reel Studio', roles: ['Supplier'] });
+  const work = (campaignStatus, status) => {
+    const campaign = store.createCrmCampaign({ companyId: '1', name: `${campaignStatus} campaign`, status: campaignStatus, visibility: 'Public', contactId: vendor.id });
+    return store.createCampaignDeliverable({
+      companyId: '1', campaignId: campaign.id, title: `${campaignStatus} / ${status}`, status,
+      fulfillment: 'External', vendorContactId: vendor.id, cost: 100,
+    }).id;
+  };
+  const cases = [
+    ['Active', 'Published', 'due'], ['Completed', 'Published', 'due'], ['Cancelled', 'Published', 'due'],
+    ['Active', 'Planned', 'upcoming'], ['Active', 'Approved', 'upcoming'], ['Planned', 'Planned', 'upcoming'], ['On Hold', 'Planned', 'upcoming'],
+    ['Completed', 'Planned', 'upcoming'],
+    ['Proposal', 'Planned', undefined], ['Lost', 'Planned', undefined], ['Cancelled', 'Planned', undefined],
+    ['Archived', 'Published', undefined], ['Archived', 'Planned', undefined], ['Active', 'Cancelled', undefined],
+  ].map(([campaign, status, stage]) => ({ id: work(campaign, status), name: `${campaign} / ${status}`, stage }));
+
+  const order = (receive) => {
+    const po = store.createPurchaseOrder({
+      companyId: '1', supplierName: 'Acme', status: 'Ordered', orderDate: new Date('2026-04-01T00:00:00.000Z'),
+      items: [{ description: 'Widget', quantity: 10, unitCost: 10 }],
+    });
+    if (receive) store.receivePurchaseOrder(po.id, { receivedAt: new Date(), items: [{ lineIndex: 0, quantity: receive }] });
+    return po.id;
+  };
+  cases.push({ id: order(0), name: 'order not received', stage: 'upcoming' }, { id: order(4), name: 'order part received', stage: 'due' }, { id: order(10), name: 'order received', stage: 'due' });
+
+  const rows = store.listPendingPayables('1');
+  for (const c of cases) assert.equal(rows.find((r) => r.sourceId === c.id)?.stage, c.stage, c.name);
+
+  // Work paid in advance can still be billed before it is published.
+  const early = cases.find((c) => c.name === 'Planned / Planned');
+  assert.equal(store.billPendingPayable('1', { sourceType: 'campaign_deliverable', sourceId: early.id }).amount, 100);
+});
+
 test('pending payables expose their source and bill down to zero', async () => {
   const tmpDir = makeTmpDir('taskflow-payables-');
   const dbPath = path.join(tmpDir, 'taskflow.db');

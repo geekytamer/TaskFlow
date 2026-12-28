@@ -21079,6 +21079,11 @@ export class DataStore {
    * campaign deliverable that has a cost and no bill yet. Both are gathered
    * here with the document that created them, so raising the bill starts from
    * the source rather than from someone's recollection of it.
+   *
+   * Agreed work is not owed until it is delivered: goods received and work
+   * published are 'due', the rest is 'upcoming' and can be billed in advance.
+   * Unpublished work of a campaign that is not going ahead, and everything in
+   * an archived campaign, is left out.
    */
   listPendingPayables(companyId: string): PendingPayable[] {
     const settings = this.getCompanyFinanceSettings(companyId);
@@ -21111,13 +21116,18 @@ export class DataStore {
         currency,
         description: `Remaining value on ${order.orderNumber}`,
         alreadyBilled: billed,
+        stage: order.status === 'Received' || order.status === 'Partially Received' ? 'due' : 'upcoming',
       });
     }
 
     // 2) External campaign deliverables with a cost and no bill.
     for (const campaign of this.listCrmCampaigns(companyId)) {
+      if (campaign.status === 'Archived') continue;
+      const goingAhead = !['Proposal', 'Lost', 'Cancelled'].includes(campaign.status);
       for (const d of this.listCampaignDeliverables(campaign.id)) {
-        if (d.vendorBillId) continue;
+        if (d.vendorBillId || d.status === 'Cancelled') continue;
+        const published = d.status === 'Published';
+        if (!published && !goingAhead) continue;
         if ((d.fulfillment ?? 'Internal') !== 'External') continue;
         const cost = Number(d.cost || 0);
         if (cost <= 0) continue;
@@ -21138,6 +21148,7 @@ export class DataStore {
           currency,
           // Our cost, never the price charged to the client.
           description: `Campaign deliverable: ${d.title}`,
+          stage: published ? 'due' : 'upcoming',
         });
       }
     }
