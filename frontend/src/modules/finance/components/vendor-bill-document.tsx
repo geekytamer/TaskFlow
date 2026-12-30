@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import { useI18n } from '@/context/i18n-context';
 import { DocRenderer } from '@/modules/finance/doc/doc-renderer';
 import { templateToDoc } from '@/modules/finance/doc/template-to-doc';
 import { isInvoiceDoc } from '@/modules/finance/doc/validation';
@@ -19,6 +20,7 @@ import type { VendorBillDocumentPayload } from '@/services/financeService';
  */
 export function VendorBillDocument({ data }: { data: VendorBillDocumentPayload }) {
   const { bill, company, vendor, lines, currency, template } = data;
+  const { language } = useI18n();
 
   const taxRate = Number(bill.taxRate || 0);
   const gross = Number(bill.amount || 0);
@@ -43,13 +45,13 @@ export function VendorBillDocument({ data }: { data: VendorBillDocumentPayload }
     return [
       {
         itemType: 'Manual' as const,
-        description: bill.notes || `Amount payable to ${vendor?.name || bill.vendorName}`,
+        description: bill.notes || (language === 'ar' ? `مبلغ مستحق لـ ${vendor?.name || bill.vendorName}` : `Amount payable to ${vendor?.name || bill.vendorName}`),
         quantity: 1,
         unitPrice: net,
         amount: net,
       },
     ];
-  }, [bill.notes, bill.vendorName, gross, lines, net, taxRate, vendor?.name]);
+  }, [bill.notes, bill.vendorName, gross, language, lines, net, taxRate, vendor?.name]);
 
   const asInvoice = {
     ...bill,

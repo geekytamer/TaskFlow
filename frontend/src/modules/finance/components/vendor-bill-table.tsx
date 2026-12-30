@@ -70,12 +70,13 @@ import type {
 } from '@/modules/finance/types';
 import { getPurchaseOrders, getSuppliers } from '@/services/operationsService';
 import type { PurchaseOrder, Supplier } from '@/modules/operations/types';
-import { ArrowUpRight, CircleDollarSign, Download, Eye, FilePlus, ListChecks, Pencil, Printer, Undo2, Trash2 } from 'lucide-react';
+import { ArrowUpRight, CircleDollarSign, Download, Eye, FilePlus, ListChecks, Pencil, Printer, Send, Undo2, Trash2 } from 'lucide-react';
 import { downloadCsv } from '@/modules/finance/lib/csv';
 import Link from 'next/link';
 import { RecordSupportPanel } from '@/modules/shared/components/record-support-panel';
 import { VendorBillPayeeCard } from './vendor-bill-payee';
 import { PaymentDate } from './payment-date';
+import { SendPaidBillDialog } from './send-paid-bill-dialog';
 import { ReviewFlagFilter, ReviewFlagMark, reviewRow } from './review-flag';
 import { WideTable } from './wide-table';
 import { noteFor } from '../lib/note-language';
@@ -157,6 +158,9 @@ export function VendorBillTable() {
   const { t, language } = useI18n();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
   const canManage = (companyId: string) => accessOf(companyId).can('vendor-bills.edit');
+  const canSend = (companyId: string) => accessOf(companyId).can('vendor-bills.pay');
+  /** The bill being sent to the person it paid, and how much the message says was paid. */
+  const [sending, setSending] = React.useState<{ bill: VendorBill; paid: number } | null>(null);
   const canCreate = inTree ? Boolean(create.target) : canManage(only);
 
   const openPreview = async (bill: VendorBill) => {
@@ -610,6 +614,7 @@ export function VendorBillTable() {
       toast(answer.held
         ? { title: tr('Payment sent for approval', 'أُرسلت الدفعة للموافقة'), description: tr('Nothing is paid until it is approved. Follow it in Approvals → My requests.', 'لا يُدفع شيء قبل الاعتماد. تابعها في الموافقات ← طلباتي.') }
         : { title: t('vendorBills.toastPaymentRecorded') });
+      if (!answer.held) setSending({ bill: answer.bill, paid: paymentAmount });
     } catch (error: any) {
       toast({
         variant: 'destructive',
@@ -1183,6 +1188,12 @@ export function VendorBillTable() {
                         {(bill.paidAmount || 0) > 0 ? t('vendorBills.settled') : t('vendorBills.noAction')}
                       </span>
                     )}
+                    {(bill.paidAmount || 0) > 0 && canSend(bill.companyId) && (
+                      <Button variant="outline" size="sm" onClick={() => setSending({ bill, paid: bill.paidAmount || 0 })}>
+                        <Send className="me-2 h-4 w-4" />
+                        {tr('Send bill', 'إرسال الفاتورة')}
+                      </Button>
+                    )}
                     {canManage(bill.companyId) && (
                       <Button
                         variant="outline"
@@ -1568,12 +1579,35 @@ export function VendorBillTable() {
             <Button variant="outline" onClick={() => setOpenPayment(false)}>
               {t('vendorBills.cancel')}
             </Button>
+            {selectedBill && (selectedBill.paidAmount || 0) > 0 && canSend(selectedBill.companyId) && (
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setSending({ bill: selectedBill, paid: selectedBill.paidAmount || 0 });
+                  setOpenPayment(false);
+                  setSelectedBill(null);
+                  setBillPayments([]);
+                }}
+              >
+                <Send className="me-2 h-4 w-4" />
+                {tr('Send bill', 'إرسال الفاتورة')}
+              </Button>
+            )}
             {(selectedBill?.outstandingAmount || 0) > 0 && (
             <Button onClick={handleCreatePayment}>{t('vendorBills.recordPaymentBtn')}</Button>
             )}
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      {sending && (
+        <SendPaidBillDialog
+          key={sending.bill.id}
+          bill={sending.bill}
+          amountText={money(sending.paid, sending.bill.companyId)}
+          canAttach={accessOf(sending.bill.companyId).can('documents.create')}
+          onClose={() => setSending(null)}
+        />
+      )}
     </div>
   );
 }

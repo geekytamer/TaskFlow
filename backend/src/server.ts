@@ -355,7 +355,7 @@ const purchaseOrderStatuses: PurchaseOrderStatus[] = [
 const salesOrderStatuses: SalesOrderStatus[] = ['Draft', 'Confirmed', 'Invoiced', 'Cancelled'];
 
 import { sendWhatsappMedia, sendWhatsappText } from './services/whatsappSender';
-import { agreementPdf, invoicePdf, PdfUnavailableError } from './pdf/document-pdf';
+import { agreementPdf, invoicePdf, PdfUnavailableError, vendorBillPdf } from './pdf/document-pdf';
 import { runCampaignPass } from './services/whatsappCampaigns';
 import { normalizeNiches } from './niches';
 import { subtreeIds, topOf } from './companies/tree';
@@ -2808,22 +2808,32 @@ export function createServer(options: CreateServerOptions = {}) {
    * route mints a short-lived single-use ticket and hands it to the headless
    * browser, which is the only reader that needs unauthenticated access.
    */
-  const billPrintTickets = new Map<string, { billId: string; expiresAt: number }>();
-  const issueBillPrintTicket = (billId: string): string => {
+  const billPrintTickets = new Map<string, { billId: string; forPayee: boolean; expiresAt: number }>();
+  const issueBillPrintTicket = (billId: string, forPayee: boolean): string => {
     const now = Date.now();
     for (const [key, value] of billPrintTickets) {
       if (value.expiresAt <= now) billPrintTickets.delete(key);
     }
     const ticket = randomUUID();
-    billPrintTickets.set(ticket, { billId, expiresAt: now + 60_000 });
+    billPrintTickets.set(ticket, { billId, forPayee, expiresAt: now + 60_000 });
     return ticket;
   };
-  const redeemBillPrintTicket = (ticket: string, billId: string): boolean => {
+  const redeemBillPrintTicket = (ticket: string, billId: string): { forPayee: boolean } | null => {
     const found = billPrintTickets.get(ticket);
-    if (!found) return false;
+    if (!found) return null;
     // Single use: a ticket that has been spent cannot be replayed.
     billPrintTickets.delete(ticket);
-    return found.billId === billId && found.expiresAt > Date.now();
+    return found.billId === billId && found.expiresAt > Date.now() ? { forPayee: found.forPayee } : null;
+  };
+  routeContext.billPdf = (bill, lang, { forPayee }) => vendorBillPdf(bill, issueBillPrintTicket(bill.id, forPayee), lang);
+
+  /**
+   * The copy that leaves the company: our notes and review marks stay with us,
+   * and the body says what the work was instead.
+   */
+  const payeeCopy = (bill: VendorBill): VendorBill => {
+    const work = bill.source && bill.source.type !== 'manual' ? [bill.source.label, bill.source.context].filter(Boolean).join(' · ') : '';
+    return { ...bill, notes: work || undefined, reviewFlag: undefined, reviewNote: undefined };
   };
 
   const buildBillDocument = (bill: VendorBill) => {
@@ -2891,13 +2901,15 @@ export function createServer(options: CreateServerOptions = {}) {
     '/public/vendor-bills/:id',
     handler((req, res) => {
       const ticket = typeof req.query.t === 'string' ? req.query.t : '';
-      if (!ticket || !redeemBillPrintTicket(ticket, req.params.id)) {
+      const redeemed = ticket ? redeemBillPrintTicket(ticket, req.params.id) : null;
+      if (!redeemed) {
         throw new HttpError(403, 'This print link has expired.');
       }
       const bill = store.getVendorBillById(req.params.id);
       if (!bill) throw new HttpError(404, 'Vendor bill not found.');
       if (!store.isModuleEnabled(bill.companyId, 'vendor-bills')) throw new HttpError(404, 'Vendor bill not found.');
-      res.json(buildBillDocument(bill));
+      const document = buildBillDocument(redeemed.forPayee ? payeeCopy(bill) : bill);
+      res.json(redeemed.forPayee ? { ...document, payments: [] } : document);
     }),
   );
 
@@ -2925,27 +2937,17 @@ export function createServer(options: CreateServerOptions = {}) {
       const bill = store.getVendorBillById(req.params.id);
       if (!bill) throw new HttpError(404, 'Vendor bill not found.');
       requireCompanyRoles(req, bill.companyId, companyManagementRoles);
-
-      const appUrl = (process.env.APP_PUBLIC_URL || 'http://localhost:3000').replace(/\/$/, '');
-      const lang = typeof req.query.lang === 'string' && /^[a-z-]{2,8}$/i.test(req.query.lang) ? req.query.lang : '';
-      const ticket = issueBillPrintTicket(bill.id);
-      const url = `${appUrl}/vendor-bill/${bill.id}?t=${encodeURIComponent(ticket)}${lang ? `&lang=${encodeURIComponent(lang)}` : ''}`;
-
-      let pdf: Buffer;
+      let file: { pdf: Buffer; fileName: string };
       try {
-        pdf = await renderInvoicePdf({ url, format: 'A4', landscape: false });
-      } catch {
-        throw new HttpError(
-          503,
-          'PDF rendering is unavailable. Ensure APP_PUBLIC_URL points to the running app and Chromium is installed.',
-        );
+        file = await routeContext.billPdf!(bill, req.query.lang, { forPayee: req.query.copy === 'payee' });
+      } catch (error) {
+        if (error instanceof PdfUnavailableError) throw new HttpError(503, error.message);
+        throw error;
       }
-
-      const safeNumber = bill.billNumber.replace(/[^a-zA-Z0-9._-]+/g, '-');
       res.setHeader('Content-Type', 'application/pdf');
-      res.setHeader('Content-Disposition', `attachment; filename="Bill-${safeNumber}.pdf"`);
-      res.setHeader('Content-Length', pdf.length);
-      res.end(pdf);
+      res.setHeader('Content-Disposition', `attachment; filename="${file.fileName}"`);
+      res.setHeader('Content-Length', file.pdf.length);
+      res.end(file.pdf);
     }),
   );
 
@@ -9071,7 +9073,7 @@ export function createServer(options: CreateServerOptions = {}) {
       // No saved details = an empty list (not a missing field), so the window can
       // tell "nothing saved" apart from "hidden from you" after masking.
       const masked = maskFor(req, contact.companyId, 'contact', { ...contact, payoutAccounts: contact.payoutAccounts ?? [] });
-      res.json({ contact: { id: masked.id, name: masked.name, payoutAccounts: masked.payoutAccounts } });
+      res.json({ contact: { id: masked.id, name: masked.name, phone: masked.phone, payoutAccounts: masked.payoutAccounts } });
     }),
   );
 
