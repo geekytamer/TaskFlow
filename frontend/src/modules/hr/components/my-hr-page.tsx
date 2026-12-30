@@ -7,6 +7,7 @@
  * rights are needed and nothing here changes a record but a leave request.
  */
 import * as React from 'react';
+import Link from 'next/link';
 import { UserRound } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -14,7 +15,9 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { useCompanyScope } from '@/context/company-scope-context';
 import { useI18n } from '@/context/i18n-context';
+import { usePermissions } from '@/context/permissions-context';
 import {
   getMyAttendanceSummary, getMyPayslips,
   type MyMonthRecord, type MyPayslipsRecord, type PayrollRunStatus,
@@ -30,6 +33,10 @@ const money = (n: number) => n.toLocaleString(undefined, { minimumFractionDigits
 export function MyHrPage() {
   const { language } = useI18n();
   const tr = (en: string, ar: string) => (language === 'ar' ? ar : en);
+  // The employer is set on Settings → People, whole-group tab: only there, and only with people.manage.
+  const { isGroup } = useCompanyScope();
+  const { can } = usePermissions();
+  const canLink = isGroup && can('people.manage');
   const [month, setMonth] = React.useState(() => new Date().toISOString().slice(0, 7));
   const [attendance, setAttendance] = React.useState<MyMonthRecord[] | null>(null);
   const [version, setVersion] = React.useState(0);
@@ -64,8 +71,15 @@ export function MyHrPage() {
         <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed py-12 text-center">
           <UserRound className="h-8 w-8 text-muted-foreground" />
           <p className="max-w-md text-sm text-muted-foreground">
-            {tr('Your login is not linked to an employee record yet. HR links it from the employee list.', 'حسابك غير مرتبط بسجل موظف بعد. تربطه الموارد البشرية من قائمة الموظفين.')}
+            {canLink
+              ? tr('Your login is not linked to an employee record yet. Set your employer in Settings → People: it links your record there, or creates one.', 'حسابك غير مرتبط بسجل موظف بعد. حدّد جهة عملك من الإعدادات ← الأشخاص: يُربط سجلك فيها أو يُنشأ لك سجل.')
+              : tr('Your login is not linked to an employee record yet. Ask your admin to set your employer in Settings → People.', 'حسابك غير مرتبط بسجل موظف بعد. اطلب من مسؤول النظام تحديد جهة عملك من الإعدادات ← الأشخاص.')}
           </p>
+          {canLink && (
+            <Link href="/settings/people" className="text-sm font-medium text-primary underline-offset-4 hover:underline">
+              {tr('Set my employer', 'تحديد جهة عملي')}
+            </Link>
+          )}
         </div>
       )}
 
