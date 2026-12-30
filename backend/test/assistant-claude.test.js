@@ -145,7 +145,7 @@ test('spend is kept in the database and shown to a super admin only', async (t) 
   const companyId = store.listCompanies()[0].id;
   const read = async (user) => (await request(app).get(`/companies/${companyId}/assistant/settings`).set('authorization', `Bearer ${store.issueToken(user.id)}`)).body;
   const status = (await request(app).get('/assistant/status').set('authorization', `Bearer ${store.issueToken(admin.id)}`)).body;
-  assert.deepEqual(status, { enabled: true, model: 'claude-haiku-5-5' });
+  assert.deepEqual(status, { enabled: true, model: 'claude-haiku-5-5', readsPapers: true });
   assert.equal((await read(admin)).spend, undefined, 'a company admin does not see the server\'s bill');
   store.db.prepare('UPDATE users SET isSuperAdmin = 1 WHERE id = ?').run(admin.id);
   assert.deepEqual((await read(admin)).spend, { usedUsd: 1.5, limitUsd: 20 });

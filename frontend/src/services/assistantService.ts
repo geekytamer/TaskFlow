@@ -51,7 +51,7 @@ export type AssistantStepKind = 'thinking' | 'search' | 'read' | 'prepare' | 'sh
 export interface AssistantStep { kind: AssistantStepKind; detail?: string }
 export interface AssistantThread { id: string; title: string; companyId: string; items: AssistantItem[]; pending: number; working?: boolean; error?: { status: number; message: string } | null }
 export interface AssistantThreadSummary { id: string; title: string; companyId: string; updatedAt: string }
-export interface AssistantStatus { enabled: boolean; model: string | null }
+export interface AssistantStatus { enabled: boolean; model: string | null; readsPapers?: boolean }
 
 export const getAssistantStatus = () => apiFetch<AssistantStatus>('/assistant/status');
 export const listAssistantThreads = () => apiFetch<AssistantThreadSummary[]>('/assistant/threads');

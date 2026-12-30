@@ -190,7 +190,7 @@ test('a model that cannot be reached gives a clear 503, and no model at all says
   assert.equal(res.status, 503);
   assert.equal(res.body.code, 'ASSISTANT_OFFLINE');
   const status = await s.as(s.admin.id).get('/assistant/status');
-  assert.deepEqual(status.body, { enabled: true, model: 'test-model' });
+  assert.deepEqual(status.body, { enabled: true, model: 'test-model', readsPapers: false });
 });
 
 test('a change with a wrong body is refused before it reaches the person, with the expected shape', async () => {

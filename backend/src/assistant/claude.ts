@@ -85,39 +85,57 @@ function systemBlocks(system: string): Anthropic.TextBlockParam[] {
   ];
 }
 
-export function claudeChat(config: ClaudeConfig, ledger: SpendLedger, log: (message: string) => void = () => {}): ChatFn {
+/**
+ * What running calls may still cost, per database: the chat and the paper reader
+ * share one monthly limit, so they must count each other's running calls too.
+ */
+interface Held { nano: number; limitLogged: string }
+const holds = new WeakMap<SpendLedger, Held>();
+const heldFor = (ledger: SpendLedger): Held => {
+  let held = holds.get(ledger);
+  if (!held) { held = { nano: 0, limitLogged: '' }; holds.set(ledger, held); }
+  return held;
+};
+
+export interface ClaudeRequest {
+  system: Anthropic.TextBlockParam[];
+  messages: Anthropic.MessageParam[];
+  maxTokens: number;
+  /** Cache the conversation so far; pointless for a single call. */
+  cache?: boolean;
+  /** The answer is JSON of exactly this shape. */
+  schema?: Record<string, unknown>;
+}
+
+/** One paid call within the monthly limit. `most`: the most it could cost, held while it runs. */
+export type ClaudeAsk = (request: ClaudeRequest, most: number, onText?: (piece: string) => void) => Promise<string>;
+
+export function claudeAsk(config: ClaudeConfig, ledger: SpendLedger, log: (message: string) => void = () => {}): ClaudeAsk {
   const client = new Anthropic({ apiKey: config.apiKey, baseURL: config.baseUrl ?? 'https://api.anthropic.com', timeout: config.timeoutMs, maxRetries: 1 });
   const limitNano = config.limitUsd * 1e9;
-  let reserved = 0;
-  let limitLogged = '';
+  const held = heldFor(ledger);
 
-  return async (messages, _tools, onDelta) => {
-    const { system, turns } = toClaude(messages);
+  return async (request, most, onText) => {
     const month = spendMonth();
-    // The most this call could cost (a token is at least one byte), held while it runs:
-    // several people asking at once cannot pass the limit together.
-    const bytes = Buffer.byteLength(system) + turns.reduce((n, t) => n + Buffer.byteLength(String(t.content)), 0);
-    const most = costNano({ ...NONE, cacheWrite: bytes, output: MAX_OUTPUT_TOKENS });
-    if (ledger.assistantSpendNano(month) + reserved + most > limitNano) {
-      if (limitLogged !== month) { limitLogged = month; log(`assistant: monthly limit of $${config.limitUsd} reached for ${month}; using the local model`); }
+    if (ledger.assistantSpendNano(month) + held.nano + most > limitNano) {
+      if (held.limitLogged !== month) { held.limitLogged = month; log(`assistant: monthly limit of $${config.limitUsd} reached for ${month}; the paid model is off until next month`); }
       throw new ModelUnavailableError('The assistant reached its spending limit for this month.');
     }
-    reserved += most;
+    held.nano += most;
     let started = false;
     let counted = false;
     try {
       const stream = client.messages.stream({
         model: CLAUDE_MODEL,
-        max_tokens: MAX_OUTPUT_TOKENS,
-        // The last turn is cached too: each step of one request re-reads the steps before it.
-        cache_control: { type: 'ephemeral' },
-        system: systemBlocks(system),
-        messages: turns,
+        max_tokens: request.maxTokens,
+        ...(request.cache ? { cache_control: { type: 'ephemeral' as const } } : {}),
+        system: request.system,
+        messages: request.messages,
         thinking: { type: 'adaptive' },
-        output_config: { effort: config.effort },
+        output_config: { effort: config.effort, ...(request.schema ? { format: { type: 'json_schema' as const, schema: request.schema } } : {}) },
       });
       stream.on('streamEvent', () => { started = true; });
-      if (onDelta) stream.on('text', (piece) => onDelta(piece));
+      if (onText) stream.on('text', (piece) => onText(piece));
       const message = await stream.finalMessage();
       const usage: TokenUsage = {
         input: message.usage.input_tokens,
@@ -127,12 +145,12 @@ export function claudeChat(config: ClaudeConfig, ledger: SpendLedger, log: (mess
       };
       ledger.addAssistantSpend(month, usage, costNano(usage));
       counted = true;
-      // Half an answer (or half a script) is worse than the local model's whole one.
+      // Half an answer (or half a script) is worse than none, or than the local model's whole one.
       if (message.stop_reason === 'refusal' || message.stop_reason === 'max_tokens') {
         log(`assistant: Claude stopped early (${message.stop_reason})`);
         throw new ModelUnavailableError('The assistant could not finish this answer.');
       }
-      return { content: message.content.map((b) => (b.type === 'text' ? b.text : '')).join('') };
+      return message.content.map((b) => (b.type === 'text' ? b.text : '')).join('');
     } catch (err) {
       // Cut off midway: billed, but the bill was never seen. Count the most it could be.
       if (started && !counted) ledger.addAssistantSpend(month, NONE, most);
@@ -143,8 +161,20 @@ export function claudeChat(config: ClaudeConfig, ledger: SpendLedger, log: (mess
       }
       throw err;
     } finally {
-      reserved -= most;
+      held.nano -= most;
     }
+  };
+}
+
+export function claudeChat(config: ClaudeConfig, ledger: SpendLedger, log: (message: string) => void = () => {}): ChatFn {
+  const ask = claudeAsk(config, ledger, log);
+  return async (messages, _tools, onDelta) => {
+    const { system, turns } = toClaude(messages);
+    // A token is at least one byte.
+    const bytes = Buffer.byteLength(system) + turns.reduce((n, t) => n + Buffer.byteLength(String(t.content)), 0);
+    const most = costNano({ ...NONE, cacheWrite: bytes, output: MAX_OUTPUT_TOKENS });
+    // The last turn is cached too: each step of one request re-reads the steps before it.
+    return { content: await ask({ system: systemBlocks(system), messages: turns, maxTokens: MAX_OUTPUT_TOKENS, cache: true }, most, onDelta) };
   };
 }
 

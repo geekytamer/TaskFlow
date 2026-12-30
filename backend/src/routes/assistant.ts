@@ -664,7 +664,7 @@ export function registerAssistantRoutes(app: Express, ctx: RouteContext, options
   }
 
   app.get('/assistant/status', authMiddleware, handler((_req, res) => {
-    res.json({ enabled: Boolean(chat), model: modelName });
+    res.json({ enabled: Boolean(chat), model: modelName, readsPapers: Boolean(claude) });
   }));
 
   /** The live view of one of your requests: step, the answer so far, done (Server-Sent Events, read with fetch). */
