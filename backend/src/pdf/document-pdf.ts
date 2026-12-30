@@ -5,7 +5,7 @@
  */
 
 import type { DataStore } from '../data/store';
-import type { Invoice, Quotation } from '../types';
+import type { Invoice, Quotation, VendorBill } from '../types';
 import { renderInvoicePdf, type InvoicePdfOptions } from './invoice-pdf';
 
 type Renderer = (opts: InvoicePdfOptions) => Promise<Buffer>;
@@ -50,6 +50,13 @@ export async function invoicePdf(invoice: Invoice, asked?: unknown): Promise<{ p
   const lang = cleanLang(asked);
   const url = `${appUrl()}/invoice/${invoice.id}${lang ? `?lang=${encodeURIComponent(lang)}` : ''}`;
   return { pdf: await print(url, pageOf(invoice.templateSnapshot)), fileName: `Invoice-${safe(invoice.invoiceNumber)}.pdf`, language: lang };
+}
+
+/** A vendor bill has no share link: its page opens only with the one-time ticket minted for this print. */
+export async function vendorBillPdf(bill: VendorBill, ticket: string, asked?: unknown): Promise<{ pdf: Buffer; fileName: string; language: string }> {
+  const lang = cleanLang(asked);
+  const url = `${appUrl()}/vendor-bill/${bill.id}?t=${encodeURIComponent(ticket)}${lang ? `&lang=${encodeURIComponent(lang)}` : ''}`;
+  return { pdf: await print(url, { format: 'A4', landscape: false }), fileName: `Bill-${safe(bill.billNumber)}.pdf`, language: lang };
 }
 
 /** An influencer agreement prints from its share page, A4, in the language asked (Arabic by default). */

@@ -1112,14 +1112,25 @@ export async function setVendorBillTemplate(
   );
 }
 
-export async function downloadVendorBillPdf(
-  billId: string,
-  billNumber: string,
-  lang?: string,
-): Promise<void> {
+export async function downloadVendorBillPdf(billId: string, billNumber: string, lang?: string): Promise<void> {
+  const blob = await fetchVendorBillPdf(billId, lang);
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = objectUrl;
+  link.download = `Bill-${billNumber.replace(/[^a-zA-Z0-9._-]+/g, '-')}.pdf`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(objectUrl);
+}
+
+/** The bill's PDF. `forPayee`: the copy that goes to the person paid, without our own notes. */
+export async function fetchVendorBillPdf(billId: string, lang?: string, opts: { forPayee?: boolean } = {}): Promise<Blob> {
   const token = getStoredToken();
-  const query = lang ? `?lang=${encodeURIComponent(lang)}` : '';
-  const res = await fetch(`${API_BASE_URL}/vendor-bills/${billId}/pdf${query}`, {
+  const query = new URLSearchParams();
+  if (lang) query.set('lang', lang);
+  if (opts.forPayee) query.set('copy', 'payee');
+  const res = await fetch(`${API_BASE_URL}/vendor-bills/${billId}/pdf${query.size ? `?${query}` : ''}`, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
   if (!res.ok) {
@@ -1132,15 +1143,7 @@ export async function downloadVendorBillPdf(
     }
     throw new Error(message);
   }
-  const blob = await res.blob();
-  const objectUrl = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = objectUrl;
-  link.download = `Bill-${billNumber.replace(/[^a-zA-Z0-9._-]+/g, '-')}.pdf`;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(objectUrl);
+  return res.blob();
 }
 
 export interface PendingPayable {
@@ -1278,7 +1281,7 @@ export interface VendorBillPaymentInput {
 
 /** Who a vendor bill pays and their payment details (hidden without payout_details). */
 export interface VendorBillPayee {
-  contact: { id: string; name: string; payoutAccounts?: import('./contactService').PayoutAccount[] } | null;
+  contact: { id: string; name: string; phone?: string; payoutAccounts?: import('./contactService').PayoutAccount[] } | null;
 }
 export async function getVendorBillPayee(billId: string): Promise<VendorBillPayee> {
   return apiFetch<VendorBillPayee>(`/vendor-bills/${billId}/payee`);

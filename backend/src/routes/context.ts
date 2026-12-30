@@ -7,7 +7,7 @@ import type { Effective } from '../authz/evaluate';
 import type { VisibleArea, VisibleOptions } from '../authz/visible';
 import type { MaskEntity, SensitiveField } from '../authz/mask';
 import type { RecordRuleName } from '../permissions/record-rules';
-import type { InvoiceLineItem, Project, RecordEntityType, SalesOrderLineItem, SanitizedUser, Task, UserRole } from '../types';
+import type { InvoiceLineItem, Project, RecordEntityType, SalesOrderLineItem, SanitizedUser, Task, UserRole, VendorBill } from '../types';
 import type { AuthedRequest } from './shared';
 
 /**
@@ -26,6 +26,8 @@ export interface RouteContext {
   library: LibraryGuard;
   /** The file in an upload body, checked; set once its parser exists. */
   uploadedFile?: (body: Record<string, unknown>, companyId: string, entityType: RecordEntityType, entityId: string) => Parameters<DataStore['createRecordAttachment']>[0];
+  /** The PDF of a vendor bill; `forPayee` leaves our own notes out. Set once the print tickets exist. */
+  billPdf?: (bill: VendorBill, lang: unknown, opts: { forPayee: boolean }) => Promise<{ pdf: Buffer; fileName: string; language: string }>;
   /** Text of files and generated documents (library search, the assistant). */
   documentText: DocumentTextIndex;
   store: DataStore;
